@@ -9,6 +9,9 @@ from xml.etree import ElementTree as ET
 
 def _installed_macro_roots():
     bins = []
+    if directory := os.environ.get("ALTERYX_INSTALL_DIR"):
+        install = Path(os.path.expandvars(directory.strip().strip('"')))
+        bins.extend((install, install / "bin"))
     for name in ("APPDATA", "PROGRAMDATA", "LOCALAPPDATA"):
         if parent := os.environ.get(name):
             engine = Path(parent) / "Alteryx" / "Engine"
