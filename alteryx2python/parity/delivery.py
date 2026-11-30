@@ -26,6 +26,7 @@ from alteryx2python.generator.readable import read_phase_one
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import question_manifest
+from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
 from alteryx2python.tools.delivery import XLSX_PROFILE
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 from alteryx2python.workflow_generator import WorkflowBuilder
@@ -133,7 +134,10 @@ def _case_runtime(manifest):
                   for consumer in entry["consumers"] if consumer.get("tool") == "Blob Input"}
     return {
         "blob_input_paths": blob_paths,
-        "command_node_paths": manifest.get("tool_commands", {}),
+        "command_node_paths": {} if manifest.get("command_bindings") else manifest.get("tool_commands", {}),
+        "command_bindings": manifest.get("command_bindings") or {
+            node: {"program_name": path} for node, path in manifest.get("tool_commands", {}).items()
+        },
         "allowed_commands": tuple(manifest.get("tool_commands_sha256", {})),
         "input_path_aliases": aliases,
         "input_node_paths": {
@@ -302,10 +306,10 @@ def _delivery_case_config(artifact: PackageArtifact, workflow, manifest: dict, r
             options = list(artifact.config_spec.operations[key]["options"])
             options[0] = path
             overrides.setdefault("operations", {})[key] = {"options": options}
-    for node_id, path in runtime.get("command_node_paths", {}).items():
+    for node_id, binding in runtime.get("command_bindings", {}).items():
         key = f"command_{node_id}"
         if key in artifact.config_spec.operations:
-            overrides.setdefault("operations", {})[key] = {"program_name": path}
+            overrides.setdefault("operations", {})[key] = binding
     aliases = runtime["input_path_aliases"]
     for node_id, dynamic in manifest.get("dynamic_inputs", {}).items():
         key = f"dynamic_input_{node_id}"
@@ -564,11 +568,14 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
         "phase_one_vs_phase_two": "pending", "standalone_execution": "pending",
     }
     runtime = _case_runtime(manifest)
-    sink_names = {
-        node.node_id: PureWindowsPath((node.config["normalized"].get("file") or
-                                      node.config["normalized"]["file_name"]).split("|||", 1)[0]).name
-        for node in workflow.nodes if node.node_id in manifest.get("sink_files", {})
-    }
+    variables = workflow_variables(workflow)
+    variables.update({f"Question.{key}": value for key, value in (answers or {}).items()})
+    sink_names = {}
+    for node in workflow.nodes:
+        if node.node_id in manifest.get("sink_files", {}):
+            config = node.config["normalized"]
+            filename = (config.get("file") or config["file_name"]).partition("|||")[0]
+            sink_names[node.node_id] = PureWindowsPath(resolve_variable_tokens(filename, variables)).name
     owners = manifest.get("sink_owners", {})
     primary_names = [name.casefold() for node_id, name in sink_names.items() if node_id not in owners]
     if len(set(primary_names)) != len(primary_names):
@@ -748,6 +755,7 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
         delivery_dir = destination / "delivery-output"
         expected_files = {sink_names[node_id]: digest for node_id, digest in first["sink_artifacts"].items()}
         expected_files.update({f"events/{name}": digest for name, digest in first.get("event_artifacts", {}).items()})
+        expected_files.update({f"commands/{name}": digest for name, digest in first.get("command_artifacts", {}).items()})
         case_overrides = _delivery_case_config(pkg_artifact, workflow, manifest, runtime)
         case_config_path = destination / "case_config.json"
         write_json(case_config_path, case_overrides)
@@ -771,6 +779,9 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
         stderr_lines = process.stderr.decode("utf-8", errors="replace").strip().splitlines()
         failure_kind = stderr_lines[-1].partition(":")[0].rsplit(".", 1)[-1] if stderr_lines else None
         observed_files = _delivery_artifacts(delivery_dir, xlsx_sinks)
+        if runtime["command_bindings"]:
+            observed_files.update({f"commands/{name}": digest
+                                   for name, digest in file_artifacts(destination / "phase-two-commands").items()})
         if process.returncode and (stage_failure := _failed_stage(
             audit_path, pkg_artifact.manifest["nodes"], pkg_dir / "pipeline.py", stderr_lines,
         )):

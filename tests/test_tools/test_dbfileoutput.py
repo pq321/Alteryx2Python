@@ -28,6 +28,14 @@ def test_dbfileoutput_honors_utf8_code_page_without_losing_unicode(workflow_cont
     assert pd.read_csv(output, encoding="utf-8")["文字"].tolist() == ["中文", "🙂"]
 
 
+def test_dbfileoutput_quotes_leading_and_trailing_ascii_whitespace(workflow_context, tmp_path):
+    output = tmp_path / "whitespace.csv"
+    frame = pd.DataFrame({"text": [" lead", "trail\t", "in\tside", "\u00a0text"]})
+    config = {"file": str(output), "format_specific_options": {"CodePage": {"text": "65001"}}}
+    dbfileoutput_tool({"Input": frame}, config, workflow_context)
+    assert output.read_bytes() == 'text\r\n" lead"\r\n"trail\t"\r\nin\tside\r\n\u00a0text\r\n'.encode()
+
+
 def test_dbfileoutput_writes_single_column_text_without_header(workflow_context, tmp_path):
     output_path = tmp_path / "DraftEmail.eml"
     frame = pd.DataFrame({"Field1": ["MIME-Version: 1.0", "<tr><td>x</td></tr>"]})

@@ -42,7 +42,7 @@ def test_inventory_combines_roots_including_macros_and_tries_other_configs(tmp_p
     bad = WorkflowBuilder()
     bad._node('JupyterCode', '<productionModeScript>x</productionModeScript>', (0, 0))
     # No writes and no input: this is valid native Python with no output anchors.
-    bad._node('DbFileInput', '<File FileFormat="19">x.yxdb</File>', (1, 0))
+    bad._node('DbFileInput', '<File FileFormat="19">x.yxdb|||Table</File>', (1, 0))
     (first / 'unsupported.yxmd').write_text(bad.render(), encoding='utf-8')
     good = WorkflowBuilder()
     good._node('DbFileInput', '<File FileFormat="0">long_supported_filename_for_second_probe.csv</File>', (0, 0))

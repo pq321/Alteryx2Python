@@ -126,7 +126,7 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
     def csv_field(value):
         if value is None:
             return ""
-        if value == "" or delimiter in value or any(mark in value for mark in '"\r\n'):
+        if value == "" or value != value.strip(" \t") or delimiter in value or any(mark in value for mark in '"\r\n'):
             return '"' + value.replace('"', '""') + '"'
         return value
 
@@ -151,7 +151,7 @@ def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[s
 
 
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
-               mode=None, cell_range=None, initial_workbook=None):
+               mode=None, cell_range=None, initial_workbook=None, preserve_format=True):
     from tempfile import TemporaryDirectory
     from zipfile import ZipFile
 
@@ -193,6 +193,8 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             for cells in page.iter_rows(min_row=start_row, max_row=end_row, min_col=start_col, max_col=end_col):
                 for cell in cells:
                     cell.value = None
+                    if not preserve_format:
+                        cell._style = None
         elif mode == "append" and existing:
             last_row = max((row for row, cells in enumerate(page.values, 1)
                             if any(value is not None for value in cells)), default=0)
@@ -250,14 +252,18 @@ def suppress_blank_output(config):
     return _format_option(config, "SuppressBlankFile", "False").strip().lower() in {"true", "1"}
 
 
+def excel_preserve_format(config):
+    return _format_option(config, "PreserveFormat", "False").strip().lower() in {"true", "1"}
+
+
 def xlsx_output_options(config, selector):
-    sheet, bounds = excel_output_selection(selector)
+    sheet, _ = excel_output_selection(selector)
     if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
         raise NotImplementedError("Excel output requires a single worksheet name")
     options = config.get("format_specific_options") or {}
     excel_output_mode(config)
     defaults = {
-        "PreserveFormat": {"", "false", "0", "true", "1"} if bounds else {"", "false", "0"},
+        "PreserveFormat": {"", "false", "0", "true", "1"},
         "UNCLocal": {"", "false", "0"},
         "SuppressBlankFile": {"", "false", "0"},
         "MipSensitivity": {""},
@@ -305,7 +311,8 @@ def dbfileoutput_tool(
         sheet, header = xlsx_output_options(config, selector)
         mode = excel_output_mode(config)
         _, bounds = excel_output_selection(selector)
-        write_xlsx(path, output_frame, sheet, header=header, mode=mode, cell_range=bounds)
+        write_xlsx(path, output_frame, sheet, header=header, mode=mode, cell_range=bounds,
+                   preserve_format=excel_preserve_format(config))
     elif kind in {"json", "parquet"}:
         write_structured_file(path, output_frame, kind)
     else:

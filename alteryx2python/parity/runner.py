@@ -21,7 +21,7 @@ from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import run_workflow_graph
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
-from alteryx2python.tools.delivery import XLSX_PROFILE, xlsx_render_options
+from alteryx2python.tools.delivery import XLSX_PROFILE, command_delay_seconds, xlsx_render_options
 from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES, wildcard_files
 from alteryx2python.tools.registry import TOOL_REGISTRY
@@ -237,8 +237,9 @@ def _capture_python(
         events_dir.mkdir(exist_ok=False)
         runtime.update(allowed_commands=tuple(dict.fromkeys((*runtime.get("allowed_commands", ()), *event_commands))),
                        event_working_dir=events_dir)
-    if runtime.get("command_node_paths"):
+    if runtime.get("command_bindings"):
         runtime["command_working_dir"] = output_directory / "commands"
+        runtime["execute_commands"] = True
     context = CaptureContext(runtime_config=runtime)
     failure = None
     blocked = False
@@ -287,9 +288,10 @@ def _capture_python(
                 "baseline": False,
             },
         )
-        if node.tool_type == "DbFileOutput":
-            # The native sink has no outgoing data port. Its input is compared;
-            # the Python compatibility Output return is not a native checkpoint.
+        if node.tool_type == "DbFileOutput" or (
+            node.tool_type == "RunCommand" and not node.config.get("normalized", {}).get("output_file")
+        ):
+            # These sinks have no native output port. Compare their inputs and files.
             context.nodes[node.node_id]["outputs"] = {}
     source_identity = hashlib.sha256(workflow.source_file.encode()).hexdigest()[:12]
     sink_artifacts = {}
@@ -328,6 +330,8 @@ def _capture_python(
         "errors": context.errors,
         "sink_artifacts": sink_artifacts,
         **({"event_artifacts": file_artifacts(events_dir)} if event_commands else {}),
+        **({"command_artifacts": file_artifacts(runtime["command_working_dir"])}
+           if runtime.get("command_bindings") else {}),
         **({"workbooks": workbooks, "render_digests": render_digests,
             "render_output_names": render_output_names} if render_folders else {}),
         **({"workflow_logs": [item["record"] for item in context.diagnostics if item.get("kind") == "workflow_log"]}
@@ -421,6 +425,7 @@ def prepare(
     projected_nodes = report_projection_nodes(workflow, static_skips) if renders else set()
     local_files = {}
     command_paths = {}
+    command_bindings = {}
     allowed_tools = {Path(path).resolve(strict=True) for path in tool_commands}
     prepared_nodes = {node.node_id: node for node in (guard_workflow or workflow).nodes}
     for node_id, node in prepared_nodes.items():
@@ -433,15 +438,42 @@ def prepare(
         elif node.tool_type == "RunCommand":
             if is_app:
                 raise ValueError(f"Run Command {node_id} requires a workflow with a fixed executable for Designer capture")
-            program = (workflow_path.parent / cfg.get("program_name", "")).resolve()
-            if program not in allowed_tools or not program.is_file():
-                raise ValueError(f"Run Command {node_id} executable is not explicitly allowed: {program}")
+            from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
+
+            cfg = resolve_variable_tokens(cfg, workflow_variables(workflow))
+            saved_program = cfg.get("program_name", "")
+            delay = command_delay_seconds(saved_program, cfg.get("arguments", ""))
+            if delay is not None and 0 <= delay <= 30 and not cfg.get("output_file"):
+                import os
+
+                program = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+                if not program.is_file():
+                    raise ValueError(f"Run Command {node_id} needs Windows cmd.exe for Designer capture")
+                binding = {"program_name": saved_program, "arguments": cfg["arguments"]}
+            else:
+                from shutil import which
+
+                local_program = workflow_path.parent / saved_program
+                program = (local_program if local_program.is_file()
+                           else Path(which(saved_program) or local_program)).resolve()
+                if program not in allowed_tools or not program.is_file():
+                    raise ValueError(f"Run Command {node_id} executable is not explicitly allowed: {program}")
+                binding = {"program_name": str(program), "arguments": cfg.get("arguments", "")}
+                delay = None
             for key in ("input_file", "output_file"):
-                value = cfg.get(key, "").partition("|||")[0]
-                path = PureWindowsPath(value)
-                if value and (path.anchor or ".." in path.parts or "%" in value):
+                raw, marker, selector = cfg.get(key, "").partition("|||")
+                path = PureWindowsPath(raw)
+                if not raw:
+                    continue
+                if delay is not None and key == "input_file":
+                    if not path.name or path.name in {".", ".."}:
+                        raise ValueError(f"Run Command {node_id} Write Source requires a filename")
+                    path = PureWindowsPath(f"node-{node_id}", path.name)
+                elif path.anchor or ".." in path.parts or "%" in raw:
                     raise ValueError(f"Run Command {node_id} requires case-relative {key} for Designer capture")
+                binding[key] = path.as_posix() + marker + selector
             command_paths[node_id] = program
+            command_bindings[node_id] = binding
     unsupported = sorted(
         {
             node.tool_type
@@ -603,12 +635,18 @@ def prepare(
             if working is None:
                 working = ET.SubElement(config, "WorkingDir")
             working.text = str(work)
-            for field in config.findall("OutputConfiguration/Configuration/File") + config.findall("InputConfiguration/Configuration/File"):
-                if field.text:
-                    filename, marker, selector = field.text.partition("|||")
+            binding = command_bindings[node.node_id]
+            argument = config.find("Arguments")
+            if argument is None:
+                argument = ET.SubElement(config, "Arguments")
+            argument.text = binding["arguments"]
+            for key, xpath in (("input_file", "OutputConfiguration/Configuration/File"),
+                               ("output_file", "InputConfiguration/Configuration/File")):
+                if value := binding.get(key):
+                    filename, marker, selector = value.partition("|||")
                     target = work / filename
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    field.text = str(target) + marker + selector
+                    config.find(xpath).text = str(target) + marker + selector
         if node.tool_type == "DbFileOutput":
             file_node = original_node.find("Properties/Configuration/File")
             if file_node is None or not file_node.text:
@@ -754,6 +792,7 @@ def prepare(
         **({"as_of": as_of} if as_of else {}),
         "event_commands_sha256": {str(path): file_hash(path) for path in programs.values()},
         **({"tool_commands": {key: str(path) for key, path in command_paths.items()},
+            "command_bindings": command_bindings,
             "tool_commands_sha256": {str(path): file_hash(path) for path in command_paths.values()}} if command_paths else {}),
         **({"log_event_ids": logging_ids} if logging_ids else {}),
         "inputs_sha256": input_hashes,
@@ -904,6 +943,7 @@ def execute_native(directory: Path, engine: Path, timeout: float = 120) -> dict:
                 path.name: file_hash(path) for path in probe_paths if path.is_file()
             },
             **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
+            **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),
             **({"sink_artifacts": native_sink_artifacts(directory, manifest)} if manifest.get("sink_files") else {}),
             **({"render_artifacts": native_render_artifacts(directory, manifest)} if manifest.get("render_folders") else {}),
         }
@@ -960,6 +1000,8 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
         raise ValueError(
             "Missing native run record; use --manual after running in Designer"
         )
+    if "command_artifacts" in run and run["command_artifacts"] != file_artifacts(directory / "commands"):
+        raise ValueError("Designer Run Command files changed after capture")
     if manifest.get("event_commands_sha256") and "event_artifacts" in run:
         if run["event_artifacts"] != file_artifacts(directory / "native-events"):
             raise ValueError("Native event artifacts changed after the run")
@@ -1120,6 +1162,7 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
         "source_sha256": manifest["source_sha256"],
         "answers": manifest.get("answers"),
         **({"event_artifacts": run.get("event_artifacts")} if manifest.get("event_commands_sha256") else {}),
+        **({"command_artifacts": run.get("command_artifacts")} if manifest.get("command_bindings") else {}),
         **({"sink_artifacts": sink_artifacts} if manifest.get("sink_files") else {}),
         **({"render_workbooks": render_workbooks, "render_digests": (
             next(iter(render_workbooks.values())) if render_workbooks else None

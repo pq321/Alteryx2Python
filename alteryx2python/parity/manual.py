@@ -122,6 +122,7 @@ def attest_native(
         "skipped_nodes": sorted(skips),
         "answers": manifest.get("answers"),
         **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
+        **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),
         **({"sink_artifacts": sink_artifacts} if manifest.get("sink_files") else {}),
         **({"render_artifacts": native_render_artifacts(directory, manifest)} if manifest.get("render_folders") else {}),
         "reviewer": reviewer,

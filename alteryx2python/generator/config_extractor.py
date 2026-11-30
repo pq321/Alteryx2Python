@@ -34,6 +34,7 @@ from alteryx2python.tools.dbfileoutput import (
     _line_ending,
     _max_records,
     xlsx_output_options,
+    excel_preserve_format,
     excel_output_mode,
     excel_output_selection,
     suppress_blank_output,
@@ -570,6 +571,7 @@ def extract_config(
                     "has_header": bool(header),
                     "replace_sheet": excel_output_mode(cfg) == "overwrite_sheet",
                     "excel_mode": excel_output_mode(cfg),
+                    "preserve_format": excel_preserve_format(cfg),
                 }
                 if bounds := excel_output_selection(selector)[1]:
                     out_entry["cell_range"] = bounds

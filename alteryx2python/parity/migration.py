@@ -164,7 +164,8 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
                 source = source_dir / raw
                 cfg = node.config.get("normalized", node.config)
                 if source.suffix.lower() in EXCEL_SUFFIXES and excel_output_mode(cfg) != "replace_file" and source.is_file():
-                    file.text = str(source.resolve()) + marker + selector
+                    raw = str(source.resolve())
+                file.text = raw + marker + selector
         if node.tool_type.startswith("Macro_"):
             settings = element.find("EngineSettings")
             if settings is None:

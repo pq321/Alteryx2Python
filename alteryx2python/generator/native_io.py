@@ -21,9 +21,10 @@ from alteryx2python.tools.dbfileinput import (
     read_excel_data,
 )
 from alteryx2python.tools.dbfileoutput import write_delimited_table, delimited_output_options, _format_option, _line_ending, _max_records, delivery_output_path, ensure_output_directory, write_xlsx, xlsx_output_options
-from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection, suppress_blank_output
+from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection, excel_preserve_format, suppress_blank_output
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
+from alteryx2python.yxdb_file import read_yxdb_frame
 
 
 def _path(value: str) -> PurePosixPath | PureWindowsPath:
@@ -91,13 +92,14 @@ def _text_input(config: dict, compiler=None) -> list[str]:
 def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     suffix = _path(raw).suffix.lower()
     file_format = _file_attribute(config, "FileFormat")
-    if suffix == ".yxdb" or file_format == "19":
-        raise UnsupportedLowering("YXDB input is not supported yet")
+    yxdb = suffix == ".yxdb" and file_format in {"", "19"}
+    if not yxdb and (suffix == ".yxdb" or file_format == "19"):
+        raise UnsupportedLowering("YXDB input requires the matching file extension and format")
+    if yxdb and selector:
+        raise UnsupportedLowering("YXDB input does not support a sheet or range selector")
     csv = file_format == "0" or suffix == ".csv"
-    if not csv and table_format(file_format, suffix) != "excel":
+    if not (csv or yxdb) and table_format(file_format, suffix) != "excel":
         raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_format or suffix}")
-    header = _header_row(config)
-    skiprows, limit = max(_import_line(config) - 1, 0), _record_limit(config)
     reusable_parameter = config.get('_input_path_parameter')
     parameter = reusable_parameter or config.get('_file_parameter')
     if parameter:
@@ -110,6 +112,12 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     else:
         path = _path(raw).as_posix() if config.get("explicit_input_binding") else _portable_input(raw, config.get("base_dir"))
         lines = [f"path = input_dir / {path!r}"]
+    limit = _record_limit(config)
+    if yxdb:
+        reader = compiler.linker.function(read_yxdb_frame) if compiler is not None else "read_yxdb_frame"
+        return lines + [f"return {reader}(path, limit={limit!r})"]
+    header = _header_row(config)
+    skiprows = max(_import_line(config) - 1, 0)
     options = f"skiprows={skiprows!r}, nrows={limit!r}, header={0 if header else None!r}"
     if csv:
         read_csv = compiler.linker.function(read_delimited_file) if compiler is not None else 'read_delimited_file'
@@ -149,7 +157,8 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         if suppress_blank_output(config):
             lines += ["if output.empty:", "    return None"]
         return lines + [
-            f"{function}({destination}, output, {sheet!r}, header={header!r}, mode={mode!r}, cell_range={bounds!r})",
+            f"{function}({destination}, output, {sheet!r}, header={header!r}, mode={mode!r}, "
+            f"cell_range={bounds!r}, preserve_format={excel_preserve_format(config)!r})",
             "return None",
         ]
     if not (file_format == "0" or path.suffix.lower() in {".csv", ".eml", ".txt"}):

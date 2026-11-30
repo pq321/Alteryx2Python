@@ -913,6 +913,7 @@ def render_io_utils_py(
                         path, out_df, sheet_name, header=has_header,
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
                         mode=entry.get("excel_mode"), cell_range=entry.get("cell_range"), initial_workbook=seed,
+                        preserve_format=bool(entry.get("preserve_format", True)),
                     )
                     return path
                 '''

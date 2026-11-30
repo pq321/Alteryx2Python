@@ -21,6 +21,9 @@ def runcommand_tool(
     output = input_frame.copy() if isinstance(input_frame, pd.DataFrame) else pd.DataFrame()
     runtime = context.runtime_config or {}
     executed = False
+    binding = runtime.get("command_bindings", {}).get(config.get("node_id"))
+    if binding:
+        config = {**config, **binding}
     if runtime.get('execute_commands', bool(runtime.get('allowed_commands'))):
         from alteryx2python.tools.delivery import command_source_options, run_checked_command
         from pathlib import Path

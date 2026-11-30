@@ -88,6 +88,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None)
         **({"sink_artifacts": sinks} if manifest.get("sink_files") else {}),
         **({"render_artifacts": renders} if manifest.get("render_folders") else {}),
         **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
+        **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),
     }
     write_json(evidence_path, evidence)
     return evidence

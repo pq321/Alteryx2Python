@@ -200,6 +200,9 @@ public static class DesignerMouse {
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint source, uint target, bool attach);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool GetTitleBarInfo(IntPtr hwnd, ref TitleBarInfo info);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int width, int height, uint flags);
@@ -368,6 +371,23 @@ public static class DesignerMouse {
             } finally { SetCursorPos(original.X, original.Y); }
         }
         return false;
+    }
+
+    public static bool TryActivateWindow(IntPtr root, uint expectedProcess) {
+        RequireVisibleWindow(root, expectedProcess);
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground == root) return true;
+        if (GetAsyncKeyState(1) < 0 || GetAsyncKeyState(0x10) < 0 ||
+            GetAsyncKeyState(0x11) < 0 || GetAsyncKeyState(0x12) < 0) return false;
+        uint pid;
+        uint current = GetCurrentThreadId();
+        uint owner = GetWindowThreadProcessId(foreground, out pid);
+        if (owner == 0 || owner == current || !AttachThreadInput(current, owner, true)) return false;
+        try {
+            BringWindowToTop(root);
+            SetForegroundWindow(root);
+        } finally { AttachThreadInput(current, owner, false); }
+        return GetForegroundWindow() == root;
     }
 
     public static bool TryShortcut(IntPtr root, uint expectedProcess, byte key) {
@@ -887,6 +907,16 @@ function Get-PreparedCase($Entry) {
     if ($manifest.sink_files) {
         $artifacts += @($manifest.sink_files.Values | Sort-Object -Unique | ForEach-Object { Join-Path $folder $_ })
     }
+    if ($manifest.command_bindings) {
+        foreach ($entry in $manifest.command_bindings.Values) {
+            foreach ($key in @('input_file', 'output_file')) {
+                if ($entry[$key]) {
+                    $artifacts += Join-Path (Join-Path $folder 'commands') ($entry[$key] -split '\|\|\|', 2)[0]
+                }
+            }
+        }
+        $artifacts = @($artifacts | Sort-Object -Unique)
+    }
     $seeds = @{}
     if ($manifest.sink_seeds) {
         foreach ($entry in $manifest.sink_seeds.GetEnumerator()) {
@@ -1169,7 +1199,8 @@ function Open-WorkflowFilePicker {
         Write-Host 'Designer: bring the existing window forward through its title bar'
         [DesignerMouse]::RaiseForActivation($script:sessionHandle, $script:sessionId)
         [void](Wait-For {
-            [DesignerMouse]::TryActivateCaption($script:sessionHandle, $script:sessionId)
+            [DesignerMouse]::TryActivateWindow($script:sessionHandle, $script:sessionId) -or
+                [DesignerMouse]::TryActivateCaption($script:sessionHandle, $script:sessionId)
         } 2)
         $shortcutSent = Wait-For {
             [DesignerMouse]::TryShortcut($script:sessionHandle, $script:sessionId, 0x4F)
@@ -1181,11 +1212,20 @@ function Open-WorkflowFilePicker {
     $file = Wait-For {
         $file = [DesignerMouse]::FindDialog($script:sessionId, 'Alteryx - Open File')
         if ($file -ne [IntPtr]::Zero) { return $file }
-    } 6
+    } 4
     if (-not $file) {
         $dialog = Get-SessionDialog
-        if ($dialog -and $dialog.Current.Name -ne 'Alteryx - Open File') {
+        if ($dialog -and $dialog.Current.Name -eq 'Alteryx - Open File') {
+            return [IntPtr]$dialog.Current.NativeWindowHandle
+        }
+        if ($dialog) {
             throw "Designer opened '$($dialog.Current.Name)' instead of the file picker."
+        }
+        if ([DesignerMouse]::TryShortcut($script:sessionHandle, $script:sessionId, 0x4F)) {
+            $file = Wait-For {
+                $handle = [DesignerMouse]::FindDialog($script:sessionId, 'Alteryx - Open File')
+                if ($handle -ne [IntPtr]::Zero) { return $handle }
+            } 4
         }
     }
     $file

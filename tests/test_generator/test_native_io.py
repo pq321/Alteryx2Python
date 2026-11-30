@@ -280,6 +280,7 @@ def test_output_scalar_formatting_matches_runtime(tmp_path, frame, header):
     [
         ("DbFileInput", "input.yxdb", {"FileFormat": "0"}, "YXDB"),
         ("DbFileInput", "input.csv", {"FileFormat": "19"}, "YXDB"),
+        ("DbFileInput", "input.yxdb|||Sheet1", {"FileFormat": "19"}, "sheet or range selector"),
         ("DbFileInput", "input.json", {}, "Unsupported DbFileInput"),
         ("DbFileOutput", "output.xlsx|||Bad/Sheet", {}, "single worksheet"),
         ("DbFileOutput", "output.dat", {"FileFormat": "25"}, "Excel output"),
@@ -289,6 +290,36 @@ def test_output_scalar_formatting_matches_runtime(tmp_path, frame, header):
 def test_unsupported_formats_block_at_compile_time(kind, file, attributes, message):
     with pytest.raises(UnsupportedLowering, match=message):
         lower_io(kind, {"file": file, "file_attributes": attributes}, "source_frame" if kind == "DbFileOutput" else None)
+
+
+def test_native_yxdb_input_matches_runtime():
+    pytest.importorskip("yxdb")
+    directory = Path(__file__).resolve().parents[1] / "fixtures" / "parity"
+    config = {"file": "native_textinput.yxdb", "base_dir": str(directory),
+              "file_attributes": {"FileFormat": "19", "RecordLimit": "2"}}
+    expected = dbfileinput_tool({}, config, WorkflowContext())["Output"]
+    actual = _compile("DbFileInput", config)(input_dir=directory, output_dir=directory)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    assert len(actual) == 2
+    assert [{key: field[key] for key in ("name", "type", "size", "scale")}
+            for field in actual.attrs["alteryx_schema"]] == expected.attrs["alteryx_schema"]
+
+
+def test_single_field_csv_distinguishes_null_record_and_quoted_empty(tmp_path):
+    path = tmp_path / "input.csv"
+    path.write_bytes(b'\r\n"text"\r\n\r\n""\r\n"next"\r\n')
+    frame = _compile("DbFileInput", {"file": path.name})(input_dir=tmp_path, output_dir=tmp_path)
+    assert frame.columns.tolist() == ["text"]
+    assert pd.isna(frame.iloc[0, 0])
+    assert frame.iloc[1:, 0].tolist() == ["", "next"]
+
+
+def test_limited_csv_keeps_leading_zeroes_in_identifiers(tmp_path):
+    path = tmp_path / "input.csv"
+    path.write_bytes(b'account,amount\r\n"0012",4\r\n12,5\r\nABC,6\r\n')
+    config = {"file": path.name, "file_attributes": {"RecordLimit": "2"}}
+    frame = _compile("DbFileInput", config)(input_dir=tmp_path, output_dir=tmp_path)
+    assert frame.to_dict("records") == [{"account": "0012", "amount": 4}, {"account": "12", "amount": 5}]
 
 
 @pytest.mark.parametrize(

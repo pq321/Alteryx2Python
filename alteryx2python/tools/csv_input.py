@@ -3,7 +3,7 @@
 import codecs
 import csv
 from io import StringIO
-from itertools import dropwhile, islice
+from itertools import chain, islice
 import re
 
 import pandas as pd
@@ -61,9 +61,24 @@ def input_field_names(labels, prefix):
 
 def _csv_headers(source, options):
     start = options.get("skiprows") or 0
-    lines = dropwhile(lambda line: not line.strip(), islice(source, start, None))
-    labels = next(csv.reader(lines, delimiter=options.get("delimiter", ",")), [])
-    return input_field_names(labels, "Field_")
+    lines = islice(source, start, None)
+    for index, line in enumerate(lines, start):
+        if line.strip():
+            labels = next(csv.reader(chain((line,), lines), delimiter=options.get("delimiter", ",")))
+            return input_field_names(labels, "Field_"), index
+    return [], start
+
+
+def _preserve_padded_integers(frame, data, options, separators):
+    if options.get("dtype") is not None:
+        return
+    numeric_columns = frame.select_dtypes(include="number").columns
+    if numeric_columns.empty or not re.search(rf'(?:^|[{separators}])"?[+-]?0\d+"?(?=[{separators}]|$)', data):
+        return
+    text = pd.read_csv(StringIO(data, newline=""), **{**options, "dtype": str})
+    for column in numeric_columns:
+        if text[column].str.fullmatch(r"[+-]?0\d+", na=False).any():
+            frame[column] = text[column]
 
 
 def _parse_delimited_file(path, encoding, options, *, text_fields=False):
@@ -79,34 +94,34 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
         frame = pd.read_csv(path, encoding=encoding, **options)
         if has_header:
             with open(path, encoding=encoding, newline="") as source:
-                names = _csv_headers(source, options)
+                names, _ = _csv_headers(source, options)
             if len(names) == len(frame.columns):
                 frame.columns = names
         return frame
     with open(path, encoding=encoding, newline="") as source:
         data = source.read()
-    names = _csv_headers(StringIO(data, newline=""), options) if has_header else None
-    if '""' not in data:
-        frame = pd.read_csv(StringIO(data, newline=""), **options)
-        if names is not None and len(names) == len(frame.columns):
-            frame.columns = names
-        return frame
-
+    names = None
+    if has_header:
+        names, header_line = _csv_headers(StringIO(data, newline=""), options)
+        if len(names) == 1:
+            # In a one-field file an empty record represents a null, not a missing row.
+            options.setdefault("skip_blank_lines", False)
+            options["skiprows"] = header_line
     # Protect quoted empty fields before pandas strips the quotes. In Alteryx,
     # quoted empties are strings and unquoted empty fields are null.
     separators = re.escape(delimiter) + r"\r\n"
-    fields = re.compile(rf'(^|[{separators}])("(?:[^"]|"")*"|[^{separators}]*)(?=[{separators}]|$)')
-    token = "__a2p_quoted_empty__"
-    while token in data:
-        token += "_"
-    protected = fields.sub(
-        lambda field: field[1] + token if field[2] == '""' else field[0],
-        data,
-    )
-    frame = pd.read_csv(StringIO(protected, newline=""), **options)
+    token = None
+    if '""' in data:
+        fields = re.compile(rf'(^|[{separators}])("(?:[^"]|"")*"|[^{separators}]*)(?=[{separators}]|$)')
+        token = "__a2p_quoted_empty__"
+        while token in data:
+            token += "_"
+        data = fields.sub(lambda field: field[1] + token if field[2] == '""' else field[0], data)
+    frame = pd.read_csv(StringIO(data, newline=""), **options)
+    _preserve_padded_integers(frame, data, options, separators)
     if names is not None and len(names) == len(frame.columns):
         frame.columns = names
-    return frame.replace(token, "")
+    return frame.replace(token, "") if token else frame
 
 
 def read_delimited_file(path, *, encoding=None, **options):

@@ -645,6 +645,7 @@ def _compare(args, case):
     incomplete_nodes = {item["node_id"] for item in [*incomplete, *missing] if item.get("node_id")}
     has_final_outputs = bool(
         manifest.get("sink_files") or manifest.get("render_folders") or manifest.get("event_commands_sha256")
+        or manifest.get("command_bindings")
     )
     if blocker:
         final_status, final_count = "blocked", "—"

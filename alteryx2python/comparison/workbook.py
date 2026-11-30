@@ -26,11 +26,13 @@ def workbook_snapshot(path):
         workbook.close()
 
 def trim_workbook_padding(sheets):
-    # Excel writers omit different amounts of trailing cell padding in sparse rows.
+    # Excel writers omit different amounts of trailing padding in sparse sheets.
     for rows in sheets.values():
         for row in rows:
             while row and row[-1] == (None, None):
                 row.pop()
+        while rows and not rows[-1]:
+            rows.pop()
     return sheets
 
 

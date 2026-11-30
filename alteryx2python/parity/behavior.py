@@ -82,7 +82,7 @@ def compare_behavior_runs(
     if python.get("runtime_sha256") != current_runtime_hash:
         issues.append("python_runtime_changed_or_unrecorded")
     outcomes = (native.get("status"), python.get("status"))
-    for key in ("event_artifacts", "sink_artifacts", "render_digests"):
+    for key in ("event_artifacts", "sink_artifacts", "render_digests", "command_artifacts"):
         if key not in native:
             continue
         if native.get(key) is None or python.get(key) is None:
@@ -188,7 +188,7 @@ def compare_behavior_runs(
         incomplete.append("missing_native_outputs")
     has_artifact_evidence = any(
         bool(native.get(key)) and bool(python.get(key))
-        for key in ("sink_artifacts", "render_digests", "event_artifacts")
+        for key in ("sink_artifacts", "render_digests", "event_artifacts", "command_artifacts")
     )
     if outcomes == ("success", "success") and not has_artifact_evidence and not any(
         item["status"] in {"match", "coarse_match"} for item in comparisons
