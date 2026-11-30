@@ -2,14 +2,41 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 
+def _installed_macro_roots():
+    bins = []
+    for name in ("APPDATA", "PROGRAMDATA", "LOCALAPPDATA"):
+        if parent := os.environ.get(name):
+            engine = Path(parent) / "Alteryx" / "Engine"
+            for info in sorted(engine.glob("*/InstallInfo.xml"), reverse=True):
+                try:
+                    settings = ET.parse(info).getroot()
+                except (OSError, ET.ParseError):
+                    continue
+                if directory := (settings.findtext("./InstallDir64") or "").strip():
+                    install = Path(os.path.expandvars(directory.strip('"')))
+                    bins.extend((install, install / "bin"))
+    for name in ("ProgramFiles", "LOCALAPPDATA"):
+        if parent := os.environ.get(name):
+            bins.append(Path(parent) / "Alteryx" / "bin")
+    bins.append(Path("D:/Alteryx/bin"))
+    for folder in dict.fromkeys(bins):
+        yield folder / "RuntimeData" / "Macros"
+        yield folder / "HtmlPlugins"
+
+
 def resolve_macro_path(raw, base, embedded=()):
     path = Path(raw)
-    roots = (Path(base), Path("D:/Alteryx/bin/RuntimeData/Macros"), Path("D:/Alteryx/bin/HtmlPlugins"))
-    candidates = (path,) if path.is_absolute() else (root / path for root in roots)
+    if path.is_absolute():
+        candidates = (path,)
+    else:
+        from itertools import chain
+
+        candidates = (root / path for root in chain((Path(base),), _installed_macro_roots()))
     for candidate in candidates:
         selected = candidate.resolve()
         if selected.is_file() or str(selected) in embedded:
