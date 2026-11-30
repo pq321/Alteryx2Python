@@ -105,6 +105,7 @@ def compare_behavior_runs(
     else:
         incomplete.append("workflow_outcome_unverified")
     both_failed = outcomes == ("failed", "failed")
+    outputs_only = native.get("probe_mode") == "outputs_only"
     for node_id in sorted(set(native["nodes"]) | set(python["nodes"])):
         left = native["nodes"].get(node_id)
         right = python["nodes"].get(node_id)
@@ -160,6 +161,8 @@ def compare_behavior_runs(
         # Successful checkpoints remain comparable before a later failure.
         for direction in ("inputs", "outputs"):
             a, b = left.get(direction, {}), right.get(direction, {})
+            if outputs_only and not a:
+                continue
             for anchor in sorted(set(a) | set(b)):
                 if anchor not in a or anchor not in b:
                     if both_failed and left_status != "success":
@@ -183,7 +186,11 @@ def compare_behavior_runs(
         incomplete.append("unreadable_native_outputs")
     if not both_failed and native.get("missing"):
         incomplete.append("missing_native_outputs")
-    if outcomes == ("success", "success") and not any(
+    has_artifact_evidence = any(
+        bool(native.get(key)) and bool(python.get(key))
+        for key in ("sink_artifacts", "render_digests", "event_artifacts")
+    )
+    if outcomes == ("success", "success") and not has_artifact_evidence and not any(
         item["status"] in {"match", "coarse_match"} for item in comparisons
     ):
         incomplete.append("no_successful_data_evidence")
@@ -217,6 +224,8 @@ def compare_behavior_runs(
         **({"align_checkpoints": True} if align_checkpoints else {}),
         "missing_native_outputs": native.get("missing", []),
         "unreadable_native_outputs": native.get("unreadable", []),
+        **({"probe_mode": native["probe_mode"]} if native.get("probe_mode") else {}),
+        **({"skipped_amp_probes": native["skipped_amp_probes"]} if native.get("skipped_amp_probes") else {}),
         "universal_equivalence_proven": False,
     }
 

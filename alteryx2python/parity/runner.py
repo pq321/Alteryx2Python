@@ -341,6 +341,7 @@ def prepare(
     capture_reference: bool = True, allow_missing_inputs: bool = False,
     instrumented_filename: str | None = None, log_event_ids=(),
     dynamic_inputs: dict | None = None, isolate_xlsx_render: bool = False, as_of=None, best_effort=False,
+    include_probes: bool = True,
 ) -> dict:
     workflow_path = workflow_path.resolve()
     workflow = XmlWorkflowParser().parse(workflow_path)
@@ -478,6 +479,11 @@ def prepare(
         if parent.tag in {"Nodes", "ChildNodes"}
         for child in parent.findall("Node")
     }
+    has_final_outputs = bool(renders) or any(
+        node.tool_type == "DbFileOutput" and node.node_id not in static_skips and node.node_id not in skipped_probes
+        for node in workflow.nodes
+    )
+    emit_probes = include_probes or not has_final_outputs
     probes = []
     input_hashes = {}
     sink_files = {}
@@ -554,7 +560,7 @@ def prepare(
         anchors = set(metadata.output_anchors) | {
             anchor.name for anchor in node.output_anchors
         }
-        if node.tool_type == "DbFileOutput" or node.node_id in renders:
+        if not emit_probes or node.tool_type == "DbFileOutput" or node.node_id in renders:
             anchors = set()
         for anchor_number, anchor in enumerate(sorted(anchors), 1):
             if (node.node_id, anchor) in inactive_detours:
@@ -644,6 +650,7 @@ def prepare(
         **({"dynamic_inputs": dynamic_inputs} if dynamic_inputs else {}),
         **({"render_folders": render_folders, "report_projection_nodes": sorted(projected_nodes)} if render_folders else {}),
         "engine_mode": "amp" if use_amp else "original",
+        "probe_mode": "full" if emit_probes else "outputs_only",
         "macro_dependencies_sha256": {},
         "probes": probes,
         "skipped_probes": skipped_probes,
@@ -803,8 +810,8 @@ def _without_probe_messages(snapshot: dict, probe_paths: dict[str, Path]) -> tup
 
 
 def collect_native(directory: Path, *, manual: bool = False, capture_report_fields: bool = False,
-                   _verified_manifest: dict | None = None) -> dict:
-    from .amp_export import native_probe_path
+                   _verified_manifest: dict | None = None, skip_amp_probes: bool = False) -> dict:
+    from .amp_export import _is_amp, native_probe_path
 
     manifest = verify_manifest(directory) if _verified_manifest is None else _verified_manifest
     run_path = directory / "native-run.json"
@@ -859,6 +866,8 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
         for node in manifest["nodes"]
     }
     missing, unreadable = [], []
+    skipped_amp_probes = 0
+    skipped_amp_nodes: set[str] = set()
     capture_files = {node_id: {"inputs": {}, "outputs": {}} for node_id in nodes}
     input_sources = {}
     report_snapshots = {}
@@ -880,7 +889,15 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
                 raise ValueError("Native output changed after engine run")
             if review is not None and path.name not in review["output_sha256"]:
                 raise ValueError("Native output was not recorded in Designer evidence")
-            readable_path = native_probe_path(path)
+            if skip_amp_probes and _is_amp(path):
+                try:
+                    readable_path = native_probe_path(path)
+                except ValueError:
+                    skipped_amp_probes += 1
+                    skipped_amp_nodes.add(probe["node_id"])
+                    continue
+            else:
+                readable_path = native_probe_path(path)
             if review is not None and readable_path != path:
                 if readable_path.relative_to(directory).as_posix() not in review["output_sha256"]:
                     raise ValueError("Classic export was not attested with its AMP probe")
@@ -931,6 +948,7 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
     workflow_failed = run.get("status") == "failed" or (
         review is not None and review.get("status") == "failed"
     )
+    outputs_only = manifest.get("probe_mode") == "outputs_only" or (skip_amp_probes and skipped_amp_probes > 0)
     for definition in manifest["nodes"]:
         node_id = definition["node_id"]
         node = nodes[node_id]
@@ -943,11 +961,15 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
             continue
         if review is not None:
             node["status"] = review["node_outcomes"].get(node_id, "unknown")
+            if skip_amp_probes and node["status"] == "unknown" and run.get("status") == "success" and node_id in skipped_amp_nodes:
+                node["status"] = "success"
         elif run["status"] == "success":
             expected = [
                 probe for probe in manifest["probes"] if probe["node_id"] == node_id
             ]
-            if all(probe["anchor"] in node["outputs"] for probe in expected):
+            if (skip_amp_probes and node_id in skipped_amp_nodes) or all(
+                probe["anchor"] in node["outputs"] for probe in expected
+            ):
                 node["status"] = "success"
         # A failed workflow never wrote these probes: the node demonstrably
         # produced no output, which is itself the behaviour to compare.
@@ -955,7 +977,7 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
                 and node["status"] == "unknown" and not node["outputs"]):
             node["status"] = "failed"
             node["failure_source"] = "no_probe_written"
-        if not node["outputs"] and node["status"] == "success" and not (
+        if not outputs_only and not node["outputs"] and node["status"] == "success" and not (
             definition.get("no_data_output") or node["tool_type"] == "DbFileOutput" and node["inputs"]
         ):
             node["status"] = "unknown"
@@ -970,6 +992,8 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
     return {
         "producer": "alteryx",
         "engine_mode": manifest["engine_mode"],
+        "probe_mode": "outputs_only" if outputs_only else manifest.get("probe_mode", "full"),
+        **({"skipped_amp_probes": skipped_amp_probes} if skipped_amp_probes else {}),
         "source_sha256": manifest["source_sha256"],
         "answers": manifest.get("answers"),
         **({"event_artifacts": run.get("event_artifacts")} if manifest.get("event_commands_sha256") else {}),

@@ -688,20 +688,78 @@ def render_io_utils_py(
         ).strip()
     )
 
-    from alteryx2python.tools.csv_input import read_delimited_file
-    from alteryx2python.tools.dbfileinput import read_excel_data
-    from alteryx2python.tools.dbfileoutput import write_delimited_table, write_xlsx
-    from alteryx2python.yxdb_file import read_yxdb_frame
+    has_yxdb_in = any(entry.get("format") == "yxdb" for entry in spec.inputs.values())
+    has_excel_in = needs_excel_in or any(entry.get("format") == "excel" for entry in spec.inputs.values())
+    has_csv_in = any(entry.get("format", "csv") == "csv" for entry in spec.inputs.values())
+    has_excel_out = needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
+    has_csv_out = any(entry.get("format", "csv") == "csv" for entry in spec.outputs.values())
 
     io_linker = SourceLinker()
-    csv_reader = io_linker.function(read_delimited_file)
-    excel_reader = io_linker.function(read_excel_data)
-    yxdb_reader = io_linker.function(read_yxdb_frame)
-    csv_writer = io_linker.function(write_delimited_table)
-    excel_writer = io_linker.function(write_xlsx)
-    sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
+    csv_reader = excel_reader = yxdb_reader = csv_writer = excel_writer = None
+    if has_csv_in:
+        from alteryx2python.tools.csv_input import read_delimited_file
 
-    # Delimited & Excel readers
+        csv_reader = io_linker.function(read_delimited_file)
+    if has_excel_in:
+        from alteryx2python.tools.dbfileinput import read_excel_data
+
+        excel_reader = io_linker.function(read_excel_data)
+    if has_yxdb_in:
+        from alteryx2python.yxdb_file import read_yxdb_frame
+
+        yxdb_reader = io_linker.function(read_yxdb_frame)
+    if has_csv_out:
+        from alteryx2python.tools.dbfileoutput import write_delimited_table
+
+        csv_writer = io_linker.function(write_delimited_table)
+    if has_excel_out:
+        from alteryx2python.tools.dbfileoutput import write_xlsx
+
+        excel_writer = io_linker.function(write_xlsx)
+    if io_linker.definitions:
+        sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
+
+    # Emit only the input reader branches required by this workflow's configured inputs.
+    read_branches: list[str] = []
+    if has_yxdb_in:
+        read_branches.append(
+            'if fmt == "yxdb":\n'
+            '    df = _read_yxdb(path, limit=nrows)'
+        )
+    if has_excel_in:
+        keyword = "elif" if read_branches else "if"
+        read_branches.append(
+            f'{keyword} fmt == "excel":\n'
+            '    df = _read_excel(\n'
+            '        path, header=header, skiprows=skiprows, nrows=nrows,\n'
+            '        sheet_name=entry.get("sheet_name", 0), usecols=entry.get("usecols"),\n'
+            '        defined_name=entry.get("defined_name"), sheet_list=entry.get("sheet_list", False),\n'
+            '    )'
+        )
+    if has_csv_in:
+        keyword = "else:" if read_branches else 'if fmt in {"csv", "tsv", "txt"} or True:'
+        if read_branches:
+            read_branches.append(
+                'else:\n'
+                '    df = _read_csv(\n'
+                '        path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),\n'
+                '        header=header, skiprows=skiprows, nrows=nrows,\n'
+                '    )'
+            )
+        else:
+            read_branches.append(
+                'df = _read_csv(\n'
+                '    path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),\n'
+                '    header=header, skiprows=skiprows, nrows=nrows,\n'
+                ')'
+            )
+    else:
+        if read_branches:
+            read_branches.append('else:\n    raise ValueError(f"Unsupported input format: {fmt}")')
+        else:
+            read_branches.append('raise ValueError(f"Unsupported input format: {fmt}")')
+
+    read_dispatch = textwrap.indent("\n".join(read_branches), "    ")
     sections.append(
         textwrap.dedent(
             '''
@@ -715,19 +773,7 @@ def render_io_utils_py(
                 skiprows = int(entry.get("skip_rows", 0))
                 nrows = entry.get("max_rows")
 
-                if fmt == "yxdb":
-                    df = _read_yxdb(path, limit=nrows)
-                elif fmt == "excel":
-                    df = _read_excel(
-                        path, header=header, skiprows=skiprows, nrows=nrows,
-                        sheet_name=entry.get("sheet_name", 0), usecols=entry.get("usecols"),
-                        defined_name=entry.get("defined_name"), sheet_list=entry.get("sheet_list", False),
-                    )
-                else:
-                    df = _read_csv(
-                        path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),
-                        header=header, skiprows=skiprows, nrows=nrows,
-                    )
+            __READ_DISPATCH__
 
                 if not has_header and not entry.get("sheet_list"):
                     df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
@@ -735,7 +781,7 @@ def render_io_utils_py(
                     audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)
                 return df
             '''
-        ).strip()
+        ).strip().replace("__READ_DISPATCH__", read_dispatch)
     )
 
     if spec.references:
@@ -792,19 +838,27 @@ def render_io_utils_py(
         '''
         def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict) -> Path:
             fmt = entry.get("format", "csv")
-
-            if fmt == "excel":
-                path = resolve_output_path(config, entry)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                sheet_name = str(entry.get("sheet_name") or "Sheet1")
-                has_header = bool(entry.get("has_header", True))
-                _write_excel(
-                    path, out_df, sheet_name, header=has_header,
-                    replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
-                )
-                return path
         '''
     ).strip()
+
+    if has_excel_out:
+        writer_code += "\n\n" + textwrap.indent(
+            textwrap.dedent(
+                '''
+                if fmt == "excel":
+                    path = resolve_output_path(config, entry)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    sheet_name = str(entry.get("sheet_name") or "Sheet1")
+                    has_header = bool(entry.get("has_header", True))
+                    _write_excel(
+                        path, out_df, sheet_name, header=has_header,
+                        replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
+                    )
+                    return path
+                '''
+            ).strip(),
+            "    ",
+        )
 
     if needs_render_html:
         writer_code += "\n\n" + textwrap.indent(
@@ -863,22 +917,25 @@ def render_io_utils_py(
             "    ",
         )
 
-    writer_code += "\n\n" + textwrap.indent(
-        textwrap.dedent(
-            '''
-            path = resolve_output_path(config, entry)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            delimiter = str(entry.get("delimiter", ","))
-            encoding = str(entry.get("encoding", "utf-8"))
-            has_header = bool(entry.get("has_header", True))
-            line_terminator = str(entry.get("line_terminator", "\\n"))
-            _write_csv(path, out_df, header=has_header, delimiter=delimiter,
-                       line_ending=line_terminator, encoding=encoding, midnight_as_date=True)
-            return path
-            '''
-        ).strip(),
-        "    ",
-    )
+    if has_csv_out:
+        writer_code += "\n\n" + textwrap.indent(
+            textwrap.dedent(
+                '''
+                path = resolve_output_path(config, entry)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                delimiter = str(entry.get("delimiter", ","))
+                encoding = str(entry.get("encoding", "utf-8"))
+                has_header = bool(entry.get("has_header", True))
+                line_terminator = str(entry.get("line_terminator", "\\n"))
+                _write_csv(path, out_df, header=has_header, delimiter=delimiter,
+                           line_ending=line_terminator, encoding=encoding, midnight_as_date=True)
+                return path
+                '''
+            ).strip(),
+            "    ",
+        )
+    else:
+        writer_code += '\n\n    raise ValueError(f"Unsupported output format: {fmt}")'
     writer_code += "\n\n\n" + textwrap.dedent(
         '''
         def write_output_table(
@@ -1123,11 +1180,18 @@ def render_io_utils_py(
             ).strip()
         )
 
-    return ("\n\n\n".join(sections) + "\n").replace(
-        "_read_yxdb(path", f"{yxdb_reader}(path",
-    ).replace("_read_excel(", f"{excel_reader}(").replace("_read_csv(", f"{csv_reader}(").replace(
-        "_write_csv(path", f"{csv_writer}(path",
-    ).replace("_write_excel(", f"{excel_writer}(")
+    rendered = "\n\n\n".join(sections) + "\n"
+    if yxdb_reader:
+        rendered = rendered.replace("_read_yxdb(path", f"{yxdb_reader}(path")
+    if excel_reader:
+        rendered = rendered.replace("_read_excel(", f"{excel_reader}(")
+    if csv_reader:
+        rendered = rendered.replace("_read_csv(", f"{csv_reader}(")
+    if csv_writer:
+        rendered = rendered.replace("_write_csv(path", f"{csv_writer}(path")
+    if excel_writer:
+        rendered = rendered.replace("_write_excel(", f"{excel_writer}(")
+    return rendered
 
 
 def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:

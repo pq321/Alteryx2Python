@@ -275,7 +275,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
 
 
 def prepare_migration(source, directory, *, supplied=None, interactive=False, allow_missing=False, event_commands=(),
-                      instrumented_filename=None, log_event_ids=()):
+                      instrumented_filename=None, log_event_ids=(), include_probes=True):
     log_event_ids = tuple(log_event_ids)
     source, directory = source.resolve(), directory.resolve()
     workflow = XmlWorkflowParser().parse(source)
@@ -309,7 +309,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
             source, directory, workflow, document, questions, phase_one_sha256,
             supplied=supplied, interactive=interactive, allow_missing=allow_missing,
             event_commands=event_commands, instrumented_filename=instrumented_filename,
-            log_event_ids=log_event_ids,
+            log_event_ids=log_event_ids, include_probes=include_probes,
         ))
     except (ValueError, OSError, RuntimeError, KeyError, EOFError) as error:
         result.update(status="incomplete", failure={"type": type(error).__name__, "message": str(error)})
@@ -323,7 +323,8 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
 
 
 def _prepare_validation(source, directory, workflow, document, questions, phase_one_sha256, *,
-                        supplied, interactive, allow_missing, event_commands, instrumented_filename, log_event_ids):
+                        supplied, interactive, allow_missing, event_commands, instrumented_filename, log_event_ids,
+                        include_probes=True):
     is_app = source.suffix.lower() == ".yxwz"
     write_json(directory / "nodes.json", [
         {"id": node.node_id, "tool": node.tool_type, "configuration": node.config.get("normalized", {})}
@@ -389,7 +390,8 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
                        capture_reference=False, allow_missing_inputs=allow_missing,
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
-                       as_of=as_of if dynamic_inputs or has_render else None)
+                       as_of=as_of if dynamic_inputs or has_render else None,
+                       include_probes=include_probes)
     if answers is not None:
         instrumented = native / manifest["instrumented_file"]
         configured, _ = configure_workflow(instrumented, answers)
@@ -459,7 +461,7 @@ def _resolve_event_commands(document, source_dir, log_event_ids):
 
 
 def resume_migration(directory, *, native_outcome=None, failed_nodes=(), skipped_nodes=(), table_selection=None,
-                     _verified_manifest=None):
+                     _verified_manifest=None, skip_amp_probes=False):
     directory = directory.resolve()
     native = directory / "native"
     manifest = verify_manifest(native) if _verified_manifest is None else _verified_manifest
@@ -470,7 +472,8 @@ def resume_migration(directory, *, native_outcome=None, failed_nodes=(), skipped
     while destination.exists():
         attempt += 1
         destination = directory / f"delivery-{attempt}"
-    result = verify_delivery(native, destination, observable=True, table_selection=table_selection, _verified_manifest=manifest)
+    result = verify_delivery(native, destination, observable=True, table_selection=table_selection,
+                             _verified_manifest=manifest, skip_amp_probes=skip_amp_probes)
     result["report"] = str(destination / "acceptance.json")
     return result
 

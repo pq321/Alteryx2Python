@@ -970,7 +970,7 @@ def test_input_data_sample_csv_config_executes_against_official_sample_file():
     assert output.iloc[0]["State"]
 
 
-def test_input_data_sample_excel_named_range_is_explicitly_deferred():
+def test_input_data_sample_excel_named_range_reads_defined_range():
     path = SAMPLES / "01 In Out" / "Input_Data.yxmd"
     workflow = _parse_sample(path)
     config = _node_config(
@@ -980,8 +980,11 @@ def test_input_data_sample_excel_named_range_is_explicitly_deferred():
     )
     config = {**config, "base_dir": str(path.parent)}
 
-    with pytest.raises(NotImplementedError, match="Named ranges"):
-        dbfileinput_tool({}, config, WorkflowContext())
+    output = dbfileinput_tool({}, config, WorkflowContext())["Output"]
+
+    assert len(output) == 3
+    assert "Customer_ID" in output.columns
+    assert "Spend" in output.columns
 
 
 def test_input_data_sample_csv_node_executes_through_graph_runtime():

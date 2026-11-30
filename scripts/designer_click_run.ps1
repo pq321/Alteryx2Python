@@ -1103,7 +1103,8 @@ function Click-DesignerToolbarButton($Button) {
 function Close-ManagedWorkflow([string]$Filename) {
     # Leave all tabs in a borrowed window in place, including the test copy.
     if ($script:sessionMode -eq 'reused') { return }
-    Set-DesignerStage "close managed tab $Filename"
+    $closeTimeout = [Math]::Min([Math]::Max(30, [int][Math]::Ceiling($TimeoutSeconds * 0.25)), $TimeoutSeconds)
+    Set-DesignerStage "close managed tab $Filename" ($closeTimeout + 10)
     if (-not (Get-SessionWindow).MainWindowTitle.EndsWith($Filename, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The current tab is no longer the workflow opened by the script.'
     }
@@ -1122,7 +1123,7 @@ function Close-ManagedWorkflow([string]$Filename) {
             return
         }
         if (-not (Get-SessionWindow).MainWindowTitle.EndsWith($Filename, [StringComparison]::OrdinalIgnoreCase)) { $true }
-    } ([Math]::Min(15, $TimeoutSeconds))
+    } $closeTimeout
     if (-not $closed) { throw "Timed out closing the run tab: $Filename" }
 }
 
@@ -1212,7 +1213,8 @@ function Open-WorkflowInSession([string]$Path) {
     Set-DesignerStage 'activate Designer and open the workflow file picker' 15
     $file = Open-WorkflowFilePicker
     if (-not $file) { throw 'Designer did not open Alteryx - Open File after Ctrl+O.' }
-    Set-DesignerStage "select and load $name in Designer" 25
+    $loadBudget = [Math]::Min([Math]::Max(45, [int][Math]::Ceiling($TimeoutSeconds * 0.5)), $TimeoutSeconds)
+    Set-DesignerStage "select and load $name in Designer" $loadBudget
     $selected = Wait-For {
         [DesignerMouse]::SelectFile($file, $script:sessionId, $Path)
     } 10
@@ -1628,11 +1630,12 @@ function Run-Case($Case) {
         })
         if ($missing.Count -eq 0 -and (Test-RenderFolders $Case)) { $true }
     } $TimeoutSeconds
-    Set-DesignerStage "wait for $name to finish"
+    $finishTimeout = [Math]::Min([Math]::Max(60, [int][Math]::Ceiling($TimeoutSeconds * 0.5)), $TimeoutSeconds)
+    Set-DesignerStage "wait for $name to finish" ($finishTimeout + 10)
     $idle = Wait-For {
         if ([DesignerMouse]::IsRunReady($handle)) { $true }
         else { Find-DesignerRunButton }
-    } ([Math]::Min(15, $TimeoutSeconds))
+    } $finishTimeout
     Set-DesignerStage "capture the $name result"
     $capture = Join-Path $Case.folder 'designer-result.png'
     try { [DesignerMouse]::Save($handle, $capture) }

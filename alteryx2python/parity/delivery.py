@@ -7,7 +7,7 @@ from datetime import datetime
 import json
 import re
 from pathlib import Path, PureWindowsPath
-from shutil import copyfile
+from shutil import copyfile, rmtree
 import subprocess
 import sys
 import tempfile
@@ -17,7 +17,7 @@ from zipfile import BadZipFile
 
 from openpyxl.utils.exceptions import InvalidFileException
 
-from alteryx2python.comparison.workbook import first_workbook_difference
+from alteryx2python.comparison.workbook import first_workbook_difference, workbook_roundoff_summary
 from alteryx2python.expressions.errors import ExpressionError
 from alteryx2python.generator.package_compiler import ModularPackageGenerator, PackageArtifact
 from alteryx2python.generator.parameters import _alternate
@@ -43,6 +43,7 @@ from .runner import (
     verify_manifest,
     write_json,
 )
+from .runtime_facts import extract_runtime_facts
 from .snapshot import frame_snapshot
 from .table_reports import write_table_reports
 
@@ -204,6 +205,10 @@ def _describe_native_artifacts(findings, manifest, native_directory, phase_one_d
                 material = _workbook_detail(expected, actual, allow_excel_roundoff=True)
                 if material is None:
                     item.update(status="coarse_match", reason="excel_numeric_roundoff")
+                    try:
+                        item.update(workbook_roundoff_summary(expected, actual))
+                    except (OSError, ValueError, BadZipFile, InvalidFileException):
+                        pass
                 elif material != detail:
                     item["detail"] = material
                     item["first_exact_difference"] = detail
@@ -238,13 +243,23 @@ def _build_case_overrides(
     return overrides
 
 
-def write_phase_two_candidate(workflow, destination: Path, *, phase_one_sha256: str, log_event_ids=()):
-    """Compile and save the frozen IR before attempting runtime verification."""
+def write_phase_two_candidate(
+    workflow,
+    destination: Path,
+    *,
+    phase_one_sha256: str,
+    log_event_ids=(),
+    runtime_facts: dict | None = None,
+):
+    """Compile and save the frozen IR, enriched with optional Phase 1 runtime facts."""
     delivery_profile = XLSX_PROFILE if any(
         node.tool_type == "PortfolioComposerRender" for node in workflow.nodes
     ) else None
     artifact = ModularPackageGenerator().generate(
-        workflow, delivery_profile=delivery_profile, log_event_ids=log_event_ids,
+        workflow,
+        delivery_profile=delivery_profile,
+        log_event_ids=log_event_ids,
+        runtime_facts=runtime_facts,
     )
     artifact.manifest["phase_one_sha256"] = phase_one_sha256
     artifact.write(destination)
@@ -480,7 +495,8 @@ def _run_additional_boundary_cases(
 
 
 def verify_delivery(native_directory: Path, destination: Path, *, timeout: float = 120, observable: bool = False,
-                    table_selection: tuple[str | None, str | None] | None = None, _verified_manifest: dict | None = None) -> dict:
+                    table_selection: tuple[str | None, str | None] | None = None, _verified_manifest: dict | None = None,
+                    skip_amp_probes: bool = False) -> dict:
     native_directory, destination = native_directory.resolve(), destination.resolve()
     started = perf_counter()
     manifest = verify_manifest(native_directory) if _verified_manifest is None else _verified_manifest
@@ -512,24 +528,6 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
         "native_vs_phase_one": "pending", "phase_one_outcome": "pending",
         "phase_one_vs_phase_two": "pending", "standalone_execution": "pending",
     }
-    pkg_dir = destination / "package"
-    phase_started = perf_counter()
-    pkg_artifact = None
-    try:
-        pkg_artifact = write_phase_two_candidate(
-            workflow, pkg_dir, phase_one_sha256=phase_one_sha256, log_event_ids=log_event_ids,
-        )
-    except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError) as error:
-        report.update(phase_two_generation="failed", failure={"type": type(error).__name__, "message": str(error)})
-    else:
-        report.update(
-            phase_two_generation="generated",
-            phase_two_package=str(pkg_dir),
-            phase_two_sha256=pkg_artifact.manifest["generated_sha256"],
-        )
-    timings["phase_two_compile"] = round(perf_counter() - phase_started, 3)
-    write_json(destination / "acceptance.json", report)
-
     runtime = _case_runtime(manifest)
     sink_names = {
         node.node_id: PureWindowsPath(node.config["normalized"]["file"].split("|||", 1)[0]).name
@@ -538,6 +536,28 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     if len(set(sink_names.values())) != len(sink_names):
         raise ValueError("Delivery verification requires distinct output filenames")
     xlsx_sinks = {name for name in sink_names.values() if Path(name).suffix.lower() == ".xlsx"}
+
+    pkg_dir = destination / "package"
+    phase_started = perf_counter()
+    pkg_artifact = None
+    try:
+        pkg_artifact = write_phase_two_candidate(
+            workflow,
+            pkg_dir,
+            phase_one_sha256=phase_one_sha256,
+            log_event_ids=log_event_ids,
+        )
+    except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError) as error:
+        report.update(phase_two_generation="failed", failure={"type": type(error).__name__, "message": str(error)})
+    else:
+        report.update(
+            phase_two_generation="generated",
+            phase_two_package=str(pkg_dir),
+            phase_two_sha256=pkg_artifact.manifest["generated_sha256"],
+            phase_two_runtime_facts_used=False,
+        )
+    timings["phase_two_compile"] = round(perf_counter() - phase_started, 3)
+    write_json(destination / "acceptance.json", report)
 
     phase_started = perf_counter()
     try:
@@ -555,6 +575,36 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     first["phase_one_sha256"] = phase_one_sha256
     first["workflow_source_sha256"] = workflow.source_hash
     timings["phase_one_capture"] = round(perf_counter() - phase_started, 3)
+
+    runtime_facts = extract_runtime_facts(workflow, first)
+    if runtime_facts:
+        write_json(destination / "observed-facts.json", runtime_facts)
+        if pkg_artifact is not None:
+            enrich_started = perf_counter()
+            enriched_dir = destination / ".package-enriched"
+            if enriched_dir.exists():
+                rmtree(enriched_dir, ignore_errors=True)
+            try:
+                enriched_artifact = write_phase_two_candidate(
+                    workflow,
+                    enriched_dir,
+                    phase_one_sha256=phase_one_sha256,
+                    log_event_ids=log_event_ids,
+                    runtime_facts=runtime_facts,
+                )
+            except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError):
+                rmtree(enriched_dir, ignore_errors=True)
+            else:
+                if pkg_dir.exists():
+                    rmtree(pkg_dir)
+                enriched_dir.rename(pkg_dir)
+                pkg_artifact = enriched_artifact
+                report.update(
+                    phase_two_sha256=pkg_artifact.manifest["generated_sha256"],
+                    phase_two_runtime_facts_used=True,
+                )
+            timings["phase_two_compile"] = round(timings["phase_two_compile"] + (perf_counter() - enrich_started), 3)
+            write_json(destination / "acceptance.json", report)
     phase_started = perf_counter()
     report_snapshots = {}
     if render_folders:
@@ -579,7 +629,7 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
             "phase_one_log": phase_one_log.name, "phase_two_log": phase_two_log.name,
         }
     native = collect_native(native_directory, manual=True, capture_report_fields=table_selection is not None,
-                            _verified_manifest=manifest)
+                            _verified_manifest=manifest, skip_amp_probes=skip_amp_probes)
     _project_dynamic_probes(native, manifest)
     timings["native_collection"] = round(perf_counter() - phase_started, 3)
     phase_started = perf_counter()

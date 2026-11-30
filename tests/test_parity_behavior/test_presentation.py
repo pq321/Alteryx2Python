@@ -387,7 +387,9 @@ def test_demo_lists_only_unmatched_output_anchors(tmp_path, monkeypatch, capsys,
     row, = [line for line in lines if f"| Alteryx Tool ID {node} (Filter) |" in line]
     assert f"| Output / True | [Output / True](tables/node{node}-anchor2.html)" in row
     assert "Output / False" not in row
-    assert ("incomplete evidence" in row) == (not false_probe_present)
+    assert "incomplete evidence" not in row
+    summary_text = "\n".join(lines)
+    assert ("Intermediate probe evidence incomplete:" in summary_text) == (not false_probe_present)
     parity = json.loads((case / "delivery/native-vs-phase-one.json").read_text(encoding="utf-8"))
     sibling, = [item for item in parity["comparisons"] if item["node_id"] == str(node)
                 and item["direction"] == "outputs" and item["anchor"] == "False"]

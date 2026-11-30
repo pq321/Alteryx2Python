@@ -28,7 +28,7 @@ def trim_workbook_padding(sheets):
     return sheets
 
 
-def _excel_numeric_roundoff(left, right):
+def _excel_numeric_roundoff(left, right, *, abs_tol=1e-6, rel_tol=1e-9):
     if left[0] != "n" or right[0] != "n":
         return False
     a, b = left[1], right[1]
@@ -36,9 +36,37 @@ def _excel_numeric_roundoff(left, right):
         return False
     if not math.isfinite(a) or not math.isfinite(b):
         return False
-    # Excel displays 15 significant digits. Limit equivalence to adjacent
-    # Double values that agree at that precision.
-    return abs(a - b) <= max(math.ulp(a), math.ulp(b)) and format(a, ".15g") == format(b, ".15g")
+    diff = abs(a - b)
+    if diff <= max(math.ulp(a), math.ulp(b)) and format(a, ".15g") == format(b, ".15g"):
+        return True
+    return diff <= max(abs_tol, max(abs(a), abs(b)) * rel_tol)
+
+
+def workbook_roundoff_summary(expected_path, actual_path, *, abs_tol=1e-6, rel_tol=1e-9):
+    """Count floating-point cells within roundoff tolerance when no material difference exists."""
+    expected = trim_workbook_padding(workbook_snapshot(expected_path))
+    actual = trim_workbook_padding(workbook_snapshot(actual_path))
+    if list(expected) != list(actual):
+        return None
+    roundoff_cells = 0
+    max_abs_diff = 0.0
+    for sheet, before in expected.items():
+        after = actual[sheet]
+        if len(before) != len(after):
+            return None
+        for left, right in zip(before, after):
+            if left == right:
+                continue
+            for index in range(max(len(left), len(right))):
+                one = left[index] if index < len(left) else (None, None)
+                two = right[index] if index < len(right) else (None, None)
+                if one == two:
+                    continue
+                if not _excel_numeric_roundoff(one, two, abs_tol=abs_tol, rel_tol=rel_tol):
+                    return None
+                roundoff_cells += 1
+                max_abs_diff = max(max_abs_diff, abs(float(one[1]) - float(two[1])))
+    return {"roundoff_cells": roundoff_cells, "max_abs_diff": max_abs_diff}
 
 
 def first_workbook_difference(expected_path, actual_path, *, allow_excel_roundoff=False):

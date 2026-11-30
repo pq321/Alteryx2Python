@@ -149,6 +149,7 @@ class _SubgraphEmitter:
         delivery_profile: str | None = None,
         helper_linker: SourceLinker | None = None,
         is_macro: bool = False,
+        runtime_facts: dict[str, Any] | None = None,
     ) -> None:
         self.opt = opt
         self.workflow = opt.workflow
@@ -156,6 +157,7 @@ class _SubgraphEmitter:
         self.delivery_profile = delivery_profile
         self.linker = helper_linker if helper_linker is not None else SourceLinker()
         self.is_macro = is_macro
+        self.runtime_facts: dict[str, Any] = runtime_facts or {}
         self.pipeline_imports: set[str] = {"from __future__ import annotations", "import pandas as pd"}
         self.stage_defs: list[tuple[str, list[str], str]] = []  # (func_name, source_node_ids, code)
         self.stage_audit: dict[str, tuple[str, str]] = {}
@@ -629,7 +631,14 @@ class _SubgraphEmitter:
             return body, imps, params_used, [], True, dict(in_kinds)
 
         if kind == "Union":
-            from alteryx2python.tools.union import _expected_output_columns, _ordered_input_anchors
+            from alteryx2python.tools.union import (
+                _align_manual,
+                _byname_output_columns,
+                _expected_output_columns,
+                _ordered_input_anchors,
+                rename_union_fields,
+                stack_union_rows,
+            )
 
             ordered = _ordered_input_anchors(arg_names, cfg)
             if not ordered:
@@ -637,20 +646,38 @@ class _SubgraphEmitter:
             frames_expr = "[" + ", ".join(arg_names[a] for a in ordered) + "]"
             mode = str(cfg.get("mode", "ByName")).lower()
             lines = [f"frames = {frames_expr}"]
+            by_name_mode = str(cfg.get("by_name_output_mode", "All"))
+            homogeneous_nodes = set(self.runtime_facts.get("union_homogeneous_nodes") or ())
+            is_proven_homogeneous = node.node_id in homogeneous_nodes and mode == "byname"
+
             if mode == "byname":
-                lines.extend([
-                    "columns = list(dict.fromkeys(col for f in frames for col in f.columns))",
-                    "aligned = [f.reindex(columns=columns) for f in frames]",
-                ])
+                if by_name_mode.lower() == "subset":
+                    h_cols = self.linker.function(_byname_output_columns)
+                    lines.append(f"columns = {h_cols}(frames, {by_name_mode!r})")
+                else:
+                    lines.append("columns = list(dict.fromkeys(col for f in frames for col in f.columns))")
             elif mode == "bypos":
                 expected = _expected_output_columns(cfg.get("expected_output_schema"))
+                h_rename = self.linker.function(rename_union_fields)
                 lines.extend([
                     f"columns = {expected!r}" if expected else "columns = list(frames[0].columns)",
-                    "aligned = [f.set_axis(columns[:len(f.columns)], axis=1).reindex(columns=columns) for f in frames]",
+                    f"frames = [{h_rename}(f, columns[:len(f.columns)]) for f in frames]",
                 ])
+            elif mode in {"manual", "manualdelayed"}:
+                h_manual = self.linker.function(_align_manual)
+                manual_cfg = {key: cfg.get(key, {}) for key in ("manual_inputs", "input_connection_names")}
+                lines.append(f"columns, frames = {h_manual}({ordered!r}, dict(zip({ordered!r}, frames)), {manual_cfg!r})")
             else:
                 raise UnsupportedLowering(f"Unsupported Union mode: {mode}")
-            lines.append("return pd.concat(aligned, ignore_index=True)")
+
+            if is_proven_homogeneous:
+                lines.extend([
+                    "aligned = [f.reindex(columns=columns) for f in frames]",
+                    "return pd.concat(aligned, ignore_index=True)",
+                ])
+            else:
+                h_stack = self.linker.function(stack_union_rows)
+                lines.append(f"return {h_stack}(frames, columns)")
             return lines, imps, params_used, [], False, {}
 
         if kind == "Join":
@@ -1770,6 +1797,11 @@ class _SubgraphEmitter:
             return "union_streams"
         if kind == "Unique":
             return "deduplicate_rows"
+        if kind == "DynamicInput":
+            field = cfg.get("read_list_field")
+            return f"load_{_field_name(str(field))}_files" if field else "load_dynamic_files"
+        if kind == "Directory":
+            return "list_directory_files"
         return kind.lower()
 
     def _guard_params(self, node: NodeIR, by_id: dict[str, NodeIR], param_names: dict[str, str]) -> list[str]:
@@ -1836,8 +1868,18 @@ class _SubgraphEmitter:
                 if next(iter(cand.input_vars.values())) != prev.output_vars[0]:
                     break
 
-                # Rule A: Summarize -> Sort cohesive aggregation stage
-                if prev.tool_type == "Summarize" and cand.tool_type == "Sort" and len(group) == 1:
+                # Rule A: Summarize or linear derivation -> trailing Sort cohesive stage
+                if (
+                    cand.tool_type == "Sort"
+                    and (
+                        (prev.tool_type == "Summarize" and len(group) == 1)
+                        or (
+                            prev.can_inline_linear
+                            and all(g.tool_type in {"Select", "Formula", "Filter", "DataCleansing", "RecordID", "AutoField"} for g in group)
+                            and sum(len(g.body_lines) for g in group) + len(cand.body_lines) <= 32
+                        )
+                    )
+                ):
                     group.append(cand)
                     idx += 1
                     break
@@ -1845,9 +1887,9 @@ class _SubgraphEmitter:
                 if (
                     prev.can_inline_linear
                     and cand.can_inline_linear
-                    and prev.tool_type in {"Select", "Formula", "Filter", "DataCleansing"}
-                    and cand.tool_type in {"Select", "Formula", "Filter", "DataCleansing"}
-                    and sum(len(g.body_lines) for g in group) + len(cand.body_lines) <= 28
+                    and prev.tool_type in {"Select", "Formula", "Filter", "DataCleansing", "RecordID", "AutoField"}
+                    and cand.tool_type in {"Select", "Formula", "Filter", "DataCleansing", "RecordID", "AutoField"}
+                    and sum(len(g.body_lines) for g in group) + len(cand.body_lines) <= 36
                 ):
                     group.append(cand)
                     idx += 1
@@ -2003,6 +2045,7 @@ class ModularPackageGenerator:
         delivery_profile: str | None = None,
         log_event_ids: tuple[str, ...] | list[str] = (),
         input_bindings: dict[str, str] | None = None,
+        runtime_facts: dict[str, Any] | None = None,
     ) -> PackageArtifact:
         from alteryx2python.runtime.variables import bind_workflow_variables
 
@@ -2037,10 +2080,15 @@ class ModularPackageGenerator:
             parameters=param_specs,
             parameter_bindings=prepared.metadata.get("parameter_bindings", []),
             parameter_expressions=param_exprs,
+            runtime_facts=runtime_facts,
         )
 
         return self._emit_package(
-            original, opt, delivery_profile=delivery_profile, log_event_ids=log_event_ids
+            original,
+            opt,
+            delivery_profile=delivery_profile,
+            log_event_ids=log_event_ids,
+            runtime_facts=runtime_facts,
         )
 
     def _emit_package(
@@ -2050,6 +2098,7 @@ class ModularPackageGenerator:
         *,
         delivery_profile: str | None,
         log_event_ids: tuple[str, ...],
+        runtime_facts: dict[str, Any] | None = None,
     ) -> PackageArtifact:
         config_spec = extract_config(
             opt,
@@ -2064,6 +2113,7 @@ class ModularPackageGenerator:
             config_spec,
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
+            runtime_facts=runtime_facts,
         )
         pipeline_py, node_mappings = emitter.compile_pipeline()
 
@@ -2152,6 +2202,7 @@ class ModularPackageGenerator:
             "delivery_profile": delivery_profile,
             "config_schema": config_spec.to_dict(),
             "parameter_mode": "dynamic",
+            "runtime_facts_used": bool(runtime_facts),
             "optimization_provenance": opt.provenance,
             "native_equivalence": "unverified",
             "python_differential": "unverified",

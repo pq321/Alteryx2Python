@@ -375,6 +375,7 @@ class _IROptimizer:
         parameter_bindings: list[dict[str, Any]] | None = None,
         parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] | None = None,
         macro_stack: tuple[str, ...] = (),
+        runtime_facts: dict[str, Any] | None = None,
     ) -> None:
         from alteryx2python.runtime.app_config import prepare_workflow
         from alteryx2python.runtime.variables import bind_workflow_variables
@@ -398,6 +399,7 @@ class _IROptimizer:
             for node in self.workflow.nodes
         }
         self._macro_stack = macro_stack
+        self.runtime_facts: dict[str, Any] = runtime_facts or {}
 
     def _record_elimination(self, old_id: str, target_id: str | None, status: str, reason: str) -> None:
         for src_id, info in self.provenance.items():
@@ -855,6 +857,14 @@ class _IROptimizer:
                 continue
 
             target_cols = _known_output_columns(target_node, by_id, incoming)
+            if target_cols is None:
+                observed_cols = (
+                    self.runtime_facts.get("node_output_columns", {})
+                    .get(target_node.node_id, {})
+                    .get(target_edge.source_anchor)
+                )
+                if observed_cols is not None:
+                    target_cols = list(observed_cols)
             if target_cols is not None and ({c.casefold() for c in target_cols} & {c.casefold() for c in col_names}):
                 continue
             if target_cols is None:
@@ -873,6 +883,11 @@ class _IROptimizer:
                 continue
             inferred_frame = _infer_types(pd.DataFrame([normalized_row], columns=col_names, dtype=object))
             inferred_record = inferred_frame.to_dict("records")[0]
+
+            dropped_cols = _columns_provably_dropped_before_sinks(
+                append_node.node_id, set(col_names), self.workflow, by_id
+            )
+            surviving_cols = [c for c in col_names if c not in dropped_cols]
 
             col_to_param: dict[str, ParameterExpression] = {}
             for col_idx, col_name in enumerate(col_names):
@@ -920,11 +935,6 @@ class _IROptimizer:
                     })
                 col_to_param[col_name] = ParameterExpression(param_name)
 
-            dropped_cols = _columns_provably_dropped_before_sinks(
-                append_node.node_id, set(col_names), self.workflow, by_id
-            )
-            surviving_cols = [c for c in col_names if c not in dropped_cols]
-
             # Rewrite downstream Formula/Filter references before shadowing
             self._propagate_folded_parameters(append_node.node_id, col_to_param, by_id, outgoing)
 
@@ -935,7 +945,7 @@ class _IROptimizer:
                         "field": col_name,
                         "expression": f"[Question.{col_to_param[col_name].name}]",
                         "enabled": True,
-                        "type": None,
+                        "type": "DateTime" if isinstance(inferred_record[col_name], pd.Timestamp) else None,
                         "size": None,
                     }
                     for col_name in surviving_cols
@@ -1536,6 +1546,7 @@ def optimize_workflow_ir(
     parameters: list[dict[str, Any]] | None = None,
     parameter_bindings: list[dict[str, Any]] | None = None,
     parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] | None = None,
+    runtime_facts: dict[str, Any] | None = None,
 ) -> OptimizationResult:
     """Run all deterministic Phase 2 IR optimization passes on workflow."""
     return _IROptimizer(
@@ -1543,4 +1554,5 @@ def optimize_workflow_ir(
         parameters=parameters,
         parameter_bindings=parameter_bindings,
         parameter_expressions=parameter_expressions,
+        runtime_facts=runtime_facts,
     ).run()

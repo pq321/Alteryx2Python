@@ -23,7 +23,7 @@ def union_tool(
     ordered_anchors = _ordered_input_anchors(inputs, config)
     ordered_frames = [inputs[anchor] for anchor in ordered_anchors]
     if mode.lower() == "byname":
-        columns = list(dict.fromkeys(column for frame in ordered_frames for column in frame.columns))
+        columns = _byname_output_columns(ordered_frames, config.get("by_name_output_mode", "All"))
         frames = ordered_frames
     elif mode.lower() == "bypos":
         columns = _bypos_output_columns(ordered_frames, config)
@@ -56,7 +56,14 @@ _NUMERIC_TEXT_WIDTHS = {
     "Float": 13, "Double": 23, "FixedDecimal": 19, "Bool": 5,
 }
 _INFERRED_TYPES = {"string": "string", "integer": "Int64", "floating": "Double",
-                   "mixed-integer-float": "Double", "decimal": "FixedDecimal", "boolean": "Bool"}
+                   "mixed-integer-float": "Double", "mixed-integer": "mixed-text-numeric",
+                   "decimal": "FixedDecimal", "boolean": "Bool"}
+
+
+def _byname_output_columns(frames, mode="All"):
+    if str(mode).lower() == "subset":
+        return [name for name in frames[0].columns if all(name in frame.columns for frame in frames[1:])]
+    return list(dict.fromkeys(column for frame in frames for column in frame.columns))
 
 
 def rename_union_fields(frame, columns):
@@ -100,19 +107,20 @@ def stack_union_rows(frames, columns):
                 typed.append((index, series, declaration, kind))
         kinds = {kind for _, _, _, kind in typed}
         numeric_types = _NUMERIC_TEXT_WIDTHS.keys()
-        if not (kinds & STRING_TYPES and kinds & numeric_types and kinds <= STRING_TYPES | numeric_types):
+        has_mixed_within = "mixed-text-numeric" in kinds
+        if not (has_mixed_within or (kinds & STRING_TYPES and kinds & numeric_types and kinds <= STRING_TYPES | numeric_types)):
             continue
 
         wide = False
         widths = []
         for _, series, declaration, kind in typed:
-            if kind in STRING_TYPES:
+            if kind in STRING_TYPES or kind == "mixed-text-numeric":
                 wide |= kind in {"WString", "V_WString"}
                 size = declaration.get("size") or max((len(str(value)) for value in series.dropna()), default=1)
             elif kind == "FixedDecimal" and declaration.get("size"):
                 size = str(declaration["size"]).split(".", 1)[0]
             else:
-                size = _NUMERIC_TEXT_WIDTHS[kind]
+                size = _NUMERIC_TEXT_WIDTHS.get(kind, 23)
             widths.append(int(size))
         width = max(widths)
         promotions[column] = {"name": column, "type": "V_WString" if wide else "V_String", "size": width}
@@ -120,7 +128,10 @@ def stack_union_rows(frames, columns):
             # Nullable Pandas integers can pass through float during map.
             # Boxing first keeps every Int64 digit, even with nulls.
             converted[index][column] = series.astype(object).map(
-                lambda value: _union_text(value, kind)[:width], na_action="ignore"
+                lambda value, k=kind: _union_text(
+                    value, ("Double" if isinstance(value, float) else "Int64") if k == "mixed-text-numeric" else k
+                )[:width],
+                na_action="ignore",
             )
 
     aligned = []

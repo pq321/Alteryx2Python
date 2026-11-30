@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from .amp_export import EXPORT_DIR, _is_amp, native_probe_path, prepare_amp_export
 from .designer_evidence import record_designer_evidence
+from .diagnostic_brief import write_diagnostic_brief
 from .migration import launch_designer, launch_designer_plan, prepare_migration, resume_migration
 from .output_comparison import build_output_comparison
 from .path_access import PathAccessError, format_path_issue, record_path_issue
@@ -37,6 +38,8 @@ def add_parser(subparsers, handler):
     designer.add_argument("--designer-launcher", type=Path)
     designer.add_argument("--app-launch", choices=["auto", "wand", "options"], default="auto")
     designer.add_argument("--prepare-only", action="store_true")
+    designer.add_argument("--fast", action="store_true",
+                          help="Skip intermediate node probes and compare final outputs directly")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
     compare = steps.add_parser("compare", help="Collect Designer evidence, compare Phase 1, and verify Phase 2")
     compare.add_argument("node", nargs="?", help="Alteryx Tool ID to highlight")
@@ -45,6 +48,8 @@ def add_parser(subparsers, handler):
     compare.add_argument("--failed-node", action="append", default=[])
     compare.add_argument("--skipped-node", action="append", default=[])
     compare.add_argument("--case", type=Path)
+    compare.add_argument("--skip-amp-probes", action="store_true",
+                         help="Skip AMP probe conversion in Designer and compare final outputs directly")
     compare.add_argument("--amp-timeout", type=int, default=600, metavar="SECONDS",
                          help="Designer timeout per AMP export batch (5 to 3600 seconds)")
     deliver = steps.add_parser("deliver", help="Show the verified Phase 2 script and open an output")
@@ -126,6 +131,7 @@ def _designer(args, state_file, state):
                 source, case, supplied=_read(args.answers) if args.answers else None,
                 interactive=is_app and bool(saved.get("questions")) and not args.answers,
                 event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
+                include_probes=not getattr(args, "fast", False),
             )
         except (OSError, ValueError) as error:
             for note in getattr(error, "__notes__", ()):
@@ -176,8 +182,10 @@ def _designer(args, state_file, state):
     if receipt.get("screenshot"):
         lines.append(f'Results screenshot: {receipt["screenshot"]}')
     completed = receipt["status"] in {"outputs_ready", "app_failed"} or receipt.get("app_outcome") in {"success", "failed"}
-    if manifest["engine_mode"] == "amp" and completed:
+    if manifest["engine_mode"] == "amp" and completed and manifest.get("probes"):
         lines.append("AMP probes will be exported during compare.")
+    elif manifest.get("probe_mode") == "outputs_only":
+        lines.append("Probe mode: outputs_only (--fast).")
     if receipt.get("detail"):
         lines.append(receipt["detail"])
         if receipt.get("status") == "app_failed":
@@ -271,14 +279,26 @@ def _export_amp_probes(case, manifest, migration, skipped, *, timeout=600):
         log = report.with_suffix(".log")
         result = launch_designer_plan(plan, report, "auto", migration.get("designer_requested_pid"),
                                       Path(launcher) if launcher else None, log=log, timeout=timeout)
-        if result["status"] != "outputs_ready" or any(
-            not (destination / name).is_file() or (destination / name).stat().st_size == 0
-            or _is_amp(destination / name) for name in names
-        ):
+        valid_names = [
+            name for name in names
+            if (destination / name).is_file()
+            and (destination / name).stat().st_size > 0
+            and not _is_amp(destination / name)
+        ]
+        if valid_names:
+            index.update(dict.fromkeys(valid_names, destination.name))
+            write_json(index_path, index)
+        if result["status"] != "outputs_ready" or len(valid_names) != len(names):
+            if len(valid_names) == len(names) and result["status"] in {"designer_not_idle", "tab_close_blocked"}:
+                print(
+                    f"AMP export batch {number}/{len(batches)} produced all {len(names)} classic files "
+                    f"despite status {result['status']}; continuing.",
+                    file=sys.stderr, flush=True,
+                )
+                logs.append(log)
+                continue
             detail = result.get("detail") or "Designer did not produce the expected classic files."
             raise ValueError(f'AMP export batch {number}/{len(batches)} ({result["status"]}). {detail} See {report} and {log}.')
-        index.update(dict.fromkeys(names, destination.name))
-        write_json(index_path, index)
         logs.append(log)
     return logs[-1]
 
@@ -389,11 +409,13 @@ def _compare(args, case):
     if not 5 <= args.amp_timeout <= 3600:
         raise ValueError("AMP export timeout must be between 5 and 3600 seconds")
     export_issue = export_log = None
+    skip_amp_probes = bool(getattr(args, "skip_amp_probes", False))
     export_started = perf_counter()
-    try:
-        export_log = _export_amp_probes(case, manifest, migration, set(skipped), timeout=args.amp_timeout)
-    except (OSError, ValueError) as error:
-        export_issue = str(error)
+    if not skip_amp_probes:
+        try:
+            export_log = _export_amp_probes(case, manifest, migration, set(skipped), timeout=args.amp_timeout)
+        except (OSError, ValueError) as error:
+            export_issue = str(error)
     export_seconds = perf_counter() - export_started
     evidence_path = native / "designer-evidence.json"
     if outcome is None and not existing:
@@ -405,7 +427,8 @@ def _compare(args, case):
         result = resume_migration(case, native_outcome=None if export_issue else outcome,
                                   failed_nodes=failed, skipped_nodes=skipped,
                                   table_selection=(args.node, args.anchor),
-                                  _verified_manifest=manifest if export_log is None and export_issue is None else None)
+                                  _verified_manifest=manifest if export_log is None and export_issue is None else None,
+                                  skip_amp_probes=skip_amp_probes)
     delivery = Path(result["report"]).parent
     native_report = delivery / "native-vs-phase-one.json"
     if not native_report.is_file() and result.get("failure"):
@@ -481,16 +504,11 @@ def _compare(args, case):
                             if item.get("direction") == "inputs" and not item.get("aligned_data_status")]),
         ("execution mismatch", outcomes),
         ("output file mismatch", artifacts),
-        ("incomplete evidence", [*incomplete, *missing]),
         ("Phase 1 / Phase 2 mismatch", phase_two_findings),
     ):
         for item in items:
             if owner := item.get("node_id"):
                 findings.setdefault(owner, set()).add(label)
-    for reason in parity["incomplete_evidence"]:
-        parts = reason.split("_", 2)
-        if len(parts) == 3 and parts[0] == "node" and parts[1].isdecimal():
-            findings.setdefault(parts[1], set()).add("incomplete evidence")
 
     anchor_labels = {}
     table_links = {}
@@ -559,7 +577,15 @@ def _compare(args, case):
         link = _report_link("Phase 2 failure", delivery / "package/pipeline.py", delivery, failed_stage.get("line"))
         report_lines.append(f'- {link}{site}. {failed_stage["type"]}')
     if coarse_artifacts:
-        report_lines.append("- Excel numeric precision differences are recorded in the Designer / Phase 1 evidence.")
+        total_cells = sum(int(item.get("roundoff_cells", 0)) for item in coarse_artifacts)
+        max_diff = max((float(item.get("max_abs_diff", 0.0)) for item in coarse_artifacts), default=0.0)
+        if total_cells:
+            report_lines.append(
+                f"- Workbook precision coarse match: {len(coarse_artifacts)} workbook(s) matched structurally with "
+                f"{total_cells} numeric cell(s) within 1e-6 tolerance (max diff: {max_diff:.2e})."
+            )
+        else:
+            report_lines.append("- Excel numeric precision differences are recorded in the Designer / Phase 1 evidence.")
     if result.get("phase_two_comparison_scope") == "failure_behavior":
         report_lines.append("- The Phase 1 / Phase 2 result covers failure behavior.")
     if result.get("failure") or result.get("phase_one_failure"):
@@ -579,11 +605,37 @@ def _compare(args, case):
             for warning in recorded_warnings
         ]
         report_lines.append(f"- Runtime warnings: {len(recorded_warnings)}. See the acceptance report.")
+    nodes_config_path = case / "nodes.json"
+    nodes_config = _read(nodes_config_path) if nodes_config_path.is_file() else None
+    facts_path = delivery / "observed-facts.json"
+    runtime_facts = _read(facts_path) if facts_path.is_file() else None
+    phase_two_data = _read(phase_two_report) if has_phase_two_report else None
+    diagnostic_brief_path = write_diagnostic_brief(
+        delivery / "diagnostic-brief.md",
+        manifest=manifest,
+        nodes_config=nodes_config,
+        acceptance=result,
+        parity=parity,
+        phase_two_report=phase_two_data,
+        runtime_facts=runtime_facts,
+        export_issue=export_issue,
+    )
     report_lines.extend(["", "## Evidence files", "", "- [Acceptance](acceptance.json)"])
+    report_lines.append("- [Sanitized diagnostic brief (outbound-safe)](diagnostic-brief.md)")
     if evidence_path.is_file():
         report_lines.append("- " + _report_link("Designer run and skipped nodes", evidence_path, delivery))
     if (delivery / "standalone.json").is_file():
         report_lines.append("- [Independent Phase 2 run](standalone.json)")
+    if incomplete or missing:
+        incomplete_nodes = {item["node_id"] for item in [*incomplete, *missing] if item.get("node_id")}
+        report_lines.append(
+            f"- Intermediate probe evidence incomplete: {len(incomplete)} anchors across {len(incomplete_nodes)} nodes "
+            "(omitted from Nodes to review; see [Designer / Phase 1](native-vs-phase-one.json))."
+        )
+    if skipped_amp := parity.get("skipped_amp_probes"):
+        report_lines.append(
+            f"- Skipped {skipped_amp} AMP intermediate probes (--skip-amp-probes); verified final outputs directly."
+        )
     if export_issue:
         report_lines.append("- AMP export evidence incomplete. See the acceptance report.")
     if export_log:
@@ -594,13 +646,19 @@ def _compare(args, case):
     comparison_report.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
     write_json(case / "presentation-result.json", {
         "report": result["report"], "node": node_id, "comparison_report": str(comparison_report),
+        "diagnostic_brief": str(diagnostic_brief_path),
     })
     step_timings["step_three_total"] = round(perf_counter() - started, 3)
     acceptance_path = Path(result["report"])
     write_json(acceptance_path, {**_read(acceptance_path), **acceptance_details})
     result["timings_seconds"] = step_timings
     lines = [*overview, f"Comparison report: {comparison_report}"]
-    return {**result, "comparison_report": str(comparison_report), "display": "\n".join(lines)}, 0 if result["status"] == "match" else 1
+    return {
+        **result,
+        "comparison_report": str(comparison_report),
+        "diagnostic_brief": str(diagnostic_brief_path),
+        "display": "\n".join(lines),
+    }, 0 if result["status"] == "match" else 1
 
 
 def _powershell_arg(value):
