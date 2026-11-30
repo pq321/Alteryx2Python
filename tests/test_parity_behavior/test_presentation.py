@@ -133,18 +133,20 @@ def test_demo_compares_without_prompt_and_presents_both_outputs_on_mismatch(
     assert f"Comparison report: {report}" in summary
     details = report.read_text(encoding="utf-8")
     header = details.split("## Nodes to review", 1)[0].strip().splitlines()
-    assert header == [
+    assert header[:4] == [
         "# Step 3 comparison", "",
-        "| Comparison | Status | Mismatches |",
-        "| --- | --- | ---: |",
-        f"| [Designer / Phase 1](native-vs-phase-one.json) | mismatch | {count + 1} |",
-        "| [Phase 1 / Phase 2](phase-one-vs-phase-two.json) | match | 0 |",
+        "| Check | Status | Mismatches | Summary |",
+        "| --- | --- | ---: | --- |",
     ]
+    assert "| [Designer / Phase 1 (Final outputs)](native-vs-phase-one.json) | mismatch | 1 |" in details
+    probe_expected = "mismatch | 1" if count else "match | 0"
+    assert f"| [Designer / Phase 1 (Node probes)](native-vs-phase-one.json) | {probe_expected} |" in details
+    assert "| [Phase 1 / Phase 2](phase-one-vs-phase-two.json) | match | 0 |" in details
     assert "[Designer run and skipped nodes](../native/designer-evidence.json)" in details
     assert "[Independent Phase 2 run](standalone.json)" in details
     phase_one = next((case / "delivery/phase-one-output").glob(f"python-sink-*-{sink}.csv"))
     row = next(line for line in details.splitlines() if f"| Alteryx Tool ID {sink} (DbFileOutput) |" in line)
-    assert "| output file mismatch | — |" in row
+    assert "| output file mismatch | result.csv (different) | — |" in row
     assert "Side-by-side comparison (HTML)" in details
     if not count:
         assert "| — | [Input context](tables/" in row
@@ -285,8 +287,12 @@ def test_demo_compare_keeps_row_details_in_json(tmp_path, monkeypatch, capsys, c
         assert link
         capture = (report.parent / "phase-one-capture.json").read_text(encoding="utf-8").splitlines()
         assert capture[int(link[1]) - 1] == '        "Output": {'
-    assert all(value not in details for value in ("Prod", "Qty", "00123", "row 1"))
-    assert "[Designer / Phase 1](native-vs-phase-one.json)" in details
+    assert all(value not in details for value in ("00123", "row 1"))
+    if dimension == "cell":
+        assert "Cols: Prod (int vs string)" in details
+    elif dimension == "row_count":
+        assert "Rows: 1 vs 100" in details
+    assert "[Designer / Phase 1 (Final outputs)](native-vs-phase-one.json)" in details
     findings = json.loads((case / "delivery/native-vs-phase-one.json").read_text(encoding="utf-8"))
     comparison, = findings["comparisons"]
     if dimension == "columns":
@@ -496,9 +502,14 @@ def test_compare_reports_designer_open_blocker_and_can_recheck_same_case(tmp_pat
 
     write_json(receipt, [{"status": "outputs_ready", "workflow": launch["native_workflow"]}])
     assert main(command) == 1
-    result = json.loads((case / "delivery-2/acceptance.json").read_text())
+    assert not (case / "delivery-2").exists()
+    result = json.loads((case / "delivery/acceptance.json").read_text())
     assert result["native_vs_phase_one"] != "blocked"
     assert result["phase_one_vs_phase_two"] == "match"
+
+    assert main([*command, "--archive"]) == 1
+    archived = json.loads((case / "delivery-2/acceptance.json").read_text())
+    assert archived["phase_one_vs_phase_two"] == "match"
 
 
 def test_cli_reports_checkout_conflict_without_editing_source(monkeypatch, capsys):

@@ -461,17 +461,21 @@ def _resolve_event_commands(document, source_dir, log_event_ids):
 
 
 def resume_migration(directory, *, native_outcome=None, failed_nodes=(), skipped_nodes=(), table_selection=None,
-                     _verified_manifest=None, skip_amp_probes=False):
+                     _verified_manifest=None, skip_amp_probes=False, overwrite=False):
     directory = directory.resolve()
     native = directory / "native"
     manifest = verify_manifest(native) if _verified_manifest is None else _verified_manifest
     if native_outcome:
         attest_native(native, native_outcome, failed_nodes=failed_nodes, skipped_nodes=skipped_nodes, _verified_manifest=manifest)
-    attempt = 1
     destination = directory / "delivery"
-    while destination.exists():
-        attempt += 1
-        destination = directory / f"delivery-{attempt}"
+    if overwrite:
+        if destination.exists():
+            shutil.rmtree(destination)
+    else:
+        attempt = 1
+        while destination.exists():
+            attempt += 1
+            destination = directory / f"delivery-{attempt}"
     result = verify_delivery(native, destination, observable=True, table_selection=table_selection,
                              _verified_manifest=manifest, skip_amp_probes=skip_amp_probes)
     result["report"] = str(destination / "acceptance.json")

@@ -299,12 +299,12 @@ def test_skip_amp_probes_and_amp_batch_preserves_valid_files_on_not_idle(tmp_pat
     md = (case / "delivery/comparison-summary.md").read_text(encoding="utf-8")
     assert "Skipped 1 AMP intermediate probes (--skip-amp-probes)" in md
 
-    # Part B: _export_amp_probes registers completed valid classic files even if status == designer_not_idle.
+    # Part B: _export_amp_probes registers completed valid classic files even if status == blocked/designer_not_idle.
     def _launch_not_idle(plan, report, mode, pid, launcher, *, log, timeout):
         folder = Path(json.loads(plan.read_text())[0]["run_dir"])
         for item in json.loads((folder / "manifest.json").read_text())["probes"]:
             (folder / item["file"]).write_bytes(b"classic-valid-yxdb")
-        return {"status": "designer_not_idle", "detail": "Run button slow to re-enable"}
+        return {"status": "blocked", "reason": "automation_timeout", "detail": "wait for finish timed out"}
 
     monkeypatch.setattr(presentation, "launch_designer_plan", _launch_not_idle)
     log_path = presentation._export_amp_probes(case, manifest, {}, set())
@@ -312,10 +312,10 @@ def test_skip_amp_probes_and_amp_batch_preserves_valid_files_on_not_idle(tmp_pat
     assert native_probe_path(case / "native" / probe["file"]).is_file()
 
 
-def test_diagnostic_brief_strict_redaction_and_blame_classification():
-    """Outbound-safe brief must never leak paths, usernames, sheet names, column names, or cell values."""
+def test_diagnostic_brief_reports_real_columns_sheets_and_errors():
+    """Diagnostic brief surfaces real column names, sheet names, cell coordinates, and error messages."""
     manifest = {
-        "source": r"C:\Users\t796770\UBS_Secret_Rec\EUC-37970-Topday_vs_ISTAR_Rec-PROD.yxwz",
+        "source": r"C:\Work\Topday_vs_ISTAR_Rec-PROD.yxwz",
         "engine_mode": "amp",
         "probe_mode": "full",
         "nodes": [
@@ -331,16 +331,16 @@ def test_diagnostic_brief_strict_redaction_and_blame_classification():
         ],
     }
     nodes_config = [
-        {"id": "1", "tool": "DbFileInput", "configuration": {"file": r"C:\Secret\UBS_Positions.xlsx|||Secret_Sheet_Name"}},
+        {"id": "1", "tool": "DbFileInput", "configuration": {"file": r"C:\Data\Positions.xlsx|||Compare_F"}},
         {
             "id": "8",
             "tool": "Formula",
             "configuration": {
                 "expressions": [
                     {
-                        "field": "Secret_Prod_Code",
+                        "field": "Prod_Code",
                         "type": "V_WString",
-                        "expression": 'IF IsNull([UBS_Account_ID]) THEN "UBS_FALLBACK_999" ELSE ToString([Counterparty_Limit] * 42.5) ENDIF',
+                        "expression": 'IF IsNull([Account_ID]) THEN "FALLBACK" ELSE ToString([Qty]) ENDIF',
                     }
                 ]
             },
@@ -349,23 +349,24 @@ def test_diagnostic_brief_strict_redaction_and_blame_classification():
         {
             "id": "14",
             "tool": "Sort",
-            "configuration": {"locale": 0, "sort_fields": [{"field": "Secret_Prod_Code", "order": "Ascending"}]},
+            "configuration": {"locale": 0, "sort_fields": [{"field": "Prod_Code", "order": "Ascending"}]},
         },
     ]
     acceptance = {
         "status": "mismatch",
         "native_vs_phase_one": "coarse_match",
         "phase_one_vs_phase_two": "mismatch",
+        "phase_two_generation": "generated",
         "standalone_execution": "mismatch",
         "phase_two_runtime_facts_used": True,
         "phase_two_stage_failure": {
-            "function": "sort_secret_prod",
+            "function": "sort_prod_code",
             "tool": "Sort",
             "node_id": "14",
             "node_ids": ["14"],
             "line": 182,
             "type": "TypeError",
-            "message": "'<' not supported between instances of 'str' and 'int' in C:\\Users\\t796770\\UBS_Positions.xlsx",
+            "message": "'<' not supported between instances of 'str' and 'int'",
         },
     }
     parity = {
@@ -376,28 +377,30 @@ def test_diagnostic_brief_strict_redaction_and_blame_classification():
                 "group": "sink_artifacts",
                 "key": "20",
                 "node_id": "20",
-                "filename": "UBS_Daily_Recon.xlsx",
+                "filename": "Daily_Recon.xlsx",
                 "status": "coarse_match",
                 "reason": "excel_numeric_roundoff",
                 "roundoff_cells": 4,
-                "max_abs_diff": 1e-6,
+                "max_abs_diff": 9.54e-7,
+                "roundoff_sheets": ["Compare_F"],
+                "sample_cells": ["Compare_F!G35 (Notional)"],
                 "detail": {
                     "dimension": "cell",
-                    "sheet": "Secret_Sheet_Name",
+                    "sheet": "Compare_F",
                     "cell": "G35",
-                    "expected": {"type": "n", "value": "999888777.000001"},
-                    "actual": {"type": "n", "value": "999888777.000000"},
+                    "expected": {"type": "n", "value": "100.000001"},
+                    "actual": {"type": "n", "value": "100.000000"},
                 },
             }
         ],
     }
     runtime_facts = {
         "phase_one_status": "success",
-        "node_output_columns": {"12": ["Secret_Prod_Code", "UBS_Account_ID"]},
-        "node_output_kinds": {"12": {"Secret_Prod_Code": "mixed-text-numeric", "UBS_Account_ID": "int"}},
-        "node_row_counts": {"12": 1500},
-        "single_row_nodes": [],
-        "union_mixed_columns": {"12": {"Secret_Prod_Code": ["int", "string"]}},
+        "node_output_columns": {"12": {"Output": ["Prod_Code", "Account_ID"]}},
+        "node_output_kinds": {"12": {"Output": {"Prod_Code": ["int", "string"], "Account_ID": ["int"]}}},
+        "node_row_counts": {"12": {"Output": 1500}},
+        "single_row_nodes": {},
+        "union_mixed_columns": {"12": ["Prod_Code"]},
         "union_homogeneous_nodes": [],
         "failed_nodes": [],
     }
@@ -410,30 +413,65 @@ def test_diagnostic_brief_strict_redaction_and_blame_classification():
         runtime_facts=runtime_facts,
     )
 
-    # Zero sensitive business tokens may appear anywhere in the brief!
-    forbidden = (
-        "t796770",
-        "UBS_Secret_Rec",
-        "Topday_vs_ISTAR_Rec",
-        "UBS_Positions",
-        "UBS_Daily_Recon",
-        "Secret_Sheet_Name",
-        "Secret_Prod_Code",
-        "UBS_Account_ID",
-        "Counterparty_Limit",
-        "UBS_FALLBACK_999",
-        "42.5",
-        "999888777",
-        "sort_secret_prod",
-    )
-    for secret in forbidden:
-        assert secret not in brief, f"Sensitive token leaked into diagnostic brief: {secret}"
-
-    # Rich structural diagnostic information MUST be preserved.
     assert "`phase_two_compiler`" in brief
-    assert "TypeError: incompatible comparison between 'str' and 'int'" in brief
+    assert "TypeError: '<' not supported between instances of 'str' and 'int'" in brief
     assert "DbFileInput #1 -> Formula #8 -> Union #12 -> Sort #14" in brief
-    assert "roundoff_cells=`4`" in brief
-    assert "Minimal Synthetic Repro Recipe" in brief
-    assert "<SHEET_1>" in brief
-    assert "col_1" in brief
+    assert "Prod_Code" in brief
+    assert "Compare_F!G35 (Notional)" in brief
+    assert "Daily_Recon.xlsx" in brief
+    assert "sort_prod_code" in brief
+    assert "Minimal Repro Recipe" in brief
+
+
+def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(tmp_path, monkeypatch, capsys):
+    """Profile saves App answers & logging events, defaults to fast mode, and lets --probes opt in."""
+    import io
+    from xml.etree import ElementTree as ET
+
+    monkeypatch.chdir(tmp_path)
+    builder = WorkflowBuilder()
+    src = builder.add_text_input(["Label"], [["hello"]])
+    sink = builder.add_csv_output("out.csv")
+    builder.connect(src, sink)
+    root = ET.fromstring(builder.render())
+    props = root.find("Properties")
+    events = ET.SubElement(props, "Events")
+    ev = ET.SubElement(events, "Event", Enabled="True")
+    ET.SubElement(ev, "Description").text = "After Run Log"
+    ET.SubElement(ev, "When").text = "After"
+    ET.SubElement(ev, "SendMail", value="False")
+    ET.SubElement(ev, "cmd_Program").text = "log_test.bat"
+    ET.SubElement(ev, "cmd_CommandLine")
+    ET.SubElement(ev, "cmd_WorkingDir")
+    ET.SubElement(ev, "cmd_Timeout").text = "30"
+    wf_path = tmp_path / "with_log.yxmd"
+    ET.ElementTree(root).write(wf_path, encoding="utf-8", xml_declaration=True)
+
+    session = presentation.WorkflowSession(wf_path)
+    assert session.inspect() == 0
+    capsys.readouterr()
+
+    # First run: pressing Enter accepts default logging event '0' and defaults to fast outputs_only mode.
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+    assert session.designer(prepare_only=True) == 0
+    capsys.readouterr()
+
+    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    profile = json.loads(Path(state["profile"]).read_text(encoding="utf-8"))
+    case = Path(state["case"])
+    assert case.name == "case"
+    assert profile["log_event_ids"] == ["0"]
+    assert profile["probe_mode"] == "outputs_only"
+    manifest = verify_manifest(case / "native")
+    assert manifest["probe_mode"] == "outputs_only"
+    assert manifest["probes"] == []
+    assert manifest["log_event_ids"] == ["0"]
+
+    # Second run with empty stdin proves saved profile is reused without re-prompting, and --probes opts in!
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert session.designer(prepare_only=True, probes=True) == 0
+    capsys.readouterr()
+    manifest_full = verify_manifest(case / "native")
+    assert manifest_full["probe_mode"] == "full"
+    assert len(manifest_full["probes"]) >= 1
+    assert manifest_full["log_event_ids"] == ["0"]

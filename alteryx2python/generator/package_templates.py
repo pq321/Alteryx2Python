@@ -690,9 +690,12 @@ def render_io_utils_py(
 
     has_yxdb_in = any(entry.get("format") == "yxdb" for entry in spec.inputs.values())
     has_excel_in = needs_excel_in or any(entry.get("format") == "excel" for entry in spec.inputs.values())
-    has_csv_in = any(entry.get("format", "csv") == "csv" for entry in spec.inputs.values())
+    has_csv_in = any(entry.get("format", "csv") not in {"yxdb", "excel"} for entry in spec.inputs.values())
     has_excel_out = needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
-    has_csv_out = any(entry.get("format", "csv") == "csv" for entry in spec.outputs.values())
+    has_csv_out = any(
+        entry.get("format", "csv") not in {"excel", "render_html", "render_xlsx", "email_draft", "email_smtp"}
+        for entry in spec.outputs.values()
+    )
 
     io_linker = SourceLinker()
     csv_reader = excel_reader = yxdb_reader = csv_writer = excel_writer = None

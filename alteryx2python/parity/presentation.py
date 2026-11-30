@@ -39,7 +39,13 @@ def add_parser(subparsers, handler):
     designer.add_argument("--app-launch", choices=["auto", "wand", "options"], default="auto")
     designer.add_argument("--prepare-only", action="store_true")
     designer.add_argument("--fast", action="store_true",
-                          help="Skip intermediate node probes and compare final outputs directly")
+                          help="Default mode: skip intermediate node probes and compare final outputs directly")
+    designer.add_argument("--probes", action="store_true",
+                          help="Capture intermediate node probes in Designer for node-level debugging")
+    designer.add_argument("--reprompt", action="store_true",
+                          help="Re-enter App answers and logging event choices instead of reusing the saved profile")
+    designer.add_argument("--archive", action="store_true",
+                          help="Create a new timestamped case folder instead of reusing the profile's active case folder")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
     compare = steps.add_parser("compare", help="Collect Designer evidence, compare Phase 1, and verify Phase 2")
     compare.add_argument("node", nargs="?", help="Alteryx Tool ID to highlight")
@@ -50,6 +56,8 @@ def add_parser(subparsers, handler):
     compare.add_argument("--case", type=Path)
     compare.add_argument("--skip-amp-probes", action="store_true",
                          help="Skip AMP probe conversion in Designer and compare final outputs directly")
+    compare.add_argument("--archive", action="store_true",
+                         help="Keep prior delivery/ folders (creating delivery-2, etc.) instead of updating delivery/ in place")
     compare.add_argument("--amp-timeout", type=int, default=600, metavar="SECONDS",
                          help="Designer timeout per AMP export batch (5 to 3600 seconds)")
     deliver = steps.add_parser("deliver", help="Show the verified Phase 2 script and open an output")
@@ -78,10 +86,22 @@ def run(args, inspect_workflow, format_inspect):
         ))
         if report["status"] != "cancelled":
             source = Path(report["workflow"]["source_file"])
+            inspection = Path(report["inspect_report"]).parent
+            profile_path = inspection / "profile.json"
+            source_hash = file_hash(source)
+            write_json(profile_path, {
+                "workflow": str(source),
+                "sha256": source_hash,
+                "inspection": str(inspection),
+                "answers": None,
+                "log_event_ids": None,
+                "probe_mode": "outputs_only",
+                "case": None,
+            })
             root.mkdir(parents=True, exist_ok=True)
             _save_latest(state_file, {
-                "workflow": str(source), "sha256": file_hash(source),
-                "inspection": str(Path(report["inspect_report"]).parent),
+                "workflow": str(source), "sha256": source_hash,
+                "inspection": str(inspection), "profile": str(profile_path),
             })
         return {**report, "display": format_inspect(report) + (
             "\nNext: demo designer" if report["status"] != "cancelled" else ""
@@ -120,26 +140,72 @@ def _designer(args, state_file, state):
         if file_hash(source) != state["sha256"]:
             raise ValueError("Workflow changed since inspection. Run demo inspect again.")
         inspection = Path(state["inspection"])
-        case = inspection / f"case-{uuid4().hex[:12]}"
-        _save_latest(state_file, {**state, "case": str(case)})
-        print(f"Preparing case: {case}", file=sys.stderr, flush=True)
+        profile_path = Path(state.get("profile") or (inspection / "profile.json"))
+        profile = _read(profile_path) if profile_path.is_file() else {
+            "workflow": str(source), "sha256": state["sha256"], "inspection": str(inspection),
+        }
+        reprompt = bool(getattr(args, "reprompt", False))
+        archive = bool(getattr(args, "archive", False))
+        include_probes = bool(getattr(args, "probes", False)) and not bool(getattr(args, "fast", False))
+        case = (inspection / f"case-{uuid4().hex[:12]}") if archive else (inspection / "case")
         saved = _read(inspection / "inspect.json")
         is_app = source.suffix.lower() == ".yxwz"
-        event_ids = args.log_event or _choose_logging_events(source)
+
+        if args.log_event:
+            event_ids = list(args.log_event)
+        elif not reprompt and profile.get("log_event_ids") is not None:
+            event_ids = list(profile["log_event_ids"])
+            if event_ids:
+                print(f"Reusing saved logging event IDs from profile: {', '.join(event_ids)}",
+                      file=sys.stderr, flush=True)
+        else:
+            event_ids = _choose_logging_events(source)
+
+        if args.answers:
+            supplied_answers = _read(args.answers)
+            interactive_answers = False
+        elif is_app and not reprompt and isinstance(profile.get("answers"), dict):
+            supplied_answers = dict(profile["answers"])
+            interactive_answers = False
+            print(f"Reusing saved App answers from {profile_path} (pass --reprompt to change).",
+                  file=sys.stderr, flush=True)
+        else:
+            supplied_answers = None
+            interactive_answers = is_app and bool(saved.get("questions"))
+
+        if not archive and case.exists():
+            shutil.rmtree(case)
+        print(f"Preparing case: {case}", file=sys.stderr, flush=True)
         try:
             result = prepare_migration(
-                source, case, supplied=_read(args.answers) if args.answers else None,
-                interactive=is_app and bool(saved.get("questions")) and not args.answers,
+                source, case, supplied=supplied_answers,
+                interactive=interactive_answers,
                 event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
-                include_probes=not getattr(args, "fast", False),
+                include_probes=include_probes,
             )
         except (OSError, ValueError) as error:
+            # Preserve any App answers the user just entered so they never have to retype them,
+            # while leaving latest.json untouched so broken cases never hijack subsequent commands.
+            if (case / "answers.json").is_file():
+                profile["answers"] = _read(case / "answers.json")
+                profile["log_event_ids"] = list(event_ids)
+                write_json(profile_path, profile)
             for note in getattr(error, "__notes__", ()):
                 print(note, file=sys.stderr, flush=True)
             report = _show_path_warnings(case)
             if report.is_file():
                 print(f"Path diagnostics: {report}", file=sys.stderr, flush=True)
             raise
+
+        if (case / "answers.json").is_file():
+            profile["answers"] = _read(case / "answers.json")
+        elif supplied_answers is not None:
+            profile["answers"] = supplied_answers
+        profile["log_event_ids"] = list(event_ids)
+        profile["probe_mode"] = "full" if include_probes else "outputs_only"
+        profile["case"] = str(case)
+        write_json(profile_path, profile)
+        _save_latest(state_file, {**state, "case": str(case), "profile": str(profile_path)})
     try:
         manifest = verify_manifest(case / "native")
     except PathAccessError as error:
@@ -214,13 +280,17 @@ def _choose_logging_events(source):
     ]
     if not options:
         return []
-    print("After Run commands. Enter the IDs of logging-only events to migrate to local JSONL.", file=sys.stderr)
+    default_ids = [str(event["id"]) for event in options]
+    default_label = ",".join(default_ids)
+    print("After Run commands detected (migrated to local JSONL logging by default):", file=sys.stderr)
     for event in options:
         print(f'  {event["id"]}: {event["program"]}', file=sys.stderr)
-    return [
-        item.strip() for item in _prompt("Logging event IDs (comma-separated, Enter to leave unchanged): ").split(",")
-        if item.strip()
-    ]
+    raw = _prompt(f"Logging event IDs [Enter={default_label}, or 'none' to leave unchanged]: ")
+    if not raw:
+        return default_ids
+    if raw.lower() == "none":
+        return []
+    return [item.strip() for item in raw.split(",") if item.strip()]
 
 
 def _prompt(label):
@@ -289,7 +359,7 @@ def _export_amp_probes(case, manifest, migration, skipped, *, timeout=600):
             index.update(dict.fromkeys(valid_names, destination.name))
             write_json(index_path, index)
         if result["status"] != "outputs_ready" or len(valid_names) != len(names):
-            if len(valid_names) == len(names) and result["status"] in {"designer_not_idle", "tab_close_blocked"}:
+            if len(valid_names) == len(names) and result["status"] in {"designer_not_idle", "tab_close_blocked", "blocked"}:
                 print(
                     f"AMP export batch {number}/{len(batches)} produced all {len(names)} classic files "
                     f"despite status {result['status']}; continuing.",
@@ -388,6 +458,92 @@ def _mismatch_total(status, findings, file_findings=()):
     return count if count or status in {"match", "coarse_match"} else "—"
 
 
+def _node_mismatch_detail(owner, mismatches, artifacts, outcomes, phase_two_findings, failed_stage):
+    parts = []
+    for item in mismatches:
+        if item.get("node_id") != owner:
+            continue
+        if item.get("aligned_data_status"):
+            parts.append("Row order differs (values match after sorting)")
+            continue
+        val_diffs = item.get("value_differences") or []
+        if val_diffs:
+            cols = []
+            for entry in val_diffs:
+                col = str(entry.get("column", ""))
+                if col and col not in cols:
+                    cols.append(col)
+            first = val_diffs[0]
+            exp_kind = (first.get("expected") or {}).get("kind")
+            act_kind = (first.get("actual") or {}).get("kind")
+            col_text = ", ".join(cols[:5]) + (f" (+{len(cols) - 5})" if len(cols) > 5 else "")
+            if exp_kind and act_kind and exp_kind != act_kind:
+                parts.append(f"Cols: {col_text} ({exp_kind} vs {act_kind})")
+            else:
+                parts.append(f"Cols: {col_text}")
+        elif "expected_row_count" in item and "actual_row_count" in item:
+            parts.append(f"Rows: {item['expected_row_count']} vs {item['actual_row_count']}")
+        else:
+            dims = sorted({str(d.get("dimension")) for d in item.get("differences", []) if d.get("dimension")})
+            if dims:
+                parts.append(f"Diff: {', '.join(dims)}")
+    for item in artifacts:
+        if item.get("node_id") != owner:
+            continue
+        detail = item.get("detail")
+        if isinstance(detail, dict):
+            dim = detail.get("dimension")
+            if dim == "cell":
+                parts.append(f"{detail.get('sheet', '')}!{detail.get('cell', '')}")
+            elif dim == "sheet_rows":
+                parts.append(f"{detail.get('sheet', '')}: rows {detail.get('expected')} vs {detail.get('actual')}")
+            elif dim == "sheets":
+                parts.append("Sheets differ")
+            elif dim:
+                parts.append(str(dim))
+        elif item.get("filename"):
+            parts.append(f"{item['filename']} ({item.get('status', 'different')})")
+    for item in outcomes:
+        if item.get("node_id") == owner:
+            parts.append(f"{item.get('expected')} vs {item.get('actual')}")
+    if failed_stage and owner in (failed_stage.get("node_ids") or ([failed_stage["node_id"]] if failed_stage.get("node_id") else [])):
+        parts.append(f"{failed_stage.get('type', 'Error')} in {failed_stage.get('function', 'stage')}")
+    elif any(item.get("node_id") == owner for item in phase_two_findings):
+        parts.append("Phase 2 stage output differs")
+    seen = []
+    for part in parts:
+        if part and part not in seen:
+            seen.append(part)
+    return "; ".join(seen) or "—"
+
+
+def _format_artifact_summary(artifacts, coarse_artifacts):
+    bits = []
+    for item in artifacts[:4]:
+        name = item.get("filename") or item.get("key") or "output"
+        detail = item.get("detail")
+        if isinstance(detail, dict) and detail.get("dimension") == "cell":
+            bits.append(f"{name} ({detail.get('sheet', '')}!{detail.get('cell', '')})")
+        elif isinstance(detail, dict) and detail.get("dimension") == "sheet_rows":
+            bits.append(f"{name} ({detail.get('sheet', '')} rows {detail.get('expected')} vs {detail.get('actual')})")
+        else:
+            bits.append(f"{name} ({item.get('status', 'different')})")
+    for item in coarse_artifacts[:4]:
+        name = item.get("filename") or item.get("key") or "workbook"
+        cells = int(item.get("roundoff_cells", 0))
+        max_diff = float(item.get("max_abs_diff", 0.0))
+        if cells:
+            loc = ""
+            if sample_cells := item.get("sample_cells"):
+                loc = f"; cells: {', '.join(sample_cells[:4])}"
+            elif sheets := item.get("roundoff_sheets"):
+                loc = f"; sheets: {', '.join(sheets[:4])}"
+            bits.append(f"{name}: {cells} numeric cell(s) <= 1e-6 (max {max_diff:.2e}{loc})")
+        else:
+            bits.append(f"{name}: numeric precision roundoff")
+    return "; ".join(bits)
+
+
 def _compare(args, case):
     started = perf_counter()
     native = case / "native"
@@ -428,7 +584,8 @@ def _compare(args, case):
                                   failed_nodes=failed, skipped_nodes=skipped,
                                   table_selection=(args.node, args.anchor),
                                   _verified_manifest=manifest if export_log is None and export_issue is None else None,
-                                  skip_amp_probes=skip_amp_probes)
+                                  skip_amp_probes=skip_amp_probes,
+                                  overwrite=not getattr(args, "archive", False))
     delivery = Path(result["report"]).parent
     native_report = delivery / "native-vs-phase-one.json"
     if not native_report.is_file() and result.get("failure"):
@@ -483,12 +640,79 @@ def _compare(args, case):
     native_count = _mismatch_total(native_status, [*mismatches, *outcomes], artifacts)
     phase_two_count = _mismatch_total(phase_two_status, phase_two_findings, phase_two_files)
     phase_two_label = "[Phase 1 / Phase 2](phase-one-vs-phase-two.json)" if has_phase_two_report else "Phase 1 / Phase 2"
+    incomplete_nodes = {item["node_id"] for item in [*incomplete, *missing] if item.get("node_id")}
+    has_final_outputs = bool(
+        manifest.get("sink_files") or manifest.get("render_folders") or manifest.get("event_commands_sha256")
+    )
+    if blocker:
+        final_status, final_count = "blocked", "—"
+        final_summary = blocker.get("detail") or blocker.get("stage") or blocker.get("reason", "Designer blocked")
+    elif artifacts:
+        final_status, final_count = "mismatch", len(artifacts)
+        final_summary = _format_artifact_summary(artifacts, ())
+    elif coarse_artifacts:
+        final_status, final_count = "coarse_match", 0
+        final_summary = _format_artifact_summary((), coarse_artifacts)
+    elif has_final_outputs:
+        if parity.get("native_status") == "success" and parity.get("python_status") == "success" and not any(
+            reason.endswith("_unverified") for reason in parity.get("incomplete_evidence", [])
+        ):
+            final_status, final_count, final_summary = "match", 0, "All final output files matched."
+        elif outcomes:
+            final_status, final_count, final_summary = "mismatch", len(outcomes), "Workflow outcome differed."
+        else:
+            final_status, final_count, final_summary = native_status, "—", "Final output evidence incomplete."
+    else:
+        final_status, final_count, final_summary = native_status, native_count, "No file outputs; evaluated via node probes."
+
+    skipped_amp = parity.get("skipped_amp_probes")
+    if manifest.get("probe_mode") == "outputs_only" and not skipped_amp:
+        probe_status, probe_count = "skipped (fast)", 0
+        probe_summary = "Final outputs verified directly; run `demo designer --probes` for node-level trace."
+    elif skipped_amp:
+        probe_status, probe_count = "skipped (--skip-amp-probes)", 0
+        probe_summary = f"Skipped {skipped_amp} AMP probe(s); final outputs verified directly."
+    elif mismatches:
+        probe_status = "mismatch"
+        probe_count = len({item["node_id"] for item in mismatches})
+        probe_summary = f"{len(mismatches)} anchor mismatch(es)."
+    elif incomplete or missing:
+        probe_status, probe_count = "partial", 0
+        probe_summary = f"{len(incomplete)} incomplete anchor(s) across {len(incomplete_nodes)} node(s)."
+        if export_issue:
+            probe_summary += " AMP export did not complete all batches."
+    elif coarse:
+        probe_status, probe_count = "coarse_match", 0
+        probe_summary = f"{len(coarse)} coarse match anchor(s)."
+    else:
+        probe_status, probe_count = "match", 0
+        probe_summary = "All captured node checkpoints matched."
+
+    p2_display_status = phase_two_status
+    if result.get("phase_two_generation") == "failed" and result.get("failure"):
+        p2_display_status = "compilation_failed"
+        p2_summary = f'{result["failure"]["type"]}: {result["failure"]["message"]}'
+    elif failed_stage:
+        p2_display_status = "runtime_failed"
+        p2_summary = f'{failed_stage["type"]} in {failed_stage["function"]} ({failed_stage["tool"]}): {failed_stage.get("message", "")[:140]}'
+    elif phase_two_status == "match":
+        p2_summary = "Standalone package outputs matched Phase 1."
+    elif phase_two_status == "mismatch":
+        p2_summary = "Standalone package differed from Phase 1."
+    elif p1_fail := result.get("phase_one_failure"):
+        p2_summary = f'Phase 1 failed: {p1_fail.get("type", "Error")}: {p1_fail.get("message", "")[:140]}'
+    elif err := result.get("failure"):
+        p2_summary = f'{err.get("type", "Error")}: {err.get("message", "")[:140]}'
+    else:
+        p2_summary = "Not evaluated."
+
     report_lines = [
         "# Step 3 comparison", "",
-        "| Comparison | Status | Mismatches |",
-        "| --- | --- | ---: |",
-        f"| [Designer / Phase 1](native-vs-phase-one.json) | {native_status} | {native_count} |",
-        f"| {phase_two_label} | {phase_two_status} | {phase_two_count} |",
+        "| Check | Status | Mismatches | Summary |",
+        "| --- | --- | ---: | --- |",
+        f"| [Designer / Phase 1 (Final outputs)](native-vs-phase-one.json) | {final_status} | {final_count} | {_table_text(final_summary)} |",
+        f"| [Designer / Phase 1 (Node probes)](native-vs-phase-one.json) | {probe_status} | {probe_count} | {_table_text(probe_summary)} |",
+        f"| {phase_two_label} | {p2_display_status} | {phase_two_count} | {_table_text(p2_summary)} |",
     ]
 
     if blocker:
@@ -537,19 +761,22 @@ def _compare(args, case):
     report_lines.extend(["", "## Nodes to review", ""])
     if findings:
         report_lines.extend([
-            "| Alteryx Tool ID | Status | Unmatched anchors (Designer / Phase 1) | Side-by-side comparison (HTML) | Alteryx | Python Phase 1 |",
-            "| --- | --- | --- | --- | --- | --- |",
+            "| Alteryx Tool ID | Status | Details (columns / cells) | Unmatched anchors (Designer / Phase 1) | Side-by-side comparison (HTML) | Alteryx | Python Phase 1 |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
         ])
     for owner in sorted(findings, key=lambda key: (len(key), key)):
         label = checkpoint_tool_label(owner, tools.get(owner), manifest.get("dynamic_inputs"))
         if args.node == owner:
             label = f"**{label}**"
         status = " · ".join(sorted(findings[owner]))
+        detail_col = _node_mismatch_detail(owner, mismatches, artifacts, outcomes, phase_two_findings, failed_stage)
         designer = ", ".join(designer_links.get(owner, ())) or "—"
         phase_one = ", ".join(phase_one_links.get(owner, ())) or "—"
         anchors = "<br>".join(anchor_labels.get(owner, ())) or "—"
         tables = "<br>".join(table_links.get(owner, ())) or "—"
-        report_lines.append(f"| {label} | {_table_text(status)} | {anchors} | {tables} | {designer} | {phase_one} |")
+        report_lines.append(
+            f"| {label} | {_table_text(status)} | {_table_text(detail_col)} | {anchors} | {tables} | {designer} | {phase_one} |"
+        )
     if not findings:
         report_lines.append("No node-level findings.")
     if coarse:
@@ -575,21 +802,16 @@ def _compare(args, case):
     if failed_stage:
         site = f' ({failed_stage["tool"]})'
         link = _report_link("Phase 2 failure", delivery / "package/pipeline.py", delivery, failed_stage.get("line"))
-        report_lines.append(f'- {link}{site}. {failed_stage["type"]}')
+        report_lines.append(f'- {link}{site}. {failed_stage["type"]}: {failed_stage.get("message", "")}')
     if coarse_artifacts:
-        total_cells = sum(int(item.get("roundoff_cells", 0)) for item in coarse_artifacts)
-        max_diff = max((float(item.get("max_abs_diff", 0.0)) for item in coarse_artifacts), default=0.0)
-        if total_cells:
-            report_lines.append(
-                f"- Workbook precision coarse match: {len(coarse_artifacts)} workbook(s) matched structurally with "
-                f"{total_cells} numeric cell(s) within 1e-6 tolerance (max diff: {max_diff:.2e})."
-            )
-        else:
-            report_lines.append("- Excel numeric precision differences are recorded in the Designer / Phase 1 evidence.")
+        summary_text = _format_artifact_summary((), coarse_artifacts)
+        report_lines.append(f"- Workbook precision coarse match: {summary_text}.")
     if result.get("phase_two_comparison_scope") == "failure_behavior":
         report_lines.append("- The Phase 1 / Phase 2 result covers failure behavior.")
-    if result.get("failure") or result.get("phase_one_failure"):
-        report_lines.append("- See the acceptance report for the reported failures.")
+    if err := result.get("failure"):
+        report_lines.append(f'- Failure: `{err.get("type", "Error")}: {err.get("message", "")}`.')
+    if p1_fail := result.get("phase_one_failure"):
+        report_lines.append(f'- Phase 1 failure: `{p1_fail.get("type", "Error")}: {p1_fail.get("message", "")}`.')
     timings = result.get("timings_seconds", {})
     step_timings = {
         **timings,
@@ -621,23 +843,22 @@ def _compare(args, case):
         export_issue=export_issue,
     )
     report_lines.extend(["", "## Evidence files", "", "- [Acceptance](acceptance.json)"])
-    report_lines.append("- [Sanitized diagnostic brief (outbound-safe)](diagnostic-brief.md)")
+    report_lines.append("- [Diagnostic brief](diagnostic-brief.md)")
     if evidence_path.is_file():
         report_lines.append("- " + _report_link("Designer run and skipped nodes", evidence_path, delivery))
     if (delivery / "standalone.json").is_file():
         report_lines.append("- [Independent Phase 2 run](standalone.json)")
     if incomplete or missing:
-        incomplete_nodes = {item["node_id"] for item in [*incomplete, *missing] if item.get("node_id")}
         report_lines.append(
             f"- Intermediate probe evidence incomplete: {len(incomplete)} anchors across {len(incomplete_nodes)} nodes "
             "(omitted from Nodes to review; see [Designer / Phase 1](native-vs-phase-one.json))."
         )
-    if skipped_amp := parity.get("skipped_amp_probes"):
+    if skipped_amp:
         report_lines.append(
             f"- Skipped {skipped_amp} AMP intermediate probes (--skip-amp-probes); verified final outputs directly."
         )
     if export_issue:
-        report_lines.append("- AMP export evidence incomplete. See the acceptance report.")
+        report_lines.append(f"- AMP export evidence incomplete: {export_issue}")
     if export_log:
         report_lines.append("- " + _report_link("AMP export log", export_log, delivery))
     if parity.get("table_report_issue"):
@@ -757,3 +978,61 @@ def _deliver(args, case):
         except OSError as exc:
             lines.append(f"Could not open a preview: {exc}")
     return {**result, "display": "\n".join(lines)}, 0 if result["status"] == "match" else 1
+
+
+class WorkflowSession:
+    """Thin Python API over the inspect/designer/compare/deliver profile workflow."""
+
+    def __init__(self, workflow: str | Path) -> None:
+        self.workflow = Path(workflow).resolve()
+
+    def _run_cli(self, argv: list[str]) -> int:
+        from alteryx2python.cli import main
+
+        return main(["demo", *argv])
+
+    def inspect(self) -> int:
+        return self._run_cli(["inspect", str(self.workflow)])
+
+    def designer(
+        self,
+        *,
+        probes: bool = False,
+        answers: str | Path | None = None,
+        log_events: tuple[str, ...] = (),
+        reprompt: bool = False,
+        prepare_only: bool = False,
+        archive: bool = False,
+    ) -> int:
+        argv = ["designer"]
+        if probes:
+            argv.append("--probes")
+        if answers is not None:
+            argv.extend(["--answers", str(answers)])
+        for event_id in log_events:
+            argv.extend(["--log-event", str(event_id)])
+        if reprompt:
+            argv.append("--reprompt")
+        if prepare_only:
+            argv.append("--prepare-only")
+        if archive:
+            argv.append("--archive")
+        return self._run_cli(argv)
+
+    def compare(self, *, skip_amp_probes: bool = False, archive: bool = False, case: str | Path | None = None) -> int:
+        argv = ["compare"]
+        if skip_amp_probes:
+            argv.append("--skip-amp-probes")
+        if archive:
+            argv.append("--archive")
+        if case is not None:
+            argv.extend(["--case", str(case)])
+        return self._run_cli(argv)
+
+    def deliver(self, *, paths_only: bool = True, case: str | Path | None = None) -> int:
+        argv = ["deliver"]
+        if paths_only:
+            argv.append("--paths-only")
+        if case is not None:
+            argv.extend(["--case", str(case)])
+        return self._run_cli(argv)

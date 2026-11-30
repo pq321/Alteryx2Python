@@ -1630,7 +1630,10 @@ function Run-Case($Case) {
         })
         if ($missing.Count -eq 0 -and (Test-RenderFolders $Case)) { $true }
     } $TimeoutSeconds
-    $finishTimeout = [Math]::Min([Math]::Max(60, [int][Math]::Ceiling($TimeoutSeconds * 0.5)), $TimeoutSeconds)
+    if ($complete -and $Case.artifacts.Count) {
+        Start-Sleep -Milliseconds 750
+    }
+    $finishTimeout = [Math]::Min(15, $TimeoutSeconds)
     Set-DesignerStage "wait for $name to finish" ($finishTimeout + 10)
     $idle = Wait-For {
         if ([DesignerMouse]::IsRunReady($handle)) { $true }

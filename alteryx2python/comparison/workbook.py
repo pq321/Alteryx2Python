@@ -50,11 +50,15 @@ def workbook_roundoff_summary(expected_path, actual_path, *, abs_tol=1e-6, rel_t
         return None
     roundoff_cells = 0
     max_abs_diff = 0.0
+    roundoff_sheets: list[str] = []
+    sample_cells: list[str] = []
     for sheet, before in expected.items():
         after = actual[sheet]
         if len(before) != len(after):
             return None
-        for left, right in zip(before, after):
+        header_row = before[0] if before else []
+        sheet_had_diff = False
+        for row_number, (left, right) in enumerate(zip(before, after), 1):
             if left == right:
                 continue
             for index in range(max(len(left), len(right))):
@@ -65,8 +69,21 @@ def workbook_roundoff_summary(expected_path, actual_path, *, abs_tol=1e-6, rel_t
                 if not _excel_numeric_roundoff(one, two, abs_tol=abs_tol, rel_tol=rel_tol):
                     return None
                 roundoff_cells += 1
+                sheet_had_diff = True
                 max_abs_diff = max(max_abs_diff, abs(float(one[1]) - float(two[1])))
-    return {"roundoff_cells": roundoff_cells, "max_abs_diff": max_abs_diff}
+                if len(sample_cells) < 10:
+                    coord = f"{sheet}!{get_column_letter(index + 1)}{row_number}"
+                    if row_number > 1 and index < len(header_row) and header_row[index][1]:
+                        coord = f"{coord} ({header_row[index][1]})"
+                    sample_cells.append(coord)
+        if sheet_had_diff:
+            roundoff_sheets.append(sheet)
+    return {
+        "roundoff_cells": roundoff_cells,
+        "max_abs_diff": max_abs_diff,
+        "roundoff_sheets": roundoff_sheets,
+        "sample_cells": sample_cells,
+    }
 
 
 def first_workbook_difference(expected_path, actual_path, *, allow_excel_roundoff=False):
