@@ -5,7 +5,7 @@ from alteryx2python.tools.bloboutput import BlobOutputTool, bloboutput_tool
 
 
 def test_bloboutput_writes_each_named_blob(workflow_context, tmp_path):
-    frame = pd.DataFrame({"FileName": ["a.bin", "b.bin"], "Blob": [b"abc", b"\x00\xff"]})
+    frame = pd.DataFrame({"FileName": ["a", "b"], "Blob": [b"abc", b"\x00\xff"]})
 
     result = bloboutput_tool(
         {"Input": frame},

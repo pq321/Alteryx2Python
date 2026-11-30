@@ -128,7 +128,13 @@ def _case_runtime(manifest):
         str(Path(entry["source"]).resolve()): snapshot
         for snapshot, entry in manifest.get("input_origins", {}).items()
     }
+    blob_paths = {str(consumer["node_id"]): snapshot
+                  for snapshot, entry in manifest.get("input_origins", {}).items()
+                  for consumer in entry["consumers"] if consumer.get("tool") == "Blob Input"}
     return {
+        "blob_input_paths": blob_paths,
+        "command_node_paths": manifest.get("tool_commands", {}),
+        "allowed_commands": tuple(manifest.get("tool_commands_sha256", {})),
         "input_path_aliases": aliases,
         "input_node_paths": {
             node: str((Path(manifest["source"]).parent / value.partition("|||")[0]).resolve())
@@ -189,7 +195,8 @@ def _describe_native_artifacts(findings, manifest, native_directory, phase_one_d
             item.update(node_id=key, filename=sink_names.get(key, key))
             if native_name := manifest.get("sink_files", {}).get(key):
                 expected = native_directory / native_name
-                actual = next(phase_one_directory.glob(f"python-sink-*-{key}{expected.suffix}"), None)
+                owner = manifest.get("sink_owners", {}).get(key, key)
+                actual = next(phase_one_directory.glob(f"python-sink-*-{owner}{expected.suffix}"), None)
         elif item["group"] == "render_digests":
             node = next(iter(render_folders), None)
             item.update(node_id=node, filename=key)
@@ -284,6 +291,21 @@ def _delivery_case_config(artifact: PackageArtifact, workflow, manifest: dict, r
         artifact, staged_dir=staged_dir,
         staged_input_nodes=manifest.get("staged_input_nodes") or {}, answers=manifest.get("answers"),
     )
+    seeds = runtime.get("output_node_seeds", {})
+    owners = manifest.get("sink_owners", {})
+    for node_id, key in artifact.config_spec.output_key_by_node.items():
+        if seed := seeds.get(owners.get(node_id, node_id)):
+            overrides.setdefault("outputs", {})[key] = {"initial_workbook": str(seed)}
+    for node_id, path in runtime.get("blob_input_paths", {}).items():
+        key = f"blob_input_{node_id}"
+        if key in artifact.config_spec.operations:
+            options = list(artifact.config_spec.operations[key]["options"])
+            options[0] = path
+            overrides.setdefault("operations", {})[key] = {"options": options}
+    for node_id, path in runtime.get("command_node_paths", {}).items():
+        key = f"command_{node_id}"
+        if key in artifact.config_spec.operations:
+            overrides.setdefault("operations", {})[key] = {"program_name": path}
     aliases = runtime["input_path_aliases"]
     for node_id, dynamic in manifest.get("dynamic_inputs", {}).items():
         key = f"dynamic_input_{node_id}"
@@ -312,6 +334,7 @@ def _run_package_subprocess(
     as_of: str | None,
     timeout: float,
     verification_paths: tuple[Path, Path] | None = None,
+    command_dir: Path | None = None,
 ) -> subprocess.CompletedProcess:
     output_dir.mkdir(parents=True, exist_ok=True)
     events_dir.mkdir(parents=True, exist_ok=True)
@@ -335,7 +358,7 @@ def _run_package_subprocess(
             "--event-working-dir",
             str(events_dir),
             "--command-working-dir",
-            str(output_dir),
+            str(command_dir or output_dir),
             *[part for command in commands for part in ("--allow-command", command)],
             *log_args,
             *(["--as-of", as_of] if as_of else []),
@@ -514,7 +537,8 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     timings = {"manifest_validation": round(perf_counter() - started, 3)}
     source = Path(manifest["source"])
     answers = manifest.get("answers")
-    commands = tuple(manifest.get("event_commands_sha256", {}))
+    event_commands = tuple(manifest.get("event_commands_sha256", {}))
+    commands = tuple(dict.fromkeys((*event_commands, *manifest.get("tool_commands_sha256", {}))))
     log_event_ids = manifest.get("log_event_ids", [])
     render_folders = manifest.get("render_folders")
     as_of = manifest.get("as_of") or datetime.now().isoformat(sep=" ", timespec="seconds")
@@ -541,12 +565,21 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     }
     runtime = _case_runtime(manifest)
     sink_names = {
-        node.node_id: PureWindowsPath(node.config["normalized"]["file"].split("|||", 1)[0]).name
+        node.node_id: PureWindowsPath((node.config["normalized"].get("file") or
+                                      node.config["normalized"]["file_name"]).split("|||", 1)[0]).name
         for node in workflow.nodes if node.node_id in manifest.get("sink_files", {})
     }
-    if len(set(sink_names.values())) != len(sink_names):
-        raise ValueError("Delivery verification requires distinct output filenames")
-    xlsx_sinks = {name for name in sink_names.values() if Path(name).suffix.lower() in EXCEL_SUFFIXES}
+    owners = manifest.get("sink_owners", {})
+    primary_names = [name.casefold() for node_id, name in sink_names.items() if node_id not in owners]
+    if len(set(primary_names)) != len(primary_names):
+        raise ValueError("Delivery verification requires distinct filenames for separate output files")
+    for node_id, owner in owners.items():
+        sink_names[node_id] = sink_names[owner]
+    if owners:
+        runtime["output_node_owners"] = owners
+    xlsx_sinks = {sink_names[node.node_id] for node in workflow.nodes
+                  if node.tool_type == "DbFileOutput" and node.node_id in sink_names
+                  and Path(sink_names[node.node_id]).suffix.lower() in EXCEL_SUFFIXES}
     seeds = {node_id: native_directory / name for node_id, name in manifest.get("sink_seeds", {}).items()}
     if seeds:
         runtime["output_node_seeds"] = seeds
@@ -580,7 +613,7 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     try:
         first = capture_python(
             source, workflow=workflow, runtime_config=runtime, evidence_source_sha256=manifest["source_sha256"],
-            output_directory=destination / "phase-one-output", answers=answers, event_commands=commands,
+            output_directory=destination / "phase-one-output", answers=answers, event_commands=event_commands,
             log_event_ids=log_event_ids, render_folders=render_folders, as_of=as_of,
         )
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
@@ -713,17 +746,13 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     try:
         delivery_profile = XLSX_PROFILE if render_folders else None
         delivery_dir = destination / "delivery-output"
-        if seeds:
-            delivery_dir.mkdir(parents=True, exist_ok=True)
-            for node_id, source_seed in seeds.items():
-                copyfile(source_seed, delivery_dir / sink_names[node_id])
         expected_files = {sink_names[node_id]: digest for node_id, digest in first["sink_artifacts"].items()}
         expected_files.update({f"events/{name}": digest for name, digest in first.get("event_artifacts", {}).items()})
         case_overrides = _delivery_case_config(pkg_artifact, workflow, manifest, runtime)
         case_config_path = destination / "case_config.json"
         write_json(case_config_path, case_overrides)
 
-        delivery_events = delivery_dir / "events" if commands else delivery_dir
+        delivery_events = delivery_dir / "events" if event_commands else delivery_dir
         audit_path = destination / "phase-two-audit.jsonl"
         process = _run_package_subprocess(
             pkg_dir,
@@ -732,6 +761,7 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
             output_dir=delivery_dir,
             events_dir=delivery_events,
             commands=commands,
+            command_dir=destination / "phase-two-commands" if manifest.get("tool_commands") else None,
             log_args=[*log_args, "--audit-log", str(audit_path)],
             as_of=as_of,
             timeout=timeout,

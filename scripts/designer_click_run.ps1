@@ -885,7 +885,7 @@ function Get-PreparedCase($Entry) {
     }
     $artifacts = @($manifest.probes | ForEach-Object { Join-Path $folder $_.file })
     if ($manifest.sink_files) {
-        $artifacts += @($manifest.sink_files.Values | ForEach-Object { Join-Path $folder $_ })
+        $artifacts += @($manifest.sink_files.Values | Sort-Object -Unique | ForEach-Object { Join-Path $folder $_ })
     }
     $seeds = @{}
     if ($manifest.sink_seeds) {

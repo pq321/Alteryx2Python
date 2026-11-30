@@ -887,6 +887,9 @@ class _SubgraphEmitter:
                 params_used.add(as_of_var)
             return [f"return {h_dt}({as_of_var} or {cfg.get('now')!r}, {out_fmt!r})"], imps, params_used, [], False, {}
 
+        if kind == "BlobInput":
+            return [f"return operations['blob_input_{node.node_id}']({frame if arg_names else 'None'})"], imps, params_used, ["operations"], False, {}
+
         if kind in {"Directory", "DynamicInput", "RunCommand"}:
             if self.is_macro:
                 raise UnsupportedLowering(f"{kind} #{node.node_id} needs an external operation binding in a reusable macro")
@@ -1479,7 +1482,7 @@ class _SubgraphEmitter:
                 })
                 continue
 
-            if node.tool_type in {"DbFileOutput", "PortfolioComposerRender", "Email"}:
+            if node.tool_type in {"DbFileOutput", "BlobOutput", "PortfolioComposerRender", "Email"}:
                 out_key = self.config_spec.output_key_by_node[node_id]
                 in_edges = [e for e in self.workflow.edges if e.target_node_id == node_id]
                 if not in_edges:
@@ -1757,6 +1760,10 @@ class _SubgraphEmitter:
             from alteryx2python.tools.directory import directory_frame
 
             helpers["directory"] = self.linker.function(directory_frame)
+        if any(key.startswith("blob_input_") for key in self.config_spec.operations):
+            from alteryx2python.tools.blobinput import read_blob_rows
+
+            helpers["blob_input"] = self.linker.function(read_blob_rows)
         if self.needs_commands:
             helpers["command"] = self.linker.function(run_checked_command)
         if self.needs_file_exists:

@@ -43,6 +43,7 @@ from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 UI_NOOP_TOOLS = frozenset({"BrowseV2", "TextBox", "HtmlBox"})
 OBSERVABLE_SINK_TOOLS = frozenset({
     "DbFileOutput",
+    "BlobOutput",
     "PortfolioComposerRender",
     "Email",
     "RunCommand",

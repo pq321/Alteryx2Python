@@ -66,7 +66,7 @@ def _stage_input(root, source_dir, value, entries, allow_missing, *, consumer, f
     path = source
     try:
         source = source.parent.resolve() / source.name if any(char in source.name for char in "*?") else source.resolve()
-        if source.suffix.lower() not in STAGEABLE_INPUT_SUFFIXES or "://" in raw:
+        if (source.suffix.lower() not in STAGEABLE_INPUT_SUFFIXES and consumer["tool"] != "Blob Input") or "://" in raw:
             raise ValueError(f"Expected a local input file for {consumer['tool']} (Tool ID {consumer['node_id']}): {raw}")
         if any(char in source.name for char in "*?"):
             from alteryx2python.tools.table_files import wildcard_files
@@ -140,6 +140,20 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
                     consumer={"tool": "Input Data", "node_id": node.node_id},
                     recursive=file.get("SearchSubDirs", "False").lower() in {"true", "1"},
                 )
+        if node.tool_type == "BlobInput" and config is not None:
+            name = config.find("FileName")
+            if name is not None and name.text and config.findtext("ModifyMethod", "").strip().casefold() in {"", "none"}:
+                raw = _resolve_path(name.text, variables, f"Blob Input {node.node_id}")
+                name.text = _stage_input(
+                    root, source_dir, raw, entries, allow_missing,
+                    consumer={"tool": "Blob Input", "node_id": node.node_id},
+                )
+        if node.tool_type == "RunCommand" and config is not None:
+            program = config.find("ProgramName")
+            if program is not None and program.text:
+                path = source_dir / program.text
+                if path.is_file():
+                    program.text = str(path.resolve())
         if node.tool_type == "DbFileOutput" and config is not None:
             from alteryx2python.tools.dbfileoutput import excel_output_mode
             from alteryx2python.tools.table_files import EXCEL_SUFFIXES
@@ -299,7 +313,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
 
 
 def prepare_migration(source, directory, *, supplied=None, interactive=False, allow_missing=False, event_commands=(),
-                      instrumented_filename=None, log_event_ids=(), include_probes=True):
+                      instrumented_filename=None, log_event_ids=(), include_probes=True, tool_commands=()):
     log_event_ids = tuple(log_event_ids)
     source, directory = source.resolve(), directory.resolve()
     workflow = XmlWorkflowParser().parse(source)
@@ -322,7 +336,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
             source, directory, workflow, document, questions, phase_one_sha256,
             supplied=supplied, interactive=interactive, allow_missing=allow_missing,
             event_commands=event_commands, instrumented_filename=instrumented_filename,
-            log_event_ids=log_event_ids, include_probes=include_probes,
+            log_event_ids=log_event_ids, include_probes=include_probes, tool_commands=tool_commands,
         ))
     except (ValueError, OSError, RuntimeError, KeyError, EOFError) as error:
         validation_error = error
@@ -353,7 +367,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
 
 def _prepare_validation(source, directory, workflow, document, questions, phase_one_sha256, *,
                         supplied, interactive, allow_missing, event_commands, instrumented_filename, log_event_ids,
-                        include_probes=True):
+                        include_probes=True, tool_commands=()):
     is_app = source.suffix.lower() == ".yxwz"
     write_json(directory / "nodes.json", [
         {"id": node.node_id, "tool": node.tool_type, "configuration": node.config.get("normalized", {})}
@@ -425,7 +439,7 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
                        as_of=as_of if dynamic_inputs or has_render else None,
-                       include_probes=include_probes)
+                       include_probes=include_probes, tool_commands=tool_commands)
     if answers is not None:
         instrumented = native / manifest["instrumented_file"]
         configured, _ = configure_workflow(instrumented, answers)

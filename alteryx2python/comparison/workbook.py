@@ -9,13 +9,19 @@ from openpyxl.utils import get_column_letter
 def workbook_snapshot(path):
     workbook = load_workbook(path, read_only=True, data_only=False)
     try:
-        return {
-            sheet.title: [
+        sheets = {}
+        for sheet in workbook.worksheets:
+            # Designer's range overwrite can add cells without updating the dimension.
+            sheet.reset_dimensions()
+            rows = [
                 [(cell.data_type, cell.value) if cell.value is not None else (None, None) for cell in row]
                 for row in sheet.iter_rows()
             ]
-            for sheet in workbook.worksheets
-        }
+            width = max(map(len, rows), default=0)
+            for row in rows:
+                row.extend([(None, None)] * (width - len(row)))
+            sheets[sheet.title] = rows
+        return sheets
     finally:
         workbook.close()
 

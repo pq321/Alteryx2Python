@@ -151,7 +151,7 @@ def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[s
 
 
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
-               mode=None, cell_range=None):
+               mode=None, cell_range=None, initial_workbook=None):
     from tempfile import TemporaryDirectory
     from zipfile import ZipFile
 
@@ -162,14 +162,14 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     ensure_output_directory(path.parent)
     frame = frame.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value)
     mode = mode or ("overwrite_sheet" if replace_sheet else "replace_file")
-    preserve = path.is_file() and mode != "replace_file"
+    template = (path if path.is_file() else initial_workbook) if mode != "replace_file" else None
     macro_enabled = path.suffix.lower() == ".xlsm"
     keep_vba = False
-    if preserve and macro_enabled:
-        with ZipFile(path) as archive:
+    if template is not None and macro_enabled:
+        with ZipFile(template) as archive:
             keep_vba = "xl/vbaProject.bin" in archive.namelist()
-    if preserve:
-        book = load_workbook(path, keep_vba=keep_vba)
+    if template is not None:
+        book = load_workbook(template, keep_vba=keep_vba)
     else:
         book = Workbook()
         book.remove(book.active)
@@ -179,8 +179,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             raise ValueError(f"Worksheet already exists: {sheet}")
         if existing and mode == "overwrite_sheet" and not cell_range:
             position = book.sheetnames.index(sheet)
+            code_name = book[sheet].sheet_properties.codeName
             book.remove(book[sheet])
             page = book.create_sheet(sheet, position)
+            page.sheet_properties.codeName = code_name
         else:
             page = book[sheet] if existing else book.create_sheet(sheet)
         start_col, start_row = 1, 1
@@ -249,13 +251,13 @@ def suppress_blank_output(config):
 
 
 def xlsx_output_options(config, selector):
-    sheet, _ = excel_output_selection(selector)
+    sheet, bounds = excel_output_selection(selector)
     if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
         raise NotImplementedError("Excel output requires a single worksheet name")
     options = config.get("format_specific_options") or {}
     excel_output_mode(config)
     defaults = {
-        "PreserveFormat": {"", "false", "0"},
+        "PreserveFormat": {"", "false", "0", "true", "1"} if bounds else {"", "false", "0"},
         "UNCLocal": {"", "false", "0"},
         "SuppressBlankFile": {"", "false", "0"},
         "MipSensitivity": {""},

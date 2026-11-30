@@ -466,11 +466,36 @@ def extract_config(
                 "include_subdirs": bool(cfg.get("include_subdirs", False)),
             }
 
+        elif kind == "BlobInput":
+            from alteryx2python.tools.blobinput import blob_input_options
+
+            spec.operations[f"blob_input_{node.node_id}"] = {"options": list(blob_input_options(cfg))}
+
+        elif kind == "BlobOutput":
+            from alteryx2python.tools.bloboutput import blob_output_options
+
+            field, path, method, filename_field = blob_output_options(cfg)
+            key = _unique_key(_node_annotation(node) or f"output_{node.node_id}", used_outputs, "output")
+            spec.output_key_by_node[node.node_id] = key
+            spec.outputs[key] = {
+                "path": path, "format": "blob", "blob_field": field,
+                "modify_method": method, "filename_field": filename_field,
+            }
+
         elif kind == "RunCommand":
+            from alteryx2python.tools.delivery import command_source_options
+
             spec.operations[f"command_{node.node_id}"] = {
                 key: cfg.get(key) or ""
                 for key in ("program_name", "arguments", "working_dir", "input_file", "output_file")
             }
+            options = command_source_options(cfg.get("input_file", ""), cfg.get("write_source_options"))
+            if options:
+                kind_name, limit, arguments = options
+                spec.operations[f"command_{node.node_id}"].update(
+                    write_source_kind=kind_name, write_source_limit=-1 if limit is None else limit,
+                    write_source_arguments=list(arguments),
+                )
 
         elif kind == "TextInput":
             fields_list = [str(f) for f in cfg.get("fields", [])]

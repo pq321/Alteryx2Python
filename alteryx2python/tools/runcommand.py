@@ -26,7 +26,7 @@ def runcommand_tool(
         from pathlib import Path
         base = Path(runtime.get('input_dir') or config.get('base_dir', '.'))
         directory = base / (config.get('working_dir') or '')
-        program = str(config.get('program_name', ''))
+        program = runtime.get("command_node_paths", {}).get(config.get("node_id")) or str(config.get('program_name', ''))
         if not Path(program).is_absolute() and (base / program).is_file():
             program = str((base / program).resolve())
         output = run_checked_command(program, config.get('arguments', ''),

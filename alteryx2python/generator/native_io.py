@@ -21,6 +21,8 @@ from alteryx2python.tools.dbfileinput import (
     read_excel_data,
 )
 from alteryx2python.tools.dbfileoutput import write_delimited_table, delimited_output_options, _format_option, _line_ending, _max_records, delivery_output_path, ensure_output_directory, write_xlsx, xlsx_output_options
+from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection, suppress_blank_output
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
 
@@ -92,7 +94,7 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     if suffix == ".yxdb" or file_format == "19":
         raise UnsupportedLowering("YXDB input is not supported yet")
     csv = file_format == "0" or suffix == ".csv"
-    if not csv and not (file_format == "25" or suffix in {".xlsx", ".xls"}):
+    if not csv and table_format(file_format, suffix) != "excel":
         raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_format or suffix}")
     header = _header_row(config)
     skiprows, limit = max(_import_line(config) - 1, 0), _record_limit(config)
@@ -134,14 +136,22 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         resolve_output = compiler.linker.function(delivery_output_path) if compiler is not None else 'delivery_output_path'
         destination = f"{resolve_output}({raw!r}, output_dir, input_dir, use_workflow_output_paths)"
     file_format = _file_attribute(config, "FileFormat")
-    if path.suffix.lower() == ".xlsx" and file_format != "0":
+    if path.suffix.lower() in EXCEL_SUFFIXES and table_format(file_format, path.suffix) == "excel":
         if config.get('_file_parameter'):
             raise UnsupportedLowering("Parameterized Excel output needs a verified binding")
         sheet, header = xlsx_output_options(config, selector)
         function = compiler.linker.function(write_xlsx)
         limit = _max_records(config)
         output = f"{frame}.head({limit!r})" if limit is not None else frame
-        return [f"{function}({destination}, {output}, {sheet!r}, header={header!r})", "return None"]
+        mode = excel_output_mode(config)
+        bounds = excel_output_selection(selector)[1]
+        lines = [f"output = {output}"]
+        if suppress_blank_output(config):
+            lines += ["if output.empty:", "    return None"]
+        return lines + [
+            f"{function}({destination}, output, {sheet!r}, header={header!r}, mode={mode!r}, cell_range={bounds!r})",
+            "return None",
+        ]
     if not (file_format == "0" or path.suffix.lower() in {".csv", ".eml", ".txt"}):
         if file_format == "25" or path.suffix.lower() in {".xlsx", ".xls"}:
             raise UnsupportedLowering("Excel output is not supported by DbFileOutput yet")
@@ -170,9 +180,19 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
 
 def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[str] | None:
     """Return standalone function-body statements, or None for another tool."""
-    if kind not in {"TextInput", "DbFileInput", "DbFileOutput", "DynamicInput", "DateTimeNow", "BlobInput"}:
+    if kind not in {"TextInput", "DbFileInput", "DbFileOutput", "DynamicInput", "DateTimeNow", "BlobInput", "BlobOutput"}:
         return None
     try:
+        if kind == "BlobOutput":
+            from alteryx2python.tools.bloboutput import blob_output_options, write_blob_rows
+
+            function = compiler.linker.function(write_blob_rows)
+            config_args = ", ".join(repr(value) for value in blob_output_options(config))
+            return [
+                f"{function}({frame}, input_dir, {config_args}, "
+                "output_root=None if use_workflow_output_paths else output_dir)",
+                "return None",
+            ]
         if kind == "BlobInput":
             from alteryx2python.tools.blobinput import blob_input_options, read_blob_rows
 

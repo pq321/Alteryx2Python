@@ -34,6 +34,8 @@ def add_parser(subparsers, handler):
     designer.add_argument("--answers", type=Path)
     designer.add_argument("--log-event", action="append", default=[], metavar="ID")
     designer.add_argument("--allow-event-command", action="append", default=[], metavar="PATH")
+    designer.add_argument("--allow-command", action="append", default=[], metavar="PATH",
+                          help="Allow an executable used by a Run Command tool")
     designer.add_argument("--designer-pid", type=int)
     designer.add_argument("--designer-launcher", type=Path)
     designer.add_argument("--app-launch", choices=["auto", "wand", "options"], default="auto")
@@ -181,7 +183,7 @@ def _designer(args, state_file, state):
                 source, case, supplied=supplied_answers,
                 interactive=interactive_answers,
                 event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
-                include_probes=include_probes,
+                include_probes=include_probes, tool_commands=tuple(getattr(args, "allow_command", ())),
             )
         except (OSError, ValueError) as error:
             # Preserve any App answers the user just entered so they never have to retype them,
@@ -912,7 +914,7 @@ def _deliver(args, case):
     output_dir = directory / "delivery-output"
     outputs = sorted((path for path in output_dir.rglob("*") if path.is_file()),
                      key=lambda path: (len(path.relative_to(output_dir).parts), path))
-    preview = next((path for path in outputs if path.suffix.lower() in {".xlsx", ".csv", ".tsv", ".txt"}), None)
+    preview = next((path for path in outputs if path.suffix.lower() in {".xlsx", ".xlsm", ".csv", ".tsv", ".txt"}), None)
     output = preview or (outputs[0] if outputs else None)
     native = case / "native"
     pairs = build_output_comparison(native, directory) if (native / "manifest.json").is_file() else []
@@ -920,13 +922,18 @@ def _deliver(args, case):
     case_config = directory / "case_config.json"
     if pkg_script.is_file() and case_config.is_file():
         replay_output = directory / "replay-output"
+        replay_manifest = _read(native / "manifest.json") if (native / "manifest.json").is_file() else {}
+        command_dir = directory / "replay-commands" if replay_manifest.get("tool_commands") else replay_output
         command = [
             "python -I -X utf8", _powershell_arg(pkg_script.parent),
             "--config", _powershell_arg(case_config), "--input-dir", _powershell_arg(case),
             "--output-dir", _powershell_arg(replay_output),
-            "--command-working-dir", _powershell_arg(replay_output),
+            "--command-working-dir", _powershell_arg(command_dir),
             "--event-working-dir", _powershell_arg(replay_output),
         ]
+        executables = replay_manifest.get("event_commands_sha256", {}) | replay_manifest.get("tool_commands_sha256", {})
+        for executable in executables:
+            command.extend(["--allow-command", _powershell_arg(executable)])
         if result.get("as_of"):
             command.extend(["--as-of", _powershell_arg(result["as_of"])])
         if result.get("logging_events"):
@@ -973,7 +980,7 @@ def _deliver(args, case):
             pair = next((entry for entry in pairs if entry["alteryx"] and entry["python"]), pairs[0] if pairs else None)
             candidates = (pair["alteryx"], pair["python"]) if pair else (preview,)
             for candidate in candidates:
-                if candidate and candidate.suffix.lower() in {".xlsx", ".csv", ".tsv", ".txt"}:
+                if candidate and candidate.suffix.lower() in {".xlsx", ".xlsm", ".csv", ".tsv", ".txt"}:
                     os.startfile(str(candidate))
         except OSError as exc:
             lines.append(f"Could not open a preview: {exc}")

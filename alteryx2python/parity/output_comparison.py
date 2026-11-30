@@ -69,8 +69,10 @@ def build_output_comparison(native, delivery):
                          "python": python_copy, "python_phase": phase})
 
     for node_id, filename in manifest.get("sink_files", {}).items():
-        basename = PureWindowsPath(nodes[node_id]["file"].partition("|||")[0]).name
-        saved = next(phase_one.glob(f"python-sink-*-{node_id}{Path(filename).suffix}"), None)
+        config = nodes[node_id]
+        basename = PureWindowsPath((config.get("file") or config["file_name"]).partition("|||")[0]).name
+        owner = manifest.get("sink_owners", {}).get(node_id, node_id)
+        saved = next(phase_one.glob(f"python-sink-*-{owner}{Path(filename).suffix}"), None)
         add(node_id, basename, native / filename, outputs / basename, saved)
 
     first = delivery / "phase-one-capture.json"

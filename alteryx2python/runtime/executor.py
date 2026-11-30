@@ -281,24 +281,35 @@ def _run_workflow_graph(
             file, separator, sheet = str(config['file']).partition('|||')
             config['file'] = str(Path(runtime['output_dir']) / Path(file).name) + (separator + sheet if separator else '')
         capture_dir = (context.runtime_config or {}).get("capture_output_dir")
-        if capture_dir and node.tool_type in {"DbFileOutput", "Email"}:
+        if capture_dir and node.tool_type in {"DbFileOutput", "BlobOutput", "Email"}:
             from pathlib import Path
             import hashlib
 
             identity = hashlib.sha256(workflow.source_file.encode()).hexdigest()[:12]
+            sink_owners = runtime.get("output_node_owners", {})
             if node.tool_type == "Email":
                 captured = {}
                 for sink in workflow.nodes:
                     if sink.tool_type == "DbFileOutput":
                         filename = str(_execution_config(sink).get("file", "")).partition("|||")[0]
-                        path = Path(capture_dir) / f"python-sink-{identity}-{sink.node_id}{Path(filename).suffix}"
+                        owner = sink_owners.get(sink.node_id, sink.node_id)
+                        path = Path(capture_dir) / f"python-sink-{identity}-{owner}{Path(filename).suffix}"
                         captured[filename] = str(path)
                 config["attachments"] = [captured.get(name, name) for name in config.get("attachments", [])]
+            elif node.tool_type == "BlobOutput":
+                file_name = config.get("file_name")
+                if str(config.get("modify_method") or "").casefold() in {"", "none"} and file_name:
+                    config["file_name"] = str(Path(capture_dir) / f"python-sink-{identity}-{node_id}{Path(file_name).suffix}")
+                else:
+                    runtime = {**runtime, "output_dir": str(Path(capture_dir) / f"blob-{node_id}")}
+                    config["capture_output_root"] = runtime["output_dir"]
             elif not audit or config.get('file'):
                 filename, separator, selector = str(config.get('file', 'output.csv')).partition('|||')
                 suffix = Path(filename).suffix
-                target = Path(capture_dir) / f'python-sink-{identity}-{node_id}{suffix}'
-                if seed := runtime.get('output_node_seeds', {}).get(node_id):
+                owner = sink_owners.get(node_id, node_id)
+                target = Path(capture_dir) / f'python-sink-{identity}-{owner}{suffix}'
+                seed = runtime.get('output_node_seeds', {}).get(owner)
+                if seed and not target.exists():
                     from shutil import copyfile
 
                     copyfile(seed, target)

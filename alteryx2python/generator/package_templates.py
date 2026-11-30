@@ -57,6 +57,11 @@ def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers:
                     value = aliases.get(str(original.resolve()), value)
                 return {operation_helpers['file_exists']}(value)
         """).strip())
+    if "blob_input" in operation_helpers:
+        blocks.append(textwrap.dedent(f"""
+            def _read_blob(entry, input_dir, frame):
+                return {operation_helpers['blob_input']}(frame, input_dir, *entry["options"])
+        """).strip())
     if "command" in operation_helpers:
         blocks.append(textwrap.dedent(f"""
             def _run_command(entry, runtime, input_dir, frame, **overrides):
@@ -65,9 +70,13 @@ def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers:
                 if not Path(program).is_absolute() and (input_dir / program).is_file():
                     program = str((input_dir / program).resolve())
                 work_dir = Path(runtime["command_working_dir"]) if runtime.get("command_working_dir") else input_dir / entry["working_dir"]
+                kind = entry.get("write_source_kind")
+                limit = entry.get("write_source_limit", -1)
+                write_options = (kind, None if limit == -1 else limit, entry["write_source_arguments"]) if kind else None
                 return {operation_helpers['command']}(
                     program, entry["arguments"], work_dir, frame, entry["input_file"],
                     entry["output_file"], runtime.get("allowed_commands", ()),
+                    write_source_options=write_options, isolate_write_source=bool(runtime.get("command_working_dir")),
                 )
         """).strip())
 
@@ -86,6 +95,8 @@ def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers:
                 call = "_list_directory, entry, input_dir"
             elif key.startswith("dynamic_input_"):
                 call = "_read_dynamic, entry, input_dir, parameters"
+            elif key.startswith("blob_input_"):
+                call = "_read_blob, entry, input_dir"
             else:
                 call = "_run_command, entry, runtime, input_dir"
             lines.extend([
@@ -705,6 +716,11 @@ def render_io_utils_py(
     )
     from alteryx2python.tools.union import stack_union_rows
 
+    from alteryx2python.tools.bloboutput import write_blob_rows
+
+    write_blob = io_linker.function(write_blob_rows) if any(
+        entry.get("format") == "blob" for entry in spec.outputs.values()
+    ) else None
     expand_files = io_linker.function(wildcard_files)
     filename_field = io_linker.function(add_input_filename)
     combine_files = io_linker.function(stack_union_rows)
@@ -868,6 +884,18 @@ def render_io_utils_py(
         '''
     ).strip()
 
+    if write_blob:
+        writer_code += "\n\n" + textwrap.indent(textwrap.dedent(f"""
+            if fmt == "blob":
+                runtime = config.get("runtime", {{}})
+                input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
+                output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
+                root = None if runtime.get("use_workflow_output_paths") else output_dir
+                paths = {write_blob}(out_df, input_dir, entry["blob_field"], entry["path"],
+                                     entry["modify_method"], entry["filename_field"], output_root=root)
+                return paths[-1] if paths else output_dir
+        """).strip(), "    ")
+
     if has_excel_out:
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
@@ -877,10 +905,14 @@ def render_io_utils_py(
                     path.parent.mkdir(parents=True, exist_ok=True)
                     sheet_name = str(entry.get("sheet_name") or "Sheet1")
                     has_header = bool(entry.get("has_header", True))
+                    seed = entry.get("initial_workbook")
+                    if seed:
+                        input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
+                        seed = input_dir / seed
                     _write_excel(
                         path, out_df, sheet_name, header=has_header,
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
-                        mode=entry.get("excel_mode"), cell_range=entry.get("cell_range"),
+                        mode=entry.get("excel_mode"), cell_range=entry.get("cell_range"), initial_workbook=seed,
                     )
                     return path
                 '''

@@ -790,6 +790,7 @@ class ReadablePythonGenerator:
                     ('Output',) if node.tool_type == 'MacroBoundaryInput' else metadata.output_anchors)
                 runtime_arguments = (['as_of'] if node.tool_type in {'DateTimeNow', 'Formula', 'Filter', 'GenerateRows', 'MultiFieldFormula', 'MultiRowFormula', 'Message'} else
                     ['input_dir'] if node.tool_type in {'DbFileInput', 'DynamicInput', 'BlobInput'} else
+                    ['input_dir', 'output_dir', 'use_workflow_output_paths'] if node.tool_type == 'BlobOutput' else
                     ['input_dir', 'command_working_dir', 'allowed_commands'] if node.tool_type == 'RunCommand' else
                     ['output_dir'] if node.tool_type in {'DbFileOutput', 'Email', 'PortfolioComposerRender'} else [])
                 if node.tool_type == 'DbFileOutput' or (node.tool_type == 'PortfolioComposerRender' and self.profile == 'xlsx-table-v1'):

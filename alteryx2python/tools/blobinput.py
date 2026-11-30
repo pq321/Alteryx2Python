@@ -107,6 +107,9 @@ def blobinput_tool(
     context: WorkflowContext,
 ) -> dict[str, pd.DataFrame]:
     input_frame = inputs.get("Input")
+    runtime = context.runtime_config or {}
+    if path := runtime.get("blob_input_paths", {}).get(config.get("node_id")):
+        config = {**config, "file_name": path}
     options = blob_input_options(config)
     base_dir = (context.runtime_config or {}).get("input_dir") or config.get("base_dir") or "."
     output = read_blob_rows(input_frame, base_dir, *options)
