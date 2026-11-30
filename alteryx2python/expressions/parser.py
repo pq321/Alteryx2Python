@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from alteryx2python.expressions.ast import (
     BinaryExpression,
     ConditionalExpression,
@@ -86,7 +88,7 @@ class _ExpressionParser:
 
     def _parse_multiplicative(self, stop_keywords: set[str] | None = None):
         node = self._parse_unary(stop_keywords)
-        while self._peek() in {"*", "/"}:
+        while self._peek() in {"*", "/", "%"}:
             operator = self._advance()
             node = BinaryExpression(node, operator, self._parse_unary(stop_keywords))
         return node
@@ -94,7 +96,16 @@ class _ExpressionParser:
     def _parse_unary(self, stop_keywords: set[str] | None = None):
         if self._peek() in {"!", "-"}:
             return UnaryExpression(self._advance(), self._parse_unary(stop_keywords))
-        return self._parse_primary(stop_keywords)
+        if self._match_keyword("NOT", stop_keywords):
+            return UnaryExpression("!", self._parse_unary(stop_keywords))
+        if self._peek() == "+":
+            self._advance()
+            return self._parse_unary(stop_keywords)
+        node = self._parse_primary(stop_keywords)
+        if self._peek() == "^":
+            self._advance()
+            return BinaryExpression(node, "^", self._parse_unary(stop_keywords))
+        return node
 
     def _parse_primary(self, stop_keywords: set[str] | None = None):
         token = self._peek()
@@ -121,7 +132,14 @@ class _ExpressionParser:
             return LiteralExpression(token.upper() == 'TRUE')
         if _is_number(token):
             self._advance()
-            return LiteralExpression(float(token) if "." in token else int(token))
+            return LiteralExpression(float(token) if any(marker in token.lower() for marker in ".e") else int(token))
+        if token.startswith("#"):
+            self._advance()
+            value = token[1:-1]
+            try:
+                return LiteralExpression(datetime.fromisoformat(value).isoformat(sep=" "))
+            except ValueError as error:
+                raise UnsupportedExpressionError(f"Invalid date literal: {token}") from error
         if self._looks_like_function():
             return self._parse_function()
         if _is_identifier(token):
@@ -195,6 +213,8 @@ class _ExpressionParser:
 
 
 def _is_number(token: str) -> bool:
+    if not token[0].isdigit() and not token.startswith("."):
+        return False
     try:
         float(token)
     except ValueError:

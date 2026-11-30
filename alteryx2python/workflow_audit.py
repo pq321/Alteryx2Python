@@ -1,7 +1,6 @@
 """Inventory migration gaps and optionally execute an isolated diagnostic run."""
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
@@ -9,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.parser import SUPPORTED_FUNCTIONS, parse_expression
+from alteryx2python.expressions.lexer import KEYWORDS, tokenize
 from alteryx2python.generator.macro_sources import resolve_macro_path
 from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
@@ -19,8 +19,6 @@ from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_v
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 
-_CALLS = re.compile(r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[[^\]]*\]|(?P<call>\b[A-Za-z_]\w*)\s*(?=\()''')
-_KEYWORDS = {'IF', 'ELSEIF', 'ELSE', 'THEN', 'AND', 'OR', 'NOT'}
 _EXPRESSION_FIELDS = {
     'Filter': ('expression',), 'MultiFieldFormula': ('expression',), 'MultiRowFormula': ('expression',),
     'GenerateRows': ('expression_init', 'expression_cond', 'expression_loop'),
@@ -106,11 +104,12 @@ def audit_events(workflow, context):
 
 
 def _formula_issue(expression):
-    calls = {match['call'].upper() for match in _CALLS.finditer(expression) if match['call']}
-    missing = sorted(calls - _KEYWORDS - SUPPORTED_FUNCTIONS)
-    if missing:
-        return {'code': 'unregistered_expression_functions', 'functions': missing}
     try:
+        tokens = tokenize(expression)
+        calls = {token.upper() for token, following in zip(tokens, tokens[1:])
+                 if token.replace("_", "a").isidentifier() and following == '('}
+        if missing := sorted(calls - KEYWORDS - SUPPORTED_FUNCTIONS):
+            return {'code': 'unregistered_expression_functions', 'functions': missing}
         parse_expression(expression)
     except (UnsupportedExpressionError, ValueError) as error:
         return {'code': 'expression_needs_review', 'message': str(error)}
@@ -196,7 +195,7 @@ def _staged_input_bindings(workflow):
         windows = PureWindowsPath(filename)
         path = windows if windows.drive else Path(filename)
         if (path.is_absolute() and path.suffix.lower() in STAGEABLE_INPUT_SUFFIXES
-                and '://' not in filename and not any(char in filename for char in '*?')):
+                and '://' not in filename):
             bindings[node.node_id] = f'inputs/{node.node_id}/{path.name}'
     return bindings
 

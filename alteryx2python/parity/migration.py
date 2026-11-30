@@ -58,19 +58,29 @@ def prompt_answers(questions, read=None, display=None):
     return answers
 
 
-def _stage_input(root, source_dir, value, entries, allow_missing, *, consumer, folder="inputs"):
+def _stage_input(root, source_dir, value, entries, allow_missing, *, consumer, folder="inputs",
+                 recursive=False, target_path=None):
     raw, separator, selection = value.partition("|||")
     source = source_dir / raw
     operation = "Resolve input path"
     path = source
     try:
-        source = source.resolve()
+        source = source.parent.resolve() / source.name if any(char in source.name for char in "*?") else source.resolve()
         if source.suffix.lower() not in STAGEABLE_INPUT_SUFFIXES or "://" in raw:
             raise ValueError(f"Expected a local input file for {consumer['tool']} (Tool ID {consumer['node_id']}): {raw}")
-        entry = entries.get(str(source))
+        if any(char in source.name for char in "*?"):
+            from alteryx2python.tools.table_files import wildcard_files
+
+            pattern_root = root / folder / consumer["node_id"]
+            for match in wildcard_files(source, recursive):
+                target = pattern_root / match.relative_to(source.parent)
+                _stage_input(root, source_dir, str(match), entries, False, consumer=consumer, target_path=target)
+            return (pattern_root / source.name).relative_to(root).as_posix() + separator + selection
+        entry_key = (str(source), str(target_path)) if target_path is not None else str(source)
+        entry = entries.get(entry_key)
         if entry is None:
             operation, path = "Read source input", source
-            target = root / folder / str(len(entries) + 1) / source.name
+            target = target_path or root / folder / f"file-{len(entries) + 1}" / source.name
             try:
                 digest = file_hash(source)
             except FileNotFoundError:
@@ -79,13 +89,13 @@ def _stage_input(root, source_dir, value, entries, allow_missing, *, consumer, f
                 digest = None
             if digest is not None:
                 operation, path = "Create input snapshot directory", target.parent
-                target.parent.mkdir(parents=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
                 operation, path = "Copy input snapshot", target
                 shutil.copyfile(source, target)
                 operation = "Verify input snapshot"
                 if file_hash(target) != digest:
                     raise OSError("Input changed while being copied")
-            entry = entries[str(source)] = {
+            entry = entries[entry_key] = {
                 "source": str(source), "snapshot": str(target), "sha256": digest, "consumers": [],
             }
     except OSError as error:
@@ -125,8 +135,22 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
             file = config.find("File")
             if file is not None and file.text:
                 path = _resolve_path(file.text, variables, f"Input Data {node.node_id}")
-                file.text = _stage_input(root, source_dir, path, entries, allow_missing,
-                                        consumer={"tool": "Input Data", "node_id": node.node_id})
+                file.text = _stage_input(
+                    root, source_dir, path, entries, allow_missing,
+                    consumer={"tool": "Input Data", "node_id": node.node_id},
+                    recursive=file.get("SearchSubDirs", "False").lower() in {"true", "1"},
+                )
+        if node.tool_type == "DbFileOutput" and config is not None:
+            from alteryx2python.tools.dbfileoutput import excel_output_mode
+            from alteryx2python.tools.table_files import EXCEL_SUFFIXES
+
+            file = config.find("File")
+            if file is not None and file.text:
+                raw, marker, selector = _resolve_path(file.text, variables, f"Output Data {node.node_id}").partition("|||")
+                source = source_dir / raw
+                cfg = node.config.get("normalized", node.config)
+                if source.suffix.lower() in EXCEL_SUFFIXES and excel_output_mode(cfg) != "replace_file" and source.is_file():
+                    file.text = str(source.resolve()) + marker + selector
         if node.tool_type.startswith("Macro_"):
             settings = element.find("EngineSettings")
             if settings is None:
@@ -292,18 +316,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
     phase_one_sha256 = file_hash(phase_one)
     candidate = directory / "phase-two-candidate"
     result = {"source": str(source), "source_sha256": workflow.source_hash}
-    try:
-        write_phase_two_candidate(
-            read_phase_one(phase_one), candidate,
-            phase_one_sha256=phase_one_sha256, log_event_ids=log_event_ids,
-        )
-    except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError) as error:
-        result.update(phase_two_generation="failed", phase_two_failure={
-            "type": type(error).__name__, "message": str(error),
-        })
-    else:
-        result.update(phase_two_generation="generated", phase_two_package=str(candidate))
-
+    validation_error = None
     try:
         result.update(_prepare_validation(
             source, directory, workflow, document, questions, phase_one_sha256,
@@ -312,13 +325,29 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
             log_event_ids=log_event_ids, include_probes=include_probes,
         ))
     except (ValueError, OSError, RuntimeError, KeyError, EOFError) as error:
+        validation_error = error
         result.update(status="incomplete", failure={"type": type(error).__name__, "message": str(error)})
-        write_json(directory / "migration.json", result)
-        if result.get("phase_two_package"):
-            error.add_note(f"Phase 2 candidate (unverified): {candidate}")
-        raise
+
+    staged_inputs = result.pop("_staged_input_nodes", {})
+    patterns = {node_id: value for node_id, value in staged_inputs.items()
+                if any(char in value.partition("|||")[0] for char in "*?")}
+    try:
+        write_phase_two_candidate(
+            read_phase_one(phase_one), candidate,
+            phase_one_sha256=phase_one_sha256, log_event_ids=log_event_ids, input_bindings=patterns,
+        )
+    except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError) as error:
+        result.update(phase_two_generation="failed", phase_two_failure={
+            "type": type(error).__name__, "message": str(error),
+        })
+    else:
+        result.update(phase_two_generation="generated", phase_two_package=str(candidate))
 
     write_json(directory / "migration.json", result)
+    if validation_error is not None:
+        if result.get("phase_two_package"):
+            validation_error.add_note(f"Phase 2 candidate (unverified): {candidate}")
+        raise validation_error
     return result
 
 
@@ -356,16 +385,21 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
                     raise ValueError(f"Date question {question.name!r} has no saved default. Supply YYYY-MM-DD with --interactive or --answers.")
                 answers[question.name] = date.fromisoformat(str(answers[question.name])).isoformat()
     entries = _stage_workflow(workflow, directory, document, answers, questions, allow_missing)
+    input_ids = {node.node_id for node in workflow.nodes if node.tool_type == "DbFileInput"}
+    staged_input_nodes = {
+        node.get("ToolID"): node.findtext("Properties/Configuration/File", "")
+        for node in document.iter("Node") if node.get("ToolID") in input_ids
+    }
     write_json(directory / "inputs.json", list(entries.values()))
     if answers is not None:
         write_json(directory / "answers.json", answers)
         configured, _ = configure_workflow(document, answers)
-        input_ids = {node.node_id for node in workflow.nodes if node.tool_type == "DbFileInput"}
         frozen = {Path(item["snapshot"]) for item in entries.values()}
         for node in configured.iter("Node"):
             if node.get("ToolID") in input_ids:
                 target = node.findtext("Properties/Configuration/File", "").partition("|||")[0]
-                if (directory / target).resolve() not in frozen:
+                original = staged_input_nodes[node.get("ToolID")].partition("|||")[0]
+                if target != original and (directory / target).resolve() not in frozen:
                     raise ValueError(f"App Action resolves Input Data {node.get('ToolID')} outside the staged inputs: {directory / target}")
         document, _ = configure_workflow(document, answers, apply=False)
     if event_commands:
@@ -425,17 +459,13 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
     manifest["phase_one_sha256"] = phase_one_sha256
     manifest["original_source"] = str(source)
     manifest["original_source_sha256"] = workflow.source_hash
-    manifest["staged_input_nodes"] = {
-        consumer["node_id"]: item["snapshot"]
-        for item in entries.values()
-        for consumer in item.get("consumers", ())
-        if consumer.get("tool") == "Input Data" and consumer.get("node_id")
-    }
+    manifest["staged_input_nodes"] = staged_input_nodes
     write_json(native / "manifest.json", manifest)
     plan = directory / "designer-plan.json"
     write_json(plan, [{"status": "ready", "workflow": str(staged), "run_dir": str(native)}])
     return {
         "status": "awaiting_designer",
+        "_staged_input_nodes": staged_input_nodes,
         "runtime_input_dependencies": [
             node.node_id for node in workflow.nodes
             if node.tool_type in {"DynamicInput", "Directory"} or node.tool_type.startswith("Macro_")

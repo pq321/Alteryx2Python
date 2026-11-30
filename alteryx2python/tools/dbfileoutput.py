@@ -103,7 +103,10 @@ def _date_columns(frame: pd.DataFrame) -> set[str]:
 
 def delimited_output_options(config):
     header = _format_option(config, "HeaderRow", "True").lower() == "true"
-    delimiter = _format_option(config, "Delimeter", ",") or ","
+    default_delimiter = "\t" if str(config.get("file", "")).lower().endswith(".tsv") else ","
+    delimiter = _format_option(config, "Delimeter", default_delimiter) or default_delimiter
+    if delimiter == r"\t":
+        delimiter = "\t"
     line_ending = _line_ending(config)
     code_page = _format_option(config, "CodePage", "28591")
     encoding = {"65001": "utf-8-sig" if _format_option(config, "WriteBOM", "False").lower() == "true" else "utf-8", "1200": "utf-16", "28591": "latin-1"}.get(code_page, f"cp{code_page}")
@@ -147,28 +150,110 @@ def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[s
     write_delimited_frame(path, output_frame, *delimited_output_options(config))
 
 
-def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None):
+def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
+               mode=None, cell_range=None):
+    from tempfile import TemporaryDirectory
+    from zipfile import ZipFile
+
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.utils.cell import range_boundaries
+    from openpyxl.utils.dataframe import dataframe_to_rows
+
     ensure_output_directory(path.parent)
     frame = frame.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value)
-    if replace_sheet and path.is_file():
-        with pd.ExcelWriter(path, engine="openpyxl", mode="a", if_sheet_exists="replace") as workbook:
-            frame.to_excel(workbook, sheet_name=sheet, index=False, header=header)
-            if sheet_index is not None:
-                book = workbook.book
-                current_index = book.sheetnames.index(sheet)
-                book.move_sheet(sheet, offset=min(sheet_index, len(book.sheetnames) - 1) - current_index)
+    mode = mode or ("overwrite_sheet" if replace_sheet else "replace_file")
+    preserve = path.is_file() and mode != "replace_file"
+    macro_enabled = path.suffix.lower() == ".xlsm"
+    keep_vba = False
+    if preserve and macro_enabled:
+        with ZipFile(path) as archive:
+            keep_vba = "xl/vbaProject.bin" in archive.namelist()
+    if preserve:
+        book = load_workbook(path, keep_vba=keep_vba)
     else:
-        frame.to_excel(path, sheet_name=sheet, index=False, header=header, engine="openpyxl")
+        book = Workbook()
+        book.remove(book.active)
+    try:
+        existing = sheet in book.sheetnames
+        if mode == "create" and existing:
+            raise ValueError(f"Worksheet already exists: {sheet}")
+        if existing and mode == "overwrite_sheet" and not cell_range:
+            position = book.sheetnames.index(sheet)
+            book.remove(book[sheet])
+            page = book.create_sheet(sheet, position)
+        else:
+            page = book[sheet] if existing else book.create_sheet(sheet)
+        start_col, start_row = 1, 1
+        if cell_range:
+            start_col, start_row, end_col, end_row = range_boundaries(cell_range)
+            if frame.shape[1] > end_col - start_col + 1 or len(frame) + int(header) > end_row - start_row + 1:
+                raise ValueError(f"Output does not fit Excel range {cell_range}")
+            for cells in page.iter_rows(min_row=start_row, max_row=end_row, min_col=start_col, max_col=end_col):
+                for cell in cells:
+                    cell.value = None
+        elif mode == "append" and existing:
+            last_row = max((row for row, cells in enumerate(page.values, 1)
+                            if any(value is not None for value in cells)), default=0)
+            if last_row:
+                start_row = last_row + 1
+                header = False
+        if sheet_index is not None and mode == "overwrite_sheet":
+            current = book.sheetnames.index(sheet)
+            book.move_sheet(sheet, offset=min(sheet_index, len(book.sheetnames) - 1) - current)
+        values = frame.astype(object).where(frame.notna(), None)
+        for row_index, row in enumerate(dataframe_to_rows(values, index=False, header=header), start_row):
+            for col_index, value in enumerate(row, start_col):
+                page.cell(row_index, col_index, value)
+        with TemporaryDirectory(dir=path.parent) as temporary:
+            scratch = path.__class__(temporary) / path.name
+            book.save(scratch)
+            if macro_enabled and not keep_vba:
+                converted = scratch.with_name("enabled.xlsm")
+                with ZipFile(scratch) as original, ZipFile(converted, "w") as archive:
+                    for member in original.infolist():
+                        content = original.read(member)
+                        if member.filename == "[Content_Types].xml":
+                            content = content.replace(
+                                b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                                b"application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+                            )
+                        archive.writestr(member, content)
+                scratch = converted
+            scratch.replace(path)
+    finally:
+        book.close()
+        if keep_vba:
+            book.vba_archive.close()
+
+
+def excel_output_mode(config):
+    value = _format_option(config, "OutputOption", "").strip().lower()
+    modes = {"": "replace_file", "removefile": "replace_file", "overwritefile": "replace_file",
+             "overwrite": "overwrite_sheet", "overwritesheet": "overwrite_sheet", "append": "append",
+             "create": "create", "createsheet": "create"}
+    if value not in modes:
+        raise NotImplementedError(f"Unsupported Excel output mode: {value}")
+    return modes[value]
+
+
+def excel_output_selection(selector):
+    import re
+
+    text = (selector or "Sheet1").strip("'\x60")
+    match = re.fullmatch(r"(.+?)\$\$?([A-Za-z]+\$?[1-9]\d*:\$?[A-Za-z]+\$?[1-9]\d*)", text)
+    return (match[1], match[2]) if match else (text.removesuffix("$"), None)
+
+
+def suppress_blank_output(config):
+    return _format_option(config, "SuppressBlankFile", "False").strip().lower() in {"true", "1"}
 
 
 def xlsx_output_options(config, selector):
-    sheet = (selector or "Sheet1").strip("'`").removesuffix("$")
+    sheet, _ = excel_output_selection(selector)
     if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
         raise NotImplementedError("Excel output requires a single worksheet name")
     options = config.get("format_specific_options") or {}
-    mode = _format_option(config, "OutputOption", "")
-    if mode not in {"", "RemoveFile", "OverwriteFile", "Overwrite", "Create"}:
-        raise NotImplementedError(f"Excel output mode is unsupported: {mode!r}. Use Overwrite File (Remove)")
+    excel_output_mode(config)
     defaults = {
         "PreserveFormat": {"", "false", "0"},
         "UNCLocal": {"", "false", "0"},
@@ -177,7 +262,7 @@ def xlsx_output_options(config, selector):
         "MipTenantId": {""},
     }
     unsupported = [
-        option for option in options.keys() - {"OutputOption", "HeaderRow", "SkipFieldNames"}
+        option for option in options.keys() - {"OutputOption", "HeaderRow", "SkipFieldNames", "SuppressBlankFile"}
         if _format_option(config, option).strip().lower() not in defaults.get(option, ())
     ]
     if unsupported:
@@ -207,12 +292,20 @@ def dbfileoutput_tool(
     file_format = _file_attribute(config, "FileFormat")
     max_records = _max_records(config)
     output_frame = input_frame.head(max_records) if max_records is not None else input_frame
-    if file_format == "0" or path.suffix.lower() in {".csv", ".eml", ".txt"}:
+    from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format, write_structured_file
+
+    kind = table_format(file_format, path.suffix)
+    if output_frame.empty and suppress_blank_output(config):
+        return {}
+    if kind == "csv":
         _write_delimited_text(path, output_frame, config)
-    elif path.suffix.lower() == ".xlsx":
+    elif kind == "excel" and path.suffix.lower() in EXCEL_SUFFIXES:
         sheet, header = xlsx_output_options(config, selector)
-        write_xlsx(path, output_frame, sheet, header=header,
-                   replace_sheet=_format_option(config, "OutputOption", "") in {"Overwrite", "Create"})
+        mode = excel_output_mode(config)
+        _, bounds = excel_output_selection(selector)
+        write_xlsx(path, output_frame, sheet, header=header, mode=mode, cell_range=bounds)
+    elif kind in {"json", "parquet"}:
+        write_structured_file(path, output_frame, kind)
     else:
         raise NotImplementedError(f"Unsupported DbFileOutput FileFormat: {file_format or path.suffix}")
     context.record_node(

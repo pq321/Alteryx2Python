@@ -19,6 +19,8 @@ alteryx2python = "alteryx2python.cli:main"
 
 [project.optional-dependencies]
 parity = ["yxdb==1.1.1"]
+file-formats = ["xlrd>=2.0", "pyarrow>=14"]
+finance = ["numpy-financial>=1.0"]
 local = [
     "scipy>=1.13", "scikit-learn>=1.5", "statsmodels>=0.14", "Pillow>=10",
     "pypdf>=5", "jsonschema>=4", "matplotlib>=3.9", "wordcloud>=1.9", "shapely>=2", "duckdb>=1.1",

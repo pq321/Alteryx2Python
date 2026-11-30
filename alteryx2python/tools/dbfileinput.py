@@ -85,7 +85,7 @@ def _header_row(config: dict[str, Any]) -> bool:
 
 
 def _delimiter(config: dict[str, Any]) -> str:
-    return _option(config, "Delimeter", ",") or ","
+    return _option(config, "Delimeter", "\t" if str(config.get("file", "")).lower().endswith(".tsv") else ",") or ","
 
 
 def _encoding(config: dict[str, Any]) -> str | None:
@@ -98,7 +98,8 @@ def _encoding(config: dict[str, Any]) -> str | None:
                 code_page, f"cp{code_page}" if code_page.isdecimal() else code_page)
 
 
-def _read_csv(path: Path, config: dict[str, Any]) -> pd.DataFrame:
+def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.DataFrame:
+    options = {"dtype": str} if text_fields else {}
     if not _header_row(config):
         frame = read_delimited_file(
             path,
@@ -107,6 +108,7 @@ def _read_csv(path: Path, config: dict[str, Any]) -> pd.DataFrame:
             nrows=_record_limit(config),
             encoding=_encoding(config),
             header=None,
+            **options,
         )
         frame.columns = [f"F{index}" for index in range(1, len(frame.columns) + 1)]
         return frame
@@ -116,6 +118,7 @@ def _read_csv(path: Path, config: dict[str, Any]) -> pd.DataFrame:
         skiprows=max(_import_line(config) - 1, 0),
         nrows=_record_limit(config),
         encoding=_encoding(config),
+        **options,
     )
 
 
@@ -214,6 +217,41 @@ def _read_excel(path: Path, selector: str | None, config: dict[str, Any]) -> pd.
     return frame
 
 
+def input_file_options(config):
+    name = _file_attribute(config, "OutputFileName", "None").strip().casefold()
+    modes = {
+        "": "none", "none": "none", "filename": "stem", "fullpath": "path",
+        "filenamewithextension": "name",
+        "path": "path", "filenameonly": "stem", "filenamewithoutextension": "stem",
+    }
+    if name not in modes:
+        raise ValueError(f"Unsupported OutputFileName setting: {name}")
+    recursive = _file_attribute(config, "SearchSubDirs", "False").lower() in {"true", "1"}
+    return modes[name], recursive
+
+
+def _read_input_file(path, selector, config, file_format, *, text_fields=False):
+    from alteryx2python.tools.table_files import read_structured_file, table_format
+
+    kind = table_format(file_format, path.suffix)
+    if kind == "yxdb":
+        from alteryx2python.yxdb_file import read_yxdb_records
+
+        if selector:
+            raise NotImplementedError("YXDB input does not support a sheet or range selector")
+        schema, rows = read_yxdb_records(path, limit=_record_limit(config))
+        output = pd.DataFrame(rows, columns=[field["name"] for field in schema], dtype=object)
+        output.attrs["alteryx_schema"] = schema
+        return output
+    if kind == "csv":
+        return _read_csv(path, config, text_fields=text_fields)
+    if kind == "excel":
+        return _read_excel(path, selector, config)
+    if kind in {"json", "parquet"}:
+        return read_structured_file(path, kind, _record_limit(config))
+    raise NotImplementedError(f"Unsupported DbFileInput FileFormat: {file_format or path.suffix}")
+
+
 def dbfileinput_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
@@ -229,24 +267,23 @@ def dbfileinput_tool(
     runtime = context.runtime_config or {}
     input_dir = runtime.get("input_dir")
     path = (Path(input_dir) / raw_path).resolve() if input_dir else _resolve_path(raw_path, config.get("base_dir"))
-    if aliases := runtime.get("input_path_aliases"):
+    if binding := runtime.get("input_node_paths", {}).get(config.get("node_id")):
+        path = Path(binding)
+    elif aliases := runtime.get("input_path_aliases"):
         path = Path(aliases.get(str(path), path))
     file_format = _file_attribute(config, "FileFormat")
 
-    if path.suffix.lower() == ".yxdb" or file_format == "19":
-        from alteryx2python.yxdb_file import read_yxdb_records
+    from alteryx2python.tools.table_files import add_input_filename, wildcard_files
+    from alteryx2python.tools.union import stack_union_rows
 
-        if selector:
-            raise NotImplementedError("YXDB input does not support a sheet or range selector")
-        schema, rows = read_yxdb_records(path, limit=_record_limit(config))
-        output = pd.DataFrame(rows, columns=[field["name"] for field in schema], dtype=object)
-        output.attrs["alteryx_schema"] = schema
-    elif file_format == "0" or path.suffix.lower() == ".csv":
-        output = _read_csv(path, config)
-    elif file_format == "25" or path.suffix.lower() in {".xlsx", ".xlsm", ".xls"}:
-        output = _read_excel(path, selector, config)
-    else:
-        raise NotImplementedError(f"Unsupported DbFileInput FileFormat: {file_format or path.suffix}")
+    name_mode, recursive = input_file_options(config)
+    text_fields = any(char in path.name for char in "*?")
+    frames = [
+        add_input_filename(_read_input_file(file, selector, config, file_format, text_fields=text_fields), file, name_mode)
+        for file in wildcard_files(path, recursive)
+    ]
+    columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))
+    output = frames[0] if len(frames) == 1 else stack_union_rows(frames, columns)
 
     outputs = {"Output": output}
     context.record_node(

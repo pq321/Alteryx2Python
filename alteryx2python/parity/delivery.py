@@ -27,6 +27,7 @@ from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import question_manifest
 from alteryx2python.tools.delivery import XLSX_PROFILE
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 from .behavior import changed_artifacts
@@ -129,6 +130,11 @@ def _case_runtime(manifest):
     }
     return {
         "input_path_aliases": aliases,
+        "input_node_paths": {
+            node: str((Path(manifest["source"]).parent / value.partition("|||")[0]).resolve())
+            for node, value in manifest.get("staged_input_nodes", {}).items()
+            if value and any(char in value.partition("|||")[0] for char in "*?")
+        },
         "dynamic_input_templates": {
             node_id: dynamic["template"]["snapshot"]
             for node_id, dynamic in manifest.get("dynamic_inputs", {}).items()
@@ -166,7 +172,7 @@ def _project_dynamic_probes(native, manifest):
 
 
 def _workbook_detail(expected, actual, *, allow_excel_roundoff=False):
-    if not expected or not actual or expected.suffix.lower() != ".xlsx":
+    if not expected or not actual or expected.suffix.lower() not in EXCEL_SUFFIXES:
         return None
     try:
         return first_workbook_difference(expected, actual, allow_excel_roundoff=allow_excel_roundoff)
@@ -227,7 +233,10 @@ def _build_case_overrides(
         in_key = artifact.config_spec.input_key_by_node.get(str(node_id))
         if in_key:
             entry = artifact.config_spec.inputs[in_key]
-            staged_abs = str((staged_dir / rel_staged.partition("|||")[0]).resolve())
+            if not rel_staged:
+                continue
+            path = staged_dir / rel_staged.partition("|||")[0]
+            staged_abs = str(path.parent.resolve() / path.name)
             in_overrides[in_key] = {"path": staged_abs}
             if entry.get("parameter"):
                 overrides.setdefault("parameters", {})[entry["parameter"]] = staged_abs
@@ -250,6 +259,7 @@ def write_phase_two_candidate(
     phase_one_sha256: str,
     log_event_ids=(),
     runtime_facts: dict | None = None,
+    input_bindings: dict | None = None,
 ):
     """Compile and save the frozen IR, enriched with optional Phase 1 runtime facts."""
     delivery_profile = XLSX_PROFILE if any(
@@ -260,6 +270,7 @@ def write_phase_two_candidate(
         delivery_profile=delivery_profile,
         log_event_ids=log_event_ids,
         runtime_facts=runtime_facts,
+        input_bindings=input_bindings,
     )
     artifact.manifest["phase_one_sha256"] = phase_one_sha256
     artifact.write(destination)
@@ -535,7 +546,12 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     }
     if len(set(sink_names.values())) != len(sink_names):
         raise ValueError("Delivery verification requires distinct output filenames")
-    xlsx_sinks = {name for name in sink_names.values() if Path(name).suffix.lower() == ".xlsx"}
+    xlsx_sinks = {name for name in sink_names.values() if Path(name).suffix.lower() in EXCEL_SUFFIXES}
+    seeds = {node_id: native_directory / name for node_id, name in manifest.get("sink_seeds", {}).items()}
+    if seeds:
+        runtime["output_node_seeds"] = seeds
+    patterns = {node_id: value for node_id, value in manifest.get("staged_input_nodes", {}).items()
+                if any(char in value.partition("|||")[0] for char in "*?")}
 
     pkg_dir = destination / "package"
     phase_started = perf_counter()
@@ -546,6 +562,7 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
             pkg_dir,
             phase_one_sha256=phase_one_sha256,
             log_event_ids=log_event_ids,
+            input_bindings=patterns,
         )
     except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError) as error:
         report.update(phase_two_generation="failed", failure={"type": type(error).__name__, "message": str(error)})
@@ -591,6 +608,7 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
                     phase_one_sha256=phase_one_sha256,
                     log_event_ids=log_event_ids,
                     runtime_facts=runtime_facts,
+                    input_bindings=patterns,
                 )
             except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError):
                 rmtree(enriched_dir, ignore_errors=True)
@@ -695,6 +713,10 @@ def verify_delivery(native_directory: Path, destination: Path, *, timeout: float
     try:
         delivery_profile = XLSX_PROFILE if render_folders else None
         delivery_dir = destination / "delivery-output"
+        if seeds:
+            delivery_dir.mkdir(parents=True, exist_ok=True)
+            for node_id, source_seed in seeds.items():
+                copyfile(source_seed, delivery_dir / sink_names[node_id])
         expected_files = {sink_names[node_id]: digest for node_id, digest in first["sink_artifacts"].items()}
         expected_files.update({f"events/{name}": digest for name, digest in first.get("event_artifacts", {}).items()})
         case_overrides = _delivery_case_config(pkg_artifact, workflow, manifest, runtime)

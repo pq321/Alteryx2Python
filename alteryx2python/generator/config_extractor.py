@@ -26,6 +26,7 @@ from alteryx2python.tools.dbfileinput import (
     _record_limit,
     _split_alteryx_file_reference,
     excel_selection_options,
+    input_file_options,
 )
 from alteryx2python.tools.dbfileoutput import (
     _format_option,
@@ -33,7 +34,11 @@ from alteryx2python.tools.dbfileoutput import (
     _line_ending,
     _max_records,
     xlsx_output_options,
+    excel_output_mode,
+    excel_output_selection,
+    suppress_blank_output,
 )
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
 
@@ -310,7 +315,9 @@ def extract_config(
 
     # Add as_of parameter if any expression calls DateTimeNow / DateTimeToday
     wf_dump = json.dumps([n.config for n in workflow.nodes], default=str).upper()
-    if "DATETIMENOW" in wf_dump or "DATETIMETODAY" in wf_dump or any(n.tool_type == "DateTimeNow" for n in workflow.nodes):
+    if any(name in wf_dump for name in ("DATETIMENOW", "DATETIMETODAY", "DATETIMESTART")) or any(
+        n.tool_type == "DateTimeNow" for n in workflow.nodes
+    ):
         py_name = _unique_key("as_of", used_param_py, "as_of")
         spec.python_param_names["__as_of__"] = py_name
         spec.parameters[py_name] = ""
@@ -368,12 +375,12 @@ def extract_config(
             raw, selector = _split_alteryx_file_reference(file_val)
             suffix = _pure_path(raw).suffix.lower()
             file_fmt = _file_attribute(cfg, "FileFormat")
-            is_yxdb = suffix == ".yxdb" or file_fmt == "19"
-            if is_yxdb and selector:
+            format_name = table_format(file_fmt, suffix)
+            if format_name == "yxdb" and selector:
                 raise UnsupportedLowering("YXDB input does not support a sheet or range selector")
-            is_csv = file_fmt == "0" or suffix in {".csv", ".tsv", ".txt", ".data"}
-            is_excel = not is_csv and (file_fmt == "25" or suffix in {".xlsx", ".xlsm", ".xls"})
-            if not (is_csv or is_excel or is_yxdb):
+            is_csv = format_name == "csv"
+            is_excel = format_name == "excel"
+            if not format_name:
                 raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_fmt or suffix}")
 
             is_param_bound = node.node_id in file_param_by_node
@@ -395,10 +402,15 @@ def extract_config(
             limit = _record_limit(cfg)
             entry: dict[str, Any] = {
                 "path": portable,
-                "format": "yxdb" if is_yxdb else "csv" if is_csv else "excel",
+                "format": format_name,
                 "has_header": bool(has_header),
                 "skip_rows": int(skiprows),
             }
+            name_mode, recursive = input_file_options(cfg)
+            if name_mode != "none":
+                entry["filename_mode"] = name_mode
+            if recursive:
+                entry["search_subdirs"] = True
             if limit is not None:
                 entry["max_rows"] = int(limit)
             if node.node_id in file_param_by_node:
@@ -520,7 +532,8 @@ def extract_config(
             spec.output_key_by_node[node.node_id] = key
 
             limit = _max_records(cfg)
-            if suffix == ".xlsx" and file_fmt != "0":
+            format_name = table_format(file_fmt, suffix)
+            if suffix in EXCEL_SUFFIXES and format_name == "excel":
                 if node.node_id in file_param_by_node:
                     raise UnsupportedLowering("Parameterized Excel output needs a verified binding")
                 sheet, header = xlsx_output_options(cfg, selector)
@@ -530,9 +543,12 @@ def extract_config(
                     "format": "excel",
                     "sheet_name": sheet,
                     "has_header": bool(header),
-                    "replace_sheet": _format_option(cfg, "OutputOption", "") in {"Overwrite", "Create"},
+                    "replace_sheet": excel_output_mode(cfg) == "overwrite_sheet",
+                    "excel_mode": excel_output_mode(cfg),
                 }
-            elif file_fmt == "0" or suffix in {".csv", ".eml", ".txt", ".tsv"}:
+                if bounds := excel_output_selection(selector)[1]:
+                    out_entry["cell_range"] = bounds
+            elif format_name == "csv":
                 if not p.name:
                     raise UnsupportedLowering("DbFileOutput requires a filename")
                 has_header, delim, ending, encoding = delimited_output_options(cfg)
@@ -547,11 +563,15 @@ def extract_config(
                 }
                 if node.node_id in alteryx_csv_outputs:
                     out_entry["alteryx_Compat_format"] = True
+            elif format_name in {"json", "parquet"}:
+                out_entry = {"path": p.as_posix(), "filename": p.name, "format": format_name}
             else:
                 if file_fmt == "25" or suffix in {".xlsx", ".xlsm", ".xls"}:
                     raise UnsupportedLowering("Excel output is not supported by DbFileOutput for this FileFormat")
                 raise UnsupportedLowering(f"Unsupported DbFileOutput FileFormat: {file_fmt or suffix}")
 
+            if suppress_blank_output(cfg):
+                out_entry["suppress_blank_file"] = True
             if limit is not None:
                 out_entry["max_rows"] = int(limit)
             if node.node_id in file_param_by_node:

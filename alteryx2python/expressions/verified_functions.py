@@ -87,6 +87,17 @@ def datetime_parse(value, mask):
     return parsed.isoformat(sep=' ')
 
 
+def datetime_unit(unit):
+    label = str(unit).strip().lower()
+    aliases = {
+        "yea": "year", "mon": "month", "wee": "week", "day": "day",
+        "hou": "hour", "min": "minute", "sec": "second",
+        "mil": "millisecond", "mic": "microsecond", "nan": "nanosecond",
+        "mse": "millisecond", "use": "microsecond", "nse": "nanosecond",
+    }
+    return aliases.get(label[:3], label)
+
+
 def datetime_trim(value, unit):
     if pd.isna(value) or pd.isna(unit):
         return None
@@ -101,7 +112,17 @@ def datetime_trim(value, unit):
     if period == 'firstofmonth':
         period = 'month'
     units = ['year', 'month', 'day', 'hour', 'minute', 'second']
-    period = period.rstrip('s')
+    period = datetime_unit(period)
+    precision = {"millisecond": 3, "microsecond": 6, "nanosecond": 9}.get(period)
+    if period.isdecimal():
+        precision = int(period)
+    if precision is not None:
+        if not 0 <= precision <= 18:
+            return None
+        _, dot, fraction = str(value).partition(".")
+        digits = re.match(r"[0-9]+", fraction)[0] if dot and re.match(r"[0-9]+", fraction) else ""
+        base = moment.replace(microsecond=0).isoformat(sep=" ")
+        return base + "." + digits.ljust(precision, "0")[:precision] if precision else base
     if period not in units:
         return None
     defaults = {'month': 1, 'day': 1, 'hour': 0, 'minute': 0, 'second': 0, 'microsecond': 0}

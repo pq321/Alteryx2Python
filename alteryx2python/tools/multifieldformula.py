@@ -7,6 +7,7 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
@@ -61,10 +62,12 @@ def multifieldformula_tool(
     applied: list[dict[str, str]] = []
     for field in _selected_fields(input_frame, config):
         output_field = _output_field_name(field, config)
+        field_types = frame_field_types(output)
+        field_types["_CurrentField_"] = field_types[field]
         values = []
         for row in output.to_dict("records"):
             scoped_row = {**row, "_CurrentField_": row[field]}
-            values.append(evaluate_expression(parsed, scoped_row))
+            values.append(evaluate_expression(parsed, scoped_row, field_types=field_types))
         output[output_field] = values
         applied.append({"field": field, "output_field": output_field})
 

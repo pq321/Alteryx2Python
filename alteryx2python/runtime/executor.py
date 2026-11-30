@@ -297,7 +297,12 @@ def _run_workflow_graph(
             elif not audit or config.get('file'):
                 filename, separator, selector = str(config.get('file', 'output.csv')).partition('|||')
                 suffix = Path(filename).suffix
-                config['file'] = str(Path(capture_dir) / f'python-sink-{identity}-{node_id}{suffix}')
+                target = Path(capture_dir) / f'python-sink-{identity}-{node_id}{suffix}'
+                if seed := runtime.get('output_node_seeds', {}).get(node_id):
+                    from shutil import copyfile
+
+                    copyfile(seed, target)
+                config['file'] = str(target)
                 if separator:
                     config['file'] += separator + selector
         if input_connection_names:

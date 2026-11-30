@@ -887,6 +887,18 @@ function Get-PreparedCase($Entry) {
     if ($manifest.sink_files) {
         $artifacts += @($manifest.sink_files.Values | ForEach-Object { Join-Path $folder $_ })
     }
+    $seeds = @{}
+    if ($manifest.sink_seeds) {
+        foreach ($entry in $manifest.sink_seeds.GetEnumerator()) {
+            $seed = Join-Path $folder $entry.Value
+            $target = Join-Path $folder $manifest.sink_files[$entry.Key]
+            $expected = $manifest.inputs_sha256[$seed]
+            if (-not $expected -or (Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -ne $expected) {
+                throw "Initial workbook snapshot changed: $seed"
+            }
+            $seeds[$target] = $expected
+        }
+    }
     $renderFolders = @()
     if ($manifest.Contains('render_folders')) {
         $renderFolders = @($manifest.render_folders.Values | ForEach-Object { Join-Path $folder $_ })
@@ -943,7 +955,7 @@ function Get-PreparedCase($Entry) {
         }
     }
     @{
-        path = $path; artifacts = $artifacts; renderFolders = $renderFolders; app = $app
+        path = $path; artifacts = $artifacts; renderFolders = $renderFolders; app = $app; seeds = $seeds
         numeric = $numeric; answers = $answers; questionCount = $questionCount; folder = $folder
         remainingDefaults = $remainingDefaults
         useDefaults = [bool]($app -and $UseAppDefaults -and -not $manifest.answers)
@@ -1605,7 +1617,13 @@ function Run-Case($Case) {
     if (-not $Case.artifacts.Count -and -not $Case.renderFolders.Count) { throw 'No probe or output file was declared for the workflow.' }
     if (@(Get-RenderWorkbooks $Case).Count) { throw 'Render output already exists. Use a fresh run.' }
     foreach ($path in $Case.artifacts) {
-        if (Test-Path -LiteralPath $path) { throw "Output already exists. Use a fresh run: $path" }
+        if (Test-Path -LiteralPath $path) {
+            if (-not $Case.seeds -or -not $Case.seeds.ContainsKey($path) -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Case.seeds[$path]) {
+                throw "Output already exists. Use a fresh run: $path"
+            }
+            (Get-Item -LiteralPath $path).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(-1)
+        }
     }
     Connect-DesignerSession
     if ($Case.app) { return Run-AnalyticApp $Case }

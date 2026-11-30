@@ -71,15 +71,14 @@ def test_dbfileoutput_remove_file_replaces_all_old_sheets(workflow_context, tmp_
         result.close()
 
 
-def test_dbfileoutput_does_not_ignore_enabled_excel_options(workflow_context, tmp_path):
+def test_dbfileoutput_suppresses_blank_excel(workflow_context, tmp_path):
     path = tmp_path / "out.xlsx"
     options = {"OutputOption": {"text": "RemoveFile"}, "SuppressBlankFile": {"attributes": {"value": "True"}}}
-    with pytest.raises(NotImplementedError, match="SuppressBlankFile"):
-        dbfileoutput_tool(
-            {"Input": pd.DataFrame({"a": [1]})},
-            {"file": f"{path}|||Data", "format_specific_options": options},
-            workflow_context,
-        )
+    dbfileoutput_tool(
+        {"Input": pd.DataFrame({"a": []})},
+        {"file": f"{path}|||Data", "format_specific_options": options},
+        workflow_context,
+    )
     assert not path.exists()
 
 

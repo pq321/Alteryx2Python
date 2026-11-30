@@ -6,6 +6,7 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
@@ -104,6 +105,9 @@ def multirowformula_tool(
         positions_by_group.setdefault(_group_key(row, group_by_fields), []).append(index)
 
     parsed_expression = parse_expression(expression)
+    field_types = frame_field_types(input_frame)
+    if not config.get("update_field"):
+        field_types[target_field] = config.get("create_field_type")
     for index, row in enumerate(rows):
         row_context = dict(row)
         _add_row_references(
@@ -114,7 +118,7 @@ def multirowformula_tool(
             config,
         )
         try:
-            computed = evaluate_expression(parsed_expression, row_context)
+            computed = evaluate_expression(parsed_expression, row_context, field_types=field_types)
         except TypeError:
             # Alteryx null-propagation semantics: arithmetic against a null
             # row reference (first row, OtherRows=Empty) yields null.

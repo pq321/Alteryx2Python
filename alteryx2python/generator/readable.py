@@ -266,7 +266,7 @@ class ReadablePythonGenerator:
         from alteryx2python.expressions.ast import (LiteralExpression, FieldReference, BinaryExpression,
             ConditionalExpression, UnaryExpression, FunctionExpression)
         from alteryx2python.expressions.functions import FUNCTION_REGISTRY
-        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, as_formula_value
+        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, modulo
 
         def render(child):
             return self.expression(child, literal_names)
@@ -300,7 +300,7 @@ class ReadablePythonGenerator:
             if function is None:
                 raise UnsupportedLowering(f'Unknown expression function: {expression.name}')
             name = self.linker.function(function)
-            if expression.name.upper() in {'DATETIMENOW', 'DATETIMETODAY'}:
+            if expression.name.upper() in {'DATETIMENOW', 'DATETIMETODAY', 'DATETIMESTART'}:
                 if expression.args:
                     raise UnsupportedLowering(f'{expression.name} takes no arguments')
                 if self.reusable:
@@ -314,37 +314,18 @@ class ReadablePythonGenerator:
                 return f'(bool({left}) {operator.lower()} bool({right}))'
             if operator == '+':
                 return f'{self.linker.function(add_nullable)}({left}, {right})'
-            if operator in {'-', '*', '/'}:
-                def operand(value, code):
-                    if isinstance(value, LiteralExpression) and value.value is not None:
-                        return code
-                    if isinstance(value, BinaryExpression) and value.operator in {'+', '-', '*', '/'}:
-                        return code
-                    return f'{self.linker.function(arithmetic_operand)}({code})'
-
-                return f'({operand(expression.left, left)} {operator} {operand(expression.right, right)})'
-            if operator in {'=', '==', '!='} and any(
-                isinstance(value, LiteralExpression) and isinstance(value.value, str)
-                for value in (expression.left, expression.right)
-            ):
-                return f'({left} {"==" if operator == "=" else operator} {right})'
-
-            def promote(value, code):
-                if isinstance(value, LiteralExpression):
-                    return code
-                return f'{self.linker.function(as_formula_value)}({code})'
-
-            pairs = [(expression.left, left), (expression.right, right)]
-            values = [promote(value, code) for value, code in pairs]
-            if operator in {'>', '>=', '<', '<='}:
-                if ((isinstance(expression.left, LiteralExpression) and expression.left.value is None) or
-                    (isinstance(expression.right, LiteralExpression) and expression.right.value is None)):
-                    return 'False'
-                checks = [f'{code} is not None' for part, code in pairs
-                          if not isinstance(part, LiteralExpression)]
-                return '(' + ' and '.join([*checks, f'{values[0]} {operator} {values[1]}']) + ')'
-            if operator in {'=', '==', '!='}:
-                return f'({values[0]} {"==" if operator == "=" else operator} {values[1]})'
+            if operator == '%':
+                return f'{self.linker.function(modulo)}({left}, {right})'
+            if operator in {'-', '*', '/', '^'}:
+                operand = self.linker.function(arithmetic_operand)
+                power = '**' if operator == '^' else operator
+                if not isinstance(expression.left, LiteralExpression) or expression.left.value is None:
+                    left = f'{operand}({left})'
+                if not isinstance(expression.right, LiteralExpression) or expression.right.value is None:
+                    right = f'{operand}({right})'
+                return f'({left} {power} {right})'
+            if operator in {'=', '==', '!=', '>', '>=', '<', '<='}:
+                return f'{self.linker.function(compare_values)}({left}, {right}, {operator!r})'
         raise UnsupportedLowering(f'Unsupported expression AST: {type(expression).__name__}')
 
     def _expand_macros(self, workflow, stack=()):
@@ -465,11 +446,14 @@ class ReadablePythonGenerator:
             stop = [f'    return {frame}.iloc[:record_index].copy()'] if severity == 'errorstop' and not config['_cancel_on_error'] else []
             return [f'for record_index, row in {rows}:', f'    {emit}', *stop, f'return {frame}.copy()']
         if kind == 'GenerateRows':
-            from alteryx2python.tools.generaterows import _strip_comments
+            from alteryx2python.expressions.standard_functions import to_date
             field = config.get('update_field_name') if config.get('update_field') else config.get('create_field_name')
             if not field:
                 raise UnsupportedLowering('GenerateRows needs a target field')
-            initial, condition, loop = [self.expression(parse_expression(_strip_comments(config[key]))) for key in ('expression_init','expression_cond','expression_loop')]
+            initial, condition, loop = [self.expression(parse_expression(config[key])) for key in ('expression_init','expression_cond','expression_loop')]
+            if not config.get('update_field') and config.get('create_field_type') == 'Date':
+                cast = self.linker.function(to_date)
+                initial, loop = f'{cast}({initial})', f'{cast}({loop})'
             return [f'seeds = {frame}.to_dict("records")' if frame else 'seeds = [{}]', 'rows = []',
                 'for seed in seeds:', '    row = dict(seed)', f'    row[{field!r}] = {initial}',
                 f'    while bool({condition}):', '        rows.append(dict(row))',

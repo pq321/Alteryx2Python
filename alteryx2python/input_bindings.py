@@ -3,7 +3,10 @@
 from pathlib import PureWindowsPath
 
 
-STAGEABLE_INPUT_SUFFIXES = {".csv", ".tsv", ".txt", ".xlsx", ".yxdb"}
+from alteryx2python.tools.table_files import SUFFIX_FORMATS
+
+
+STAGEABLE_INPUT_SUFFIXES = SUFFIX_FORMATS.keys() - {".eml", ".data"}
 
 
 def parse_input_bindings(values):

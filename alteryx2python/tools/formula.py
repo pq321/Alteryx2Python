@@ -6,6 +6,7 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
@@ -43,8 +44,9 @@ def formula_tool(
         if not field_name or not expression:
             raise ValueError("Formula fields require field and expression")
         parsed_expression = parse_expression(str(expression))
+        field_types = frame_field_types(output)
         values = [
-            evaluate_expression(parsed_expression, row)
+            evaluate_expression(parsed_expression, row, field_types=field_types)
             for row in output.to_dict("records")
         ]
         if field_config.get('type'):

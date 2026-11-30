@@ -10,7 +10,10 @@ from xml.sax.saxutils import escape as _escape_xml
 import pandas as pd
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
-from alteryx2python.expressions.verified_functions import VERIFIED_FUNCTIONS
+from alteryx2python.expressions.finance_functions import FINANCE_FUNCTIONS
+from alteryx2python.expressions.numeric import in_list
+from alteryx2python.expressions.standard_functions import STANDARD_FUNCTIONS
+from alteryx2python.expressions.verified_functions import VERIFIED_FUNCTIONS, datetime_unit
 
 
 def _is_null(value: Any) -> bool:
@@ -29,20 +32,12 @@ def _escape_xml_metacharacters(value: Any) -> str:
     return _escape_xml("" if value is None else str(value), {'"': "&quot;", "'": "&apos;"})
 
 
-def _length(value: Any) -> int | None:
-    return None if _is_null(value) else len(str(value))
+def _length(value: Any) -> int:
+    return 0 if _is_null(value) else len(str(value))
 
 
 def _char_from_int(value: Any) -> str | None:
     return None if _is_null(value) else chr(int(value))
-
-
-def _in_list(value, *options):
-    if _is_null(value):
-        return any(_is_null(option) for option in options)
-    if isinstance(value, str):
-        return any(isinstance(option, str) and value.casefold() == option.casefold() for option in options)
-    return any(not _is_null(option) and value == option for option in options)
 
 
 def _filter_operand(value, text):
@@ -73,7 +68,12 @@ def _right(value: Any, count: Any) -> str:
 
 
 def _regex_replace(value: Any, pattern: str, replacement: str) -> str:
-    return re.sub(normalize_regex_pattern(pattern), replacement, "" if value is None else str(value))
+    return re.sub(normalize_regex_pattern(pattern), normalize_regex_replacement(replacement),
+                  "" if pd.isna(value) else str(value))
+
+
+def normalize_regex_replacement(replacement):
+    return re.sub(r"(?<!\\)\$(\d+)", lambda match: rf"\g<{match[1]}>", replacement)
 
 
 def normalize_regex_pattern(pattern: str) -> str:
@@ -98,18 +98,38 @@ def _contains(value: Any, substring: Any, case_insensitive: Any = True) -> bool:
     return part.casefold() in text.casefold() if case_insensitive else part in text
 
 
-def _to_string(value: Any) -> str:
+def _to_string(value: Any, decimals=None, thousands=False, decimal_separator=".") -> str:
     if value is None or bool(pd.isna(value)):
         return ""
+    if decimals is not None:
+        grouping = "," if thousands else ""
+        rendered = format(float(value), f"{grouping}.{max(0, int(decimals))}f")
+        if decimal_separator == ",":
+            return rendered.translate(str.maketrans(",.", ".,"))
+        return rendered
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
 
 
-def _to_number(value: Any) -> float | None:
-    if _is_null(value) or not str(value).strip():
-        return None
-    return float(value)
+def _to_number(value: Any, ignore_errors=False, keep_nulls=None, decimal_separator=".") -> float | None:
+    if _is_null(value):
+        return None if keep_nulls is None or keep_nulls else 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return None if keep_nulls else 0.0
+    separator = "." if decimal_separator != "," else ","
+    text = text.replace("," if separator == "." else ".", "").replace(separator, ".")
+    match = re.match(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text)
+    if match:
+        return float(match[0])
+    if not ignore_errors:
+        import warnings
+
+        warnings.warn("ToNumber could not convert a value", RuntimeWarning, stacklevel=2)
+    return None if keep_nulls else 0.0
 
 
 def to_string_series(values: pd.Series) -> pd.Series:
@@ -148,25 +168,19 @@ def _lowercase(value: Any) -> str | None:
     return str(value).lower()
 
 
-def _datetime_add(value: Any, amount: Any, unit: Any) -> str:
-    parsed = pd.to_datetime(value)
-    normalized_unit = str(unit).lower()
-    count = int(amount)
-    if normalized_unit in {"day", "days"}:
-        result = parsed + timedelta(days=count)
-    elif normalized_unit in {"hour", "hours"}:
-        result = parsed + timedelta(hours=count)
-    elif normalized_unit in {"minute", "minutes"}:
-        result = parsed + timedelta(minutes=count)
-    elif normalized_unit in {"second", "seconds"}:
-        result = parsed + timedelta(seconds=count)
-    else:
+def _datetime_add(value: Any, amount: Any, unit: Any) -> str | None:
+    if any(pd.isna(item) for item in (value, amount, unit)):
+        return None
+    parsed = pd.to_datetime(value, errors="coerce")
+    if pd.isna(parsed):
+        return None
+    units = {"years", "months", "weeks", "days", "hours", "minutes", "seconds",
+             "milliseconds", "microseconds", "nanoseconds"}
+    normalized_unit = datetime_unit(unit) + "s"
+    if normalized_unit not in units:
         raise UnsupportedExpressionError(f"Unsupported DateTimeAdd unit: {unit}")
-    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        return result.strftime("%Y-%m-%d")
-    if isinstance(result, datetime):
-        return result.isoformat()
-    return str(result)
+    result = parsed + pd.DateOffset(**{normalized_unit: int(amount)})
+    return result.isoformat(sep=" ")
 
 
 def _datetime_diff(end_value: Any, start_value: Any, unit: Any) -> int | None:
@@ -174,16 +188,24 @@ def _datetime_diff(end_value: Any, start_value: Any, unit: Any) -> int | None:
         return None
     end = pd.to_datetime(end_value)
     start = pd.to_datetime(start_value)
-    seconds = (end - start).total_seconds()
-    normalized_unit = str(unit).lower()
-    if normalized_unit in {"second", "seconds"}:
-        return int(seconds)
-    if normalized_unit in {"minute", "minutes"}:
-        return int(seconds / 60)
-    if normalized_unit in {"hour", "hours"}:
-        return int(seconds / 3600)
-    if normalized_unit in {"day", "days"}:
-        return int(seconds / 86400)
+    normalized_unit = datetime_unit(unit)
+    if normalized_unit in {"month", "year"}:
+        early, late = sorted((start, end))
+        months = (late.year - early.year) * 12 + late.month - early.month
+        if late.day < early.day:
+            months -= 1
+        periods = months // 12 if normalized_unit == "year" else months
+        return periods if end >= start else -periods
+    seconds_per_unit = {"week": 604800, "day": 86400, "hour": 3600, "minute": 60, "second": 1}
+    if normalized_unit in seconds_per_unit:
+        nanoseconds = (end - start).value
+        whole = abs(nanoseconds) // (seconds_per_unit[normalized_unit] * 10**9)
+        return whole if nanoseconds >= 0 else -whole
+    fractional = {"millisecond": 10**6, "microsecond": 1000, "nanosecond": 1}
+    if normalized_unit in fractional:
+        nanoseconds = (end - start).value
+        whole = abs(nanoseconds) // fractional[normalized_unit]
+        return whole if nanoseconds >= 0 else -whole
     raise UnsupportedExpressionError(f"Unsupported DateTimeDiff unit: {unit}")
 
 
@@ -241,7 +263,7 @@ def _null() -> None:
 
 
 def _absolute(value):
-    return abs(float(value))
+    return None if pd.isna(value) else abs(float(value))
 
 
 def _pad_right(value, width, fill=" "):
@@ -255,11 +277,14 @@ FUNCTION_REGISTRY = {
     "ABS": _absolute,
     "PADRIGHT": _pad_right,
     **VERIFIED_FUNCTIONS,
+    **STANDARD_FUNCTIONS,
+    **FINANCE_FUNCTIONS,
     "CONTAINS": _contains,
     "DATETIMEADD": _datetime_add,
     "DATETIMEDIFF": _datetime_diff,
     "DATETIMEFORMAT": _datetime_format,
     "DATETIMENOW": _datetime_now,
+    "DATETIMESTART": _datetime_now,
     "DATETIMETODAY": _datetime_today,
     "FILEGETDIR": _file_directory,
     "FILEEXISTS": _file_exists,
@@ -276,7 +301,7 @@ FUNCTION_REGISTRY = {
     "ESCAPEXMLMETACHARACTERS": _escape_xml_metacharacters,
     "LENGTH": _length,
     "CHARFROMINT": _char_from_int,
-    "IN": _in_list,
+    "IN": in_list,
     "FILTEROPERAND": _filter_operand,
     "REGEX_MATCH": _regex_match,
     "REGEX_REPLACE": _regex_replace,

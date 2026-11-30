@@ -690,14 +690,26 @@ def render_io_utils_py(
 
     has_yxdb_in = any(entry.get("format") == "yxdb" for entry in spec.inputs.values())
     has_excel_in = needs_excel_in or any(entry.get("format") == "excel" for entry in spec.inputs.values())
-    has_csv_in = any(entry.get("format", "csv") not in {"yxdb", "excel"} for entry in spec.inputs.values())
+    has_csv_in = any(entry.get("format", "csv") == "csv" for entry in spec.inputs.values())
+    has_structured_in = any(entry.get("format") in {"json", "parquet"} for entry in spec.inputs.values())
+    has_structured_out = any(entry.get("format") in {"json", "parquet"} for entry in spec.outputs.values())
     has_excel_out = needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
     has_csv_out = any(
-        entry.get("format", "csv") not in {"excel", "render_html", "render_xlsx", "email_draft", "email_smtp"}
+        entry.get("format", "csv") == "csv"
         for entry in spec.outputs.values()
     )
 
     io_linker = SourceLinker()
+    from alteryx2python.tools.table_files import (
+        add_input_filename, read_structured_file, wildcard_files, write_structured_file,
+    )
+    from alteryx2python.tools.union import stack_union_rows
+
+    expand_files = io_linker.function(wildcard_files)
+    filename_field = io_linker.function(add_input_filename)
+    combine_files = io_linker.function(stack_union_rows)
+    structured_reader = io_linker.function(read_structured_file) if has_structured_in else None
+    structured_writer = io_linker.function(write_structured_file) if has_structured_out else None
     csv_reader = excel_reader = yxdb_reader = csv_writer = excel_writer = None
     if has_csv_in:
         from alteryx2python.tools.csv_input import read_delimited_file
@@ -729,6 +741,10 @@ def render_io_utils_py(
             'if fmt == "yxdb":\n'
             '    df = _read_yxdb(path, limit=nrows)'
         )
+    if has_structured_in:
+        keyword = "elif" if read_branches else "if"
+        read_branches.append(f'{keyword} fmt in {{"json", "parquet"}}:\n'
+                             f'    df = {structured_reader}(path, fmt, nrows)')
     if has_excel_in:
         keyword = "elif" if read_branches else "if"
         read_branches.append(
@@ -746,14 +762,14 @@ def render_io_utils_py(
                 'else:\n'
                 '    df = _read_csv(\n'
                 '        path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),\n'
-                '        header=header, skiprows=skiprows, nrows=nrows,\n'
+                '        header=header, skiprows=skiprows, nrows=nrows, **csv_options,\n'
                 '    )'
             )
         else:
             read_branches.append(
                 'df = _read_csv(\n'
                 '    path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),\n'
-                '    header=header, skiprows=skiprows, nrows=nrows,\n'
+                '    header=header, skiprows=skiprows, nrows=nrows, **csv_options,\n'
                 ')'
             )
     else:
@@ -762,7 +778,7 @@ def render_io_utils_py(
         else:
             read_branches.append('raise ValueError(f"Unsupported input format: {fmt}")')
 
-    read_dispatch = textwrap.indent("\n".join(read_branches), "    ")
+    read_dispatch = textwrap.indent("\n".join(read_branches), "        ")
     sections.append(
         textwrap.dedent(
             '''
@@ -776,15 +792,23 @@ def render_io_utils_py(
                 skiprows = int(entry.get("skip_rows", 0))
                 nrows = entry.get("max_rows")
 
+                csv_options = {"dtype": str} if fmt == "csv" and any(char in path.name for char in "*?") else {}
+                frames = []
+                for path in __EXPAND_FILES__(path, entry.get("search_subdirs", False)):
             __READ_DISPATCH__
-
-                if not has_header and not entry.get("sheet_list"):
-                    df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
+                    if not has_header and fmt in {"csv", "excel"} and not entry.get("sheet_list"):
+                        df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
+                    frames.append(__FILENAME_FIELD__(df, path, entry.get("filename_mode", "none")))
+                columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))
+                df = frames[0] if len(frames) == 1 else __COMBINE_FILES__(frames, columns)
                 if audit is not None:
                     audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)
                 return df
             '''
-        ).strip().replace("__READ_DISPATCH__", read_dispatch)
+            ).strip().replace("__READ_DISPATCH__", read_dispatch)
+            .replace("__EXPAND_FILES__", expand_files)
+            .replace("__FILENAME_FIELD__", filename_field)
+            .replace("__COMBINE_FILES__", combine_files)
     )
 
     if spec.references:
@@ -856,6 +880,7 @@ def render_io_utils_py(
                     _write_excel(
                         path, out_df, sheet_name, header=has_header,
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
+                        mode=entry.get("excel_mode"), cell_range=entry.get("cell_range"),
                     )
                     return path
                 '''
@@ -920,6 +945,13 @@ def render_io_utils_py(
             "    ",
         )
 
+    if has_structured_out:
+        writer_code += (
+            '\n\n    if fmt in {"json", "parquet"}:\n'
+            '        path = resolve_output_path(config, entry)\n'
+            f'        {structured_writer}(path, out_df, fmt)\n'
+            '        return path'
+        )
     if has_csv_out:
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
@@ -953,6 +985,8 @@ def render_io_utils_py(
             entry = config["outputs"][key]
             max_rows = entry.get("max_rows")
             out_df = df.head(int(max_rows)) if max_rows is not None else df
+            if out_df.empty and entry.get("suppress_blank_file"):
+                return None
             written_path = _write_output_impl(out_df, config, entry)
             if audit is not None:
                 audit.record_io("output", key, tool_label, out_df, written_path, (time.perf_counter() - t0) * 1000.0)

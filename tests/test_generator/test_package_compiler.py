@@ -1131,7 +1131,7 @@ def test_crosstab_transpose_datetime_and_vectorized_lowering_edges(tmp_path: Pat
     assert len(rows) == 5  # header + 2 groups * 2 metrics
 
     # Direct AST edge coverage on try_lower_vectorized
-    assert try_lower_vectorized(FunctionExpression("Null", []), "df").code == "pd.NA"
+    assert try_lower_vectorized(FunctionExpression("Null", []), "df").code == "None"
     assert "strftime" in try_lower_vectorized(
         FunctionExpression("DateTimeToday", []), "df", param_names={"__as_of__": "as_of"}
     ).code

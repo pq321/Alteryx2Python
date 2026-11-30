@@ -184,7 +184,7 @@ class _SubgraphEmitter:
             UnaryExpression,
         )
         from alteryx2python.expressions.functions import FUNCTION_REGISTRY
-        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, as_formula_value
+        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, modulo
 
         def render(node) -> str:
             if isinstance(node, ParameterExpression):
@@ -206,30 +206,17 @@ class _SubgraphEmitter:
             if isinstance(node, UnaryExpression) and node.operator == "!":
                 return f"(not bool({render(node.operand)}))"
             if isinstance(node, UnaryExpression) and node.operator in {"-", "+"}:
-                return f"({node.operator}{render(node.operand)})"
+                return f"({node.operator}{self.linker.function(arithmetic_operand)}({render(node.operand)}))"
             if isinstance(node, FunctionExpression):
                 fn_up = node.name.upper()
                 if fn_up == "FILEEXISTS" and len(node.args) == 1:
                     self.expression_needs_file_exists = True
                     return f"operations['file_exists']({render(node.args[0])})"
-                if fn_up in {"TRIMLEFT", "TRIMRIGHT", "LOWERCASE"} and len(node.args) == 1:
-                    arg_code = render(node.args[0])
-                    m = {"TRIMLEFT": "lstrip()", "TRIMRIGHT": "rstrip()", "LOWERCASE": "lower()"}[fn_up]
-                    return f"(None if pd.isna(_v := {arg_code}) else str(_v).{m})"
-                if fn_up == "TONUMBER" and len(node.args) == 1:
-                    arg_code = render(node.args[0])
-                    return f"(None if pd.isna(_v := {arg_code}) or str(_v).strip() == '' else float(_v))"
-                if fn_up == "ABS" and len(node.args) == 1:
-                    arg_code = render(node.args[0])
-                    return f"(None if pd.isna(_v := {arg_code}) else abs(float(_v)))"
-                if fn_up == "LENGTH" and len(node.args) == 1:
-                    arg_code = render(node.args[0])
-                    return f"(0 if pd.isna(_v := {arg_code}) else len(str(_v)))"
                 fn = FUNCTION_REGISTRY.get(fn_up)
                 if fn is None:
                     raise UnsupportedLowering(f"Unknown expression function: {node.name}")
                 h_name = self.linker.function(fn)
-                if fn_up in {"DATETIMENOW", "DATETIMETODAY"}:
+                if fn_up in {"DATETIMENOW", "DATETIMETODAY", "DATETIMESTART"}:
                     as_of_var = param_names.get("__as_of__", "None")
                     return f"{h_name}({as_of_var} or None)"
                 return f"{h_name}(" + ", ".join(render(a) for a in node.args) + ")"
@@ -240,28 +227,16 @@ class _SubgraphEmitter:
                     return f"(bool({left}) {op.lower()} bool({right}))"
                 if op == "+":
                     return f"{self.linker.function(add_nullable)}({left}, {right})"
-                if op in {"-", "*", "/"}:
+                if op == "%":
+                    return f"{self.linker.function(modulo)}({left}, {right})"
+                if op in {"-", "*", "/", "^"}:
                     h_op = self.linker.function(arithmetic_operand)
                     l_code = left if isinstance(node.left, LiteralExpression) and node.left.value is not None else f"{h_op}({left})"
                     r_code = right if isinstance(node.right, LiteralExpression) and node.right.value is not None else f"{h_op}({right})"
-                    return f"({l_code} {op} {r_code})"
-                h_val = self.linker.function(as_formula_value)
-                lv = left if isinstance(node.left, LiteralExpression) else f"{h_val}({left})"
-                rv = right if isinstance(node.right, LiteralExpression) else f"{h_val}({right})"
-                if op in {">", ">=", "<", "<="}:
-                    if (isinstance(node.left, LiteralExpression) and node.left.value is None) or (
-                        isinstance(node.right, LiteralExpression) and node.right.value is None
-                    ):
-                        return "False"
-                    checks = [
-                        f"{code} is not None"
-                        for part, code in ((node.left, left), (node.right, right))
-                        if not isinstance(part, LiteralExpression)
-                    ]
-                    return "(" + " and ".join([*checks, f"{lv} {op} {rv}"]) + ")"
-                if op in {"=", "==", "!="}:
-                    py_op = "==" if op == "=" else op
-                    return f"({lv} {py_op} {rv})"
+                    operator = "**" if op == "^" else op
+                    return f"({l_code} {operator} {r_code})"
+                if op in {"=", "==", "!=", ">", ">=", "<", "<="}:
+                    return f"{self.linker.function(compare_values)}({left}, {right}, {op!r})"
             raise UnsupportedLowering(f"Unsupported expression AST: {type(node).__name__}")
 
         return render(expr)
@@ -285,7 +260,7 @@ class _SubgraphEmitter:
                     elif clean.startswith("Question.") and clean[9:] in param_names:
                         found.add(param_names[clean[9:]])
                 return
-            if isinstance(node, FunctionExpression) and node.name.upper() in {"DATETIMENOW", "DATETIMETODAY"}:
+            if isinstance(node, FunctionExpression) and node.name.upper() in {"DATETIMENOW", "DATETIMETODAY", "DATETIMESTART"}:
                 if "__as_of__" in param_names:
                     found.add(param_names["__as_of__"])
             if is_dataclass(node):
@@ -1080,17 +1055,20 @@ class _SubgraphEmitter:
             return [f"for row in {rows_iter}:", f"    {emit}", f"return {frame}.copy()"], imps, params_used, [], False, {}
 
         if kind == "GenerateRows":
-            from alteryx2python.tools.generaterows import _strip_comments
+            from alteryx2python.expressions.standard_functions import to_date
 
             t_field = cfg.get("update_field_name") if cfg.get("update_field") else cfg.get("create_field_name")
             if not t_field:
                 raise UnsupportedLowering("GenerateRows needs a target field")
             exprs = []
             for key in ("expression_init", "expression_cond", "expression_loop"):
-                p_ast = parse_expression(_strip_comments(cfg[key]))
+                p_ast = parse_expression(cfg[key])
                 params_used |= self._collect_expr_params(p_ast, param_names)
                 exprs.append(self._scalar_expression(p_ast, param_names, static_consts))
             init_c, cond_c, loop_c = exprs
+            if not cfg.get("update_field") and cfg.get("create_field_type") == "Date":
+                cast = self.linker.function(to_date)
+                init_c, loop_c = f"{cast}({init_c})", f"{cast}({loop_c})"
             return (
                 [
                     f"seeds = {frame}.to_dict('records')" if frame else "seeds = [{}]",

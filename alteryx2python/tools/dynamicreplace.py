@@ -6,6 +6,7 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
@@ -35,7 +36,8 @@ def _replacement_values(value: Any, is_expression: bool, output: pd.DataFrame, c
         return [value for _ in output.index]
     try:
         parsed = parse_expression(str(value))
-        return [evaluate_expression(parsed, row) for row in output.to_dict("records")]
+        field_types = frame_field_types(output)
+        return [evaluate_expression(parsed, row, field_types=field_types) for row in output.to_dict("records")]
     except Exception as exc:
         context.record_warning(f"DynamicReplace output expression was not evaluated: {value} ({exc})")
         return [value for _ in output.index]

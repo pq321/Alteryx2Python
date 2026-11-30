@@ -53,6 +53,7 @@ def test_generaterows_supports_datetimeadd(workflow_context):
         {"Input": pd.DataFrame({"accountOpenDt": ["2026-06-20"], "accountCloseDt": ["2026-06-22"]})},
         {
             "create_field_name": "date",
+            "create_field_type": "Date",
             "expression_init": "[accountOpenDt]",
             "expression_cond": "[date] <= [accountCloseDt]",
             "expression_loop": "DateTimeAdd([date],1,\"days\")",

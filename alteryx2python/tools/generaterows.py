@@ -1,29 +1,18 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.standard_functions import frame_field_types, to_date
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 
 
 MAX_GENERATED_ROWS = 100000
-
-
-def _strip_comments(expression: str) -> str:
-    lines = []
-    for line in expression.splitlines():
-        lines.append(line.split("//", 1)[0].rstrip())
-    return "\n".join(line for line in lines if line.strip())
-
-
-def _compile_expression(expression: str):
-    return parse_expression(_strip_comments(expression))
 
 
 def _seed_rows(input_frame: pd.DataFrame | None) -> list[dict[str, Any]]:
@@ -45,19 +34,25 @@ def generaterows_tool(
     if not field_name:
         raise ValueError("GenerateRows config requires a create or update field name")
 
-    init_expr = _compile_expression(str(config.get("expression_init", "")))
-    cond_expr = _compile_expression(str(config.get("expression_cond", "")))
-    loop_expr = _compile_expression(str(config.get("expression_loop", "")))
+    init_expr = parse_expression(str(config.get("expression_init", "")))
+    cond_expr = parse_expression(str(config.get("expression_cond", "")))
+    loop_expr = parse_expression(str(config.get("expression_loop", "")))
 
+    field_types = frame_field_types(input_frame) if input_frame is not None else {}
+    if not config.get("update_field"):
+        field_types[field_name] = config.get("create_field_type")
+    cast = to_date if field_types.get(field_name) == "Date" else None
     rows: list[dict[str, Any]] = []
     for seed in _seed_rows(input_frame):
         working = dict(seed)
-        working[field_name] = evaluate_expression(init_expr, working)
-        while bool(evaluate_expression(cond_expr, working)):
+        initial = evaluate_expression(init_expr, working, field_types=field_types)
+        working[field_name] = cast(initial) if cast else initial
+        while bool(evaluate_expression(cond_expr, working, field_types=field_types)):
             rows.append(dict(working))
             if len(rows) > MAX_GENERATED_ROWS:
                 raise RuntimeError("GenerateRows exceeded safety limit of 100000 rows")
-            working[field_name] = evaluate_expression(loop_expr, working)
+            value = evaluate_expression(loop_expr, working, field_types=field_types)
+            working[field_name] = cast(value) if cast else value
 
     output = pd.DataFrame(rows)
     outputs = {"Output": output}

@@ -114,7 +114,7 @@ def test_unimplemented_expression_syntax_blocks_without_regex_rewriting(tmp_path
     from server import _run
     graph = {"nodes": [
         {"id": "1", "type": "TextInput", "config": {"fields": ["Flag"], "rows": [["0"], ["1"]]}},
-        {"id": "2", "type": "Filter", "config": {"expression": "NOT [Flag]"}},
+        {"id": "2", "type": "Filter", "config": {"expression": "[Flag] LIKE 1"}},
     ], "edges": [{"from": "1", "to": "2"}]}
     result = compile_workflow(graph, tmp_path)
     assert result["phase2Status"] == "blocked" and result["python"] == ""

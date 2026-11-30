@@ -6,6 +6,7 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
@@ -28,8 +29,9 @@ def filter_tool(
         raise ValueError("Filter tool config requires expression")
 
     parsed_expression = parse_expression(str(expression))
+    field_types = frame_field_types(input_frame)
     mask = pd.Series(
-        [bool(evaluate_expression(parsed_expression, row)) for row in input_frame.to_dict("records")],
+        [bool(evaluate_expression(parsed_expression, row, field_types=field_types)) for row in input_frame.to_dict("records")],
         index=input_frame.index,
         dtype=bool,
     )

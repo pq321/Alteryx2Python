@@ -24,7 +24,7 @@ def field_reference(name):
 
 
 _FORMULA_CLOCK = re.compile(
-    r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[[^\]]*\]|/\*.*?\*/|//[^\n]*|(?<![\w.])(?P<clock>DateTimeNow|DateTimeToday)\s*\(\s*\))''',
+    r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\[[^\]]*\]|/\*.*?\*/|//[^\n]*|(?<![\w.])(?P<clock>DateTimeNow|DateTimeToday|DateTimeStart)\s*\(\s*\))''',
     re.IGNORECASE | re.DOTALL,
 )
 

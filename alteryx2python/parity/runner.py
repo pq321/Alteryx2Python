@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import tempfile
+from shutil import copyfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import run_workflow_graph
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
 from alteryx2python.tools.delivery import XLSX_PROFILE, xlsx_render_options
+from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, wildcard_files
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 from .local_adapters import (
@@ -105,7 +108,7 @@ def file_hash(path: Path) -> str:
 
 
 def sink_digest(path: Path) -> str:
-    return workbook_digest(path) if path.suffix.lower() == ".xlsx" else file_hash(path)
+    return workbook_digest(path) if path.suffix.lower() in EXCEL_SUFFIXES else file_hash(path)
 
 
 def comparable_artifact(path: Path) -> str:
@@ -431,10 +434,13 @@ def prepare(
             path = Path(raw_path)
             if not path.is_absolute():
                 path = workflow_path.parent / path
+            config = node.config.get("normalized", {})
+            recursive = str(config.get("file_attributes", {}).get("SearchSubDirs", "False")).lower() in {"true", "1"}
+            files = wildcard_files(path, recursive)
             if (
                 "://" in raw_path
-                or path.suffix.lower() not in {".csv", ".tsv", ".txt", ".xlsx", ".yxdb"}
-                or (not path.is_file() and (path.exists() or not allow_missing_inputs))
+                or path.suffix.lower() not in STAGEABLE_INPUT_SUFFIXES
+                or any(not file.is_file() and (file.exists() or not allow_missing_inputs) for file in files)
             ):
                 raise ValueError(
                     "Automatic capture supports existing local file inputs only"
@@ -487,6 +493,8 @@ def prepare(
     probes = []
     input_hashes = {}
     sink_files = {}
+    sink_seeds = {}
+    input_patterns = {}
     render_folders = {}
     from alteryx2python.generator.macro_sources import collect_macro_sources, resolve_macro_path
     from alteryx2python.parser.file_references import resolve_file_references
@@ -521,8 +529,14 @@ def prepare(
             path = Path(raw)
             if not path.is_absolute():
                 path = workflow_path.parent / path
-            path = path.resolve()
-            input_hashes[str(path)] = file_hash(path) if path.is_file() else None
+            is_pattern = any(char in path.name for char in "*?")
+            path = path.parent.resolve() / path.name if is_pattern else path.resolve()
+            recursive = file_node.get("SearchSubDirs", "False").lower() in {"true", "1"}
+            files = wildcard_files(path, recursive)
+            if is_pattern:
+                input_patterns[node.node_id] = {"path": str(path), "recursive": recursive, "files": list(map(str, files))}
+            for file in files:
+                input_hashes[str(file)] = file_hash(file) if file.is_file() else None
             file_node.text = str(path) + marker + sheet
         if node.tool_type == "DbFileOutput":
             file_node = original_node.find("Properties/Configuration/File")
@@ -534,6 +548,18 @@ def prepare(
             raw, marker, sheet = file_node.text.partition("|||")
             filename = f"native-sink-{node.node_id}{Path(raw).suffix}"
             sink_files[node.node_id] = filename
+            if Path(raw).suffix.lower() in EXCEL_SUFFIXES:
+                from alteryx2python.tools.dbfileoutput import excel_output_mode
+
+                original_path = workflow_path.parent / raw
+                cfg = node.config.get("normalized", node.config)
+                if excel_output_mode(cfg) != "replace_file" and original_path.is_file():
+                    seed = destination / "sink-seeds" / filename
+                    seed.parent.mkdir(exist_ok=True)
+                    copyfile(original_path, seed)
+                    sink_seeds[node.node_id] = seed.relative_to(destination).as_posix()
+                    input_hashes[str(seed)] = file_hash(seed)
+                    copyfile(seed, destination / filename)
             file_node.text = str(destination / filename) + marker + sheet
         if node.node_id in renders:
             filename, _, group, _ = renders[node.node_id]
@@ -646,7 +672,9 @@ def prepare(
         "event_commands_sha256": {str(path): file_hash(path) for path in programs.values()},
         **({"log_event_ids": logging_ids} if logging_ids else {}),
         "inputs_sha256": input_hashes,
+        **({"input_patterns": input_patterns} if input_patterns else {}),
         "sink_files": sink_files,
+        **({"sink_seeds": sink_seeds} if sink_seeds else {}),
         **({"dynamic_inputs": dynamic_inputs} if dynamic_inputs else {}),
         **({"render_folders": render_folders, "report_projection_nodes": sorted(projected_nodes)} if render_folders else {}),
         "engine_mode": "amp" if use_amp else "original",
@@ -743,6 +771,10 @@ def verify_manifest(directory: Path) -> dict:
                                   consumers=origin.get("consumers", []), source=origin.get("source")) from error
         if actual != digest:
             raise ValueError(f"Input file changed after preparation: {path}")
+    for node_id, pattern in manifest.get("input_patterns", {}).items():
+        current = wildcard_files(Path(pattern["path"]), pattern["recursive"])
+        if list(map(str, current)) != pattern["files"]:
+            raise ValueError(f"Input wildcard membership changed after preparation for tool {node_id}: {pattern['path']}")
     return manifest
 
 

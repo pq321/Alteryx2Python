@@ -9,7 +9,10 @@ from alteryx2python.expressions.parser import parse_expression
 
 
 _RULE_TABLE_TOOLS = {"TextInput", "TextToColumns", "RegEx", "Formula", "Summarize"}
-_EXTERNAL_FUNCTIONS = {"DATETIMENOW", "DATETIMETODAY", "FILEEXISTS", "RAND"}
+_EXTERNAL_FUNCTIONS = {
+    "DATETIMENOW", "DATETIMETODAY", "DATETIMESTART", "FILEEXISTS",
+    "RAND", "RANDINT", "UUIDCREATE", "GETENVIRONMENTVARIABLE",
+}
 
 
 def _static_expression(expression):
