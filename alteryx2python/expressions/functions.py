@@ -5,6 +5,7 @@ import ntpath
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as _escape_xml
 
 import pandas as pd
 
@@ -24,6 +25,44 @@ def _replace(value: Any, old: Any, new: Any) -> str:
     return ("" if value is None else str(value)).replace(str(old), str(new))
 
 
+def _escape_xml_metacharacters(value: Any) -> str:
+    return _escape_xml("" if value is None else str(value), {'"': "&quot;", "'": "&apos;"})
+
+
+def _length(value: Any) -> int | None:
+    return None if _is_null(value) else len(str(value))
+
+
+def _char_from_int(value: Any) -> str | None:
+    return None if _is_null(value) else chr(int(value))
+
+
+def _in_list(value, *options):
+    if _is_null(value):
+        return any(_is_null(option) for option in options)
+    if isinstance(value, str):
+        return any(isinstance(option, str) and value.casefold() == option.casefold() for option in options)
+    return any(not _is_null(option) and value == option for option in options)
+
+
+def _filter_operand(value, text):
+    from numbers import Integral, Real
+    from decimal import Decimal
+
+    if isinstance(value, bool):
+        return {"true": True, "false": False}.get(text.lower(), text)
+    try:
+        if isinstance(value, Integral):
+            return int(text)
+        if isinstance(value, Real):
+            return float(text)
+        if isinstance(value, Decimal):
+            return Decimal(text)
+    except (ValueError, ArithmeticError):
+        pass
+    return text
+
+
 def _left(value: Any, count: Any) -> str:
     return ("" if value is None else str(value))[: int(count)]
 
@@ -34,11 +73,18 @@ def _right(value: Any, count: Any) -> str:
 
 
 def _regex_replace(value: Any, pattern: str, replacement: str) -> str:
-    return re.sub(pattern, replacement, "" if value is None else str(value))
+    return re.sub(normalize_regex_pattern(pattern), replacement, "" if value is None else str(value))
 
 
-def _regex_match(value: Any, pattern: str) -> bool:
-    return re.match(pattern, "" if value is None else str(value)) is not None
+def normalize_regex_pattern(pattern: str) -> str:
+    pattern = re.sub(r"\\x\{([0-9a-fA-F]{1,6})\}", lambda match: r"\U" + match[1].zfill(8), pattern)
+    pattern = pattern.replace("[[:alpha:]]", r"[^\W\d_]")
+    return pattern.replace("[[:punct:]]", r"[!-/:-@\[-`{-~]")
+
+
+def _regex_match(value: Any, pattern: str, case_insensitive: Any = False) -> bool:
+    flags = re.IGNORECASE if case_insensitive else 0
+    return re.match(normalize_regex_pattern(pattern), "" if _is_null(value) else str(value), flags) is not None
 
 
 def _starts_with(value: Any, prefix: Any) -> bool:
@@ -58,6 +104,12 @@ def _to_string(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+def _to_number(value: Any) -> float | None:
+    if _is_null(value) or not str(value).strip():
+        return None
+    return float(value)
 
 
 def to_string_series(values: pd.Series) -> pd.Series:
@@ -175,8 +227,10 @@ def _average(*values: Any) -> float | None:
     return sum(numeric_values) / len(numeric_values)
 
 
-def _trim(value: Any, chars: Any = None) -> str:
-    text = "" if value is None or bool(pd.isna(value)) else str(value)
+def _trim(value: Any, chars: Any = None) -> str | None:
+    if _is_null(value):
+        return None
+    text = str(value)
     if chars is None:
         return text.strip()
     return text.strip(str(chars))
@@ -219,6 +273,11 @@ FUNCTION_REGISTRY = {
     "LOWERCASE": _lowercase,
     "PADLEFT": _pad_left,
     "REPLACE": _replace,
+    "ESCAPEXMLMETACHARACTERS": _escape_xml_metacharacters,
+    "LENGTH": _length,
+    "CHARFROMINT": _char_from_int,
+    "IN": _in_list,
+    "FILTEROPERAND": _filter_operand,
     "REGEX_MATCH": _regex_match,
     "REGEX_REPLACE": _regex_replace,
     "RIGHT": _right,
@@ -226,6 +285,7 @@ FUNCTION_REGISTRY = {
     "TITLECASE": _titlecase,
     "TRIM": _trim,
     "TOSTRING": _to_string,
+    "TONUMBER": _to_number,
     "NULL": _null,
     "UPPERCASE": _uppercase,
 }

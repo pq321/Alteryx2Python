@@ -70,6 +70,7 @@ class Question:
     minimum: str = ""
     maximum: str = ""
     description: str = ""
+    list_format: tuple[str, str, str] | None = None
 
 
 def question_manifest(root):
@@ -125,6 +126,13 @@ def question_manifest(root):
                 _value(element, "Min", _value(element, "Minimum")),
                 _value(element, "Max", _value(element, "Maximum")),
                 _value(element, "Description"),
+                (
+                    _value(element, "Multiple_Start"),
+                    _value(element, "Multiple_Separator"),
+                    _value(element, "Multiple_End"),
+                )
+                if kind == "ListBox" and _value(element, "Multiple_Custom").lower() in {"true", "1"}
+                else None,
             )
         )
     if len({q.name for q in questions}) != len(questions):
@@ -168,14 +176,20 @@ def _typed(question, value):
         if not isinstance(value, list):
             import csv
 
-            value = next(csv.reader([str(value)])) if value else []
+            value = str(value) if value else ""
+            if value and question.list_format:
+                start, separator, end = question.list_format
+                if separator and value.startswith(start) and value.endswith(end):
+                    value = value.removeprefix(start).removesuffix(end).split(separator)
+            if isinstance(value, str):
+                value = next(csv.reader([value])) if value else []
     elif kind == "Date" and value:
         date.fromisoformat(str(value))
     elif kind in {"Map", "Tree"} and value:
         raise ToolUnavailableError(
             f"{kind} geometry/tree selection needs a specific value adapter"
         )
-    if question.choices:
+    if question.choices and not (question.kind == "DropDown" and value in (None, "")):
         selected = value if isinstance(value, list) else [value]
         if any(str(item) not in question.choices for item in selected):
             raise ValueError(f"invalid choice for {question.name}: {value}")
@@ -192,6 +206,13 @@ def _serialize(value):
         csv.writer(stream, lineterminator="").writerow(value)
         return stream.getvalue()
     return "" if value is None else str(value)
+
+
+def serialize_question_answer(question: Question, value):
+    if question.list_format is not None and isinstance(value, list):
+        start, separator, end = question.list_format
+        return start + separator.join(map(str, value)) + end if value else ""
+    return _serialize(value)
 
 
 def _field_list(value):
@@ -242,18 +263,104 @@ def _destination(root, path):
     return targets, attribute
 
 
-def _wired_question(root, action):
+def _action_destination(root, action):
+    path = _value(action, "Destination")
+    tool, separator, location = path.partition("/")
+    if not separator or not tool.isdigit() or root.find(f".//Node[@ToolID='{tool}']") is not None:
+        return path
+    action_id = _value(action, "ToolId")
+    wired_targets = {
+        target.get("ToolID")
+        for connection in root.findall("./Connections/Connection")
+        if (origin := connection.find("Origin")) is not None
+        and (target := connection.find("Destination")) is not None
+        and origin.get("ToolID") == action_id
+        and origin.get("Connection") == target.get("Connection") == "Action"
+    }
+    if len(wired_targets) == 1:
+        return f"{wired_targets.pop()}/{location}"
+    return path
+
+
+def _wired_questions(root, action):
     action_id = _value(action, "ToolId")
     if not action_id:
-        return ""
+        return []
     names = {question.node_id: question.name for question in question_manifest(root) if question.node_id}
     linked = []
     for connection in root.findall("./Connections/Connection"):
         origin, target = connection.find("Origin"), connection.find("Destination")
         if (origin is not None and target is not None and target.get("ToolID") == action_id
                 and target.get("Connection") == origin.get("Connection") == "Question"):
-            linked.append(names.get(origin.get("ToolID")))
-    return (linked[0] or "") if len(linked) == 1 else ""
+            if name := names.get(origin.get("ToolID")):
+                linked.append((connection.get("name", ""), name))
+    return linked
+
+
+def _wired_question(root, action):
+    linked = _wired_questions(root, action)
+    return linked[0][1] if len(linked) == 1 else ""
+
+
+class _BooleanActionAnswer(str):
+    """A numbered interface value supports both text substitution and conditions."""
+
+    def __bool__(self):
+        return self == "True"
+
+
+def _action_values(root, action, values):
+    """Expose native Action aliases using their serialized Question answers."""
+    action_values = dict(values)
+    for question in question_manifest(root):
+        value = action_values.get(question.name)
+        if question.kind == "ListBox" and isinstance(value, list):
+            action_values[question.name] = serialize_question_answer(question, value)
+    aliases = {}
+    for alias, name in _wired_questions(root, action):
+        if not alias or name not in values:
+            continue
+        if alias in aliases:
+            raise ValueError(f"Duplicate Action question connection: {alias}")
+        value = action_values[name]
+        if alias.startswith("#"):
+            value = _BooleanActionAnswer(_serialize(value)) if isinstance(value, bool) else _serialize(value)
+        aliases[alias] = value
+    return {**action_values, **aliases}
+
+
+def _action_answer(root, action, values):
+    variable = _value(action, "Variable") or _wired_question(root, action)
+    if variable in values:
+        return values[variable]
+    matches = [name for alias, name in _wired_questions(root, action) if alias == variable and name in values]
+    if len(matches) == 1:
+        return values[matches[0]]
+    raise ToolUnavailableError(f"Action variable has no bound question: {variable!r}")
+
+
+def _apply_update_select(root, action, answer):
+    select_tool = _value(action, "SelectTool")
+    path = _value(action, "Destination") or f"{select_tool}/SelectFields"
+    targets, attribute = _destination(root, path)
+    if attribute or len(targets) != 1 or targets[0].tag != "SelectFields":
+        raise ToolUnavailableError("UpdateSelect requires a SelectFields destination")
+    fields = targets[0]
+    states = {}
+    for entry in _field_list(answer):
+        name, separator, state = entry.rpartition("=")
+        if select_tool and separator and state.casefold() in {"true", "false"}:
+            states[name] = state.casefold() == "true"
+        else:
+            states[entry] = True
+    for field in fields.findall("SelectField"):
+        name = field.get("field", "")
+        if not name.startswith("*"):
+            field.set("selected", _serialize(states.pop(name, False)))
+    if select_tool:
+        for name, selected in states.items():
+            if name and not name.startswith("*"):
+                ET.SubElement(fields, "SelectField", field=name, selected=_serialize(selected))
 
 
 def _apply_dynamic_action(root, action, values):
@@ -319,7 +426,7 @@ def apply_actions(root, values):
             _apply_dynamic_action(out, action, values)
             return
         if mode == "Error":
-            if bool(_expression(_value(action, "Expression"), values)):
+            if bool(_expression(_value(action, "Expression"), _action_values(root, action, values))):
                 raise ValueError(_value(action, "Description", "App validation failed"))
             return
         if mode in {"UpdateInput", "UpdateOutput"}:
@@ -364,25 +471,7 @@ def apply_actions(root, values):
             target.text = replacement
             return
         if mode == "UpdateSelect":
-            # Selection answers arrive as a delimited field list; mark the
-            # target Select node's SelectField entries accordingly.
-            variable = _value(action, "Variable")
-            if variable not in values:
-                raise ToolUnavailableError(
-                    f"Action variable has no bound question: {variable!r}"
-                )
-            selected_names = set(_field_list(values[variable]))
-            tool = _value(action, "Destination").split("/", 1)[0]
-            select_fields = out.find(
-                f".//Node[@ToolID='{tool}']/Properties/Configuration/SelectFields"
-            )
-            if select_fields is None:
-                raise ValueError(f"UpdateSelect target has no SelectFields: {tool}")
-            for select_field in select_fields.findall("SelectField"):
-                name = select_field.get("field", "")
-                if name.startswith("*"):
-                    continue
-                select_field.set("selected", "True" if name in selected_names else "False")
+            _apply_update_select(out, action, _action_answer(root, action, values))
             return
         if mode == "UpdateFieldList":
             # Replace the target field-list configuration wholesale.
@@ -402,7 +491,7 @@ def apply_actions(root, values):
             return
         if mode == "EditExpression":
             # Set the target expression text to the evaluated string.
-            value = _expression(_value(action, "Expression"), values)
+            value = _expression(_value(action, "Expression"), _action_values(root, action, values))
             targets, attribute = _destination(out, _value(action, "Destination"))
             for target in targets:
                 if attribute:
@@ -454,15 +543,10 @@ def apply_actions(root, values):
         if mode not in VALUE_ACTION_TYPES:
             raise ToolUnavailableError(f"unsupported Action mode: {mode}")
         if mode in {"UpdateValueFormula", "UpdateRawXml"}:
-            value = _expression(_value(action, "Expression"), values)
+            value = _expression(_value(action, "Expression"), _action_values(root, action, values))
         else:
-            variable = _value(action, "Variable") or _wired_question(root, action)
-            if variable not in values:
-                raise ToolUnavailableError(
-                    f"Action variable has no bound question: {variable!r}"
-                )
-            value = values[variable]
-        targets, attribute = _destination(out, _value(action, "Destination"))
+            value = _action_answer(root, action, _action_values(root, action, values))
+        targets, attribute = _destination(out, _action_destination(root, action))
         replacement = _serialize(value)
         for target in targets:
             if mode == "UpdateRawXml":
@@ -500,7 +584,7 @@ def apply_actions(root, values):
                 if branch is not None:
                     walk(branch)
             elif child.tag == "Condition":
-                condition = bool(_expression(_value(child, "Expression"), values))
+                condition = bool(_expression(_value(child, "Expression"), _action_values(root, child, values)))
                 branch = child.find("True" if condition else "False")
                 if branch is not None:
                     walk(branch)
@@ -514,15 +598,18 @@ def apply_actions(root, values):
 def configure_workflow(source, answers=None, *, apply=True):
     bound, values = bind_answers(_root(source), answers)
     configured = apply_actions(bound, values) if apply else bound
+    questions = {question.name: question for question in question_manifest(bound)}
     for q in configured.findall("./Properties/RuntimeProperties/Questions//Question"):
-        if _value(q, "Name") in values:
+        name = _value(q, "Name")
+        if name in values:
+            answer = serialize_question_answer(questions[name], values[name])
             default = q.find("Default")
             if default is None:
                 default = ET.SubElement(q, "Default")
             if "value" in default.attrib:
-                default.set("value", _serialize(values[_value(q, "Name")]))
+                default.set("value", answer)
             else:
-                default.text = _serialize(values[_value(q, "Name")])
+                default.text = answer
     return configured, values
 
 

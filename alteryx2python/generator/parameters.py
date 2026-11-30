@@ -21,7 +21,7 @@ TEXT_QUESTIONS = {'TextBox', 'QuestionTextBox', 'Date', 'DropDown', 'FileBrowse'
 
 
 def _alternate(question, value):
-    if question.kind == 'NumericUpDown':
+    if question.kind == 'NumericUpDown' or question.kind == 'ControlParam' and isinstance(value, (int, float)):
         minimum = float(question.minimum) if question.minimum else None
         maximum = float(question.maximum) if question.maximum else None
         step = 1 if maximum is None or value + 1 <= maximum else -1
@@ -81,7 +81,7 @@ def _merge(current, base, changed, name, original_value, alternate_value):
     raise UnsupportedLowering(f'Unsupported question action: {name}')
 
 
-def prepare_parameters(workflow, answers, constants=None):
+def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=None):
     prepared = prepare_workflow(workflow, answers)
     from alteryx2python.runtime.variables import bind_workflow_variables
     bound = bind_workflow_variables(prepared, constants)
@@ -89,9 +89,19 @@ def prepare_parameters(workflow, answers, constants=None):
     expressions, specs, bindings = {}, [], []
     actual = prepared.metadata.get('answers', {})
     for question in questions:
-        if question.kind not in {'NumericUpDown'} | BOOLEAN_QUESTIONS | TEXT_QUESTIONS:
+        if dynamic_questions is not None and question.name not in dynamic_questions:
+            continue
+        if question.kind not in {'NumericUpDown', 'ControlParam'} | BOOLEAN_QUESTIONS | TEXT_QUESTIONS:
             raise UnsupportedLowering(f'Runtime question type needs a dedicated parameter template: {question.kind}')
         value = actual[question.name]
+        if question.kind == "ControlParam" and isinstance(value, str):
+            try:
+                number = float(value)
+            except ValueError:
+                pass
+            else:
+                if number == number and abs(number) != float("inf"):
+                    value = int(number) if number.is_integer() else number
         minimum = float(question.minimum) if question.minimum else None
         maximum = float(question.maximum) if question.maximum else None
         alternate = _alternate(question, value)
@@ -167,7 +177,7 @@ def prepare_parameters(workflow, answers, constants=None):
         from alteryx2python.workflow_events import workflow_events
         if f'%Question.{question.name}%' in str(workflow_events(workflow.source_xml)):
             changed_count += 1
-        if not changed_count:
+        if not changed_count and question.kind != "ControlParam":
             raise UnsupportedLowering(f'Question has no recognized editable action: {question.name}')
         specs.append({'name':question.name, 'kind':question.kind, 'default':value,'minimum':minimum,'maximum':maximum,
                       'required':question.required,'choices':list(question.choices), 'source_node_id':question.node_id,

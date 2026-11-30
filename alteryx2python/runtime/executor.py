@@ -25,6 +25,21 @@ def cancels_on_error(source_xml: str | None) -> bool:
     return setting is None or setting.get('value', setting.text or '').strip().lower() not in {'false', '0'}
 
 
+def workflow_uses_amp(source_xml: str | None) -> bool:
+    """Read either saved representation of the AMP engine flag."""
+    from xml.etree import ElementTree as ET
+
+    if not source_xml:
+        return False
+    root = ET.fromstring(source_xml)
+    settings = (
+        root.find("./Properties/RunWithE2"),
+        root.find("./Properties/RuntimeProperties/EnableEngine2"),
+    )
+    return any(flag is not None and flag.get("value", flag.text or "").strip().lower() in {"true", "1"}
+               for flag in settings)
+
+
 def run_tool_node(
     metadata: "ToolMetadata",
     inputs: dict[str, pd.DataFrame],
@@ -64,6 +79,8 @@ def run_workflow_graph(
     from xml.etree import ElementTree as ET
     runtime = dict(context.runtime_config or {})
     runtime.setdefault('execute_commands', True)
+    if "_amp_engine" not in runtime:
+        runtime["_amp_engine"] = workflow_uses_amp(workflow.source_xml)
     input_bindings = runtime.pop("input_bindings", {})
     with variable_scope(workflow_variables(workflow, runtime.get('constants'))):
         if workflow.source_xml and not workflow.metadata.get('configuration_applied') and not runtime.get('skip_app_configuration'):
@@ -149,7 +166,12 @@ def _run_workflow_graph(
     audit = (context.runtime_config or {}).get('_workflow_audit', False)
     attach_macro_ordering(workflow, (context.runtime_config or {}).get('_embedded_macros', {}), tolerate_unreadable=audit)
     nodes_by_id = {node.node_id: node for node in workflow.nodes}
-    incoming_edges = _incoming_edges_by_target(workflow.edges)
+    from alteryx2python.runtime.scheduling import disabled_union_inputs
+
+    ignored_union_inputs = disabled_union_inputs(workflow.nodes, workflow.edges)
+    incoming_edges = _incoming_edges_by_target(
+        [edge for edge in workflow.edges if edge.edge_id not in ignored_union_inputs]
+    )
     outgoing_edges = _outgoing_edges_by_source(workflow.edges)
     executable_node_ids = _target_ancestor_node_ids(workflow, target_node_ids)
     executable_nodes = [node for node in workflow.nodes if node.node_id in executable_node_ids]

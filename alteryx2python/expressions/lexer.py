@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 def tokenize(expression: str) -> list[str]:
+    logical_operators = {"&&": "AND", "||": "OR"}
     tokens: list[str] = []
     index = 0
     while index < len(expression):
@@ -34,8 +35,9 @@ def tokenize(expression: str) -> list[str]:
             tokens.append(expression[index : end + 1])
             index = end + 1
             continue
-        if expression[index : index + 2] in {">=", "<=", "==", "!="}:
-            tokens.append(expression[index : index + 2])
+        pair = expression[index : index + 2]
+        if pair in {">=", "<=", "==", "!="} or pair in logical_operators:
+            tokens.append(logical_operators.get(pair, pair))
             index += 2
             continue
         if char in "(),+-*/><!=":
@@ -43,7 +45,12 @@ def tokenize(expression: str) -> list[str]:
             index += 1
             continue
         end = index
-        while end < len(expression) and not expression[end].isspace() and expression[end] not in "(),+-*/><!=":
+        while (
+            end < len(expression)
+            and not expression[end].isspace()
+            and expression[end] not in "(),+-*/><!="
+            and expression[end : end + 2] not in logical_operators
+        ):
             end += 1
         tokens.append(expression[index:end])
         index = end

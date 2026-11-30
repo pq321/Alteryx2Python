@@ -49,8 +49,6 @@ def _aggregate(series: pd.Series, field_config: dict[str, Any]) -> Any:
         raise NotImplementedError(f"Summarize action is deferred: {action}")
     if action == "Sum":
         return pd.to_numeric(series, errors="coerce").sum()
-    if action == "Count":
-        return int(len(series.index))
     if action == "CountNonNull":
         return int(series.count())
     if action == "CountNull":
@@ -94,7 +92,8 @@ def _summarize_group(group: pd.DataFrame, fields: list[dict[str, Any]], group_fi
         if field in group_fields:
             continue
         source = str(field.get("field", ""))
-        row[str(field.get("rename") or source)] = _aggregate(group[source], field)
+        value = len(group) if field.get("action") == "Count" else _aggregate(group[source], field)
+        row[str(field.get("rename") or source)] = value
     return row
 
 
@@ -111,15 +110,18 @@ def summarize_tool(
     fields = [field for field in config.get("summarize_fields", []) if isinstance(field, dict)]
     if not fields:
         raise ValueError("Summarize config requires summarize_fields")
-    ensure_fields_exist(input_frame, [str(field.get("field", "")) for field in fields])
+    ensure_fields_exist(input_frame, [str(field.get("field", "")) for field in fields if field.get("action") != "Count"])
 
     group_fields = [field for field in fields if field.get("action") == "GroupBy"]
     if group_fields:
         group_names = [str(field["field"]) for field in group_fields]
+        sort_groups = (context.runtime_config or {}).get("_amp_engine") is False
         rows = [
             _summarize_group(group, fields, group_fields)
-            for _, group in input_frame.groupby(group_names, sort=False, dropna=False)
+            for _, group in input_frame.groupby(group_names, sort=sort_groups, dropna=False)
         ]
+    elif input_frame.empty and all(field.get("action") == "Count" for field in fields):
+        rows = []
     else:
         rows = [_summarize_group(input_frame, fields, [])]
     # An empty grouped result still has the configured output columns.

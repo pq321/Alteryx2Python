@@ -8,7 +8,7 @@ from alteryx2python.generator.readable import ReadablePythonGenerator
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import run_workflow_graph
-from alteryx2python.runtime.variables import ACTIVE_VARIABLES
+from alteryx2python.runtime.variables import ACTIVE_VARIABLES, resolve_variable_tokens
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 
@@ -24,6 +24,19 @@ def with_constants(xml, declarations):
             ET.SubElement(constant, key).text = item
         ET.SubElement(constant, 'IsNumeric', value=str(numeric))
     return ET.tostring(root, encoding='unicode')
+
+
+def test_unbound_question_stays_literal_only_in_quoted_expressions():
+    missing = "%Question.old_name%"
+    expression = f"'{missing}' == 'False'"
+    assert resolve_variable_tokens({"expression": expression}, {}) == {"expression": expression}
+    assert resolve_variable_tokens({"expression": expression}, {"Question.old_name": False}) == {
+        "expression": "'False' == 'False'"
+    }
+    with pytest.raises(ValueError, match="Unresolved workflow variable"):
+        resolve_variable_tokens({"file": missing}, {})
+    with pytest.raises(ValueError, match="Unresolved workflow variable"):
+        resolve_variable_tokens({"expression": missing}, {})
 
 
 def test_user_global_engine_and_percent_constants_match_native_python(tmp_path):

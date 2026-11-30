@@ -36,3 +36,29 @@ def test_joinmultiple_joins_by_record_position(workflow_context):
     )["Output"]
 
     assert output.to_dict("records") == [{"Input_#1_Name": "Ada", "Input_#2_Score": 3}]
+
+
+def test_joinmultiple_all_rows_aligns_keys_from_later_inputs(workflow_context):
+    result = joinmultiple_tool(
+        {
+            "Input": pd.DataFrame({"key": ["A"], "shared": ["first"]}),
+            "Input_2": pd.DataFrame({"key": ["B"], "shared": ["second"]}),
+            "Input_3": pd.DataFrame({"key": ["B"], "score": [10]}),
+        },
+        {
+            "output_join_only": False,
+            "joins": [{"connection": f"#{index}", "fields": ["key"]} for index in range(1, 4)],
+            "select_fields": [
+                {"source": "Input_#2_key", "selected": False},
+                {"source": "Input_#3_key", "selected": False},
+                {"source": "*Unknown", "selected": True},
+            ],
+        },
+        workflow_context,
+    )["Output"]
+
+    assert list(result.columns) == ["key", "shared", "Input_#2_shared", "score"]
+    assert result.astype(object).where(result.notna(), None).values.tolist() == [
+        ["A", "first", None, None],
+        [None, None, "second", 10],
+    ]

@@ -150,6 +150,7 @@ class _SubgraphEmitter:
         helper_linker: SourceLinker | None = None,
         is_macro: bool = False,
         runtime_facts: dict[str, Any] | None = None,
+        amp_engine: bool = False,
     ) -> None:
         self.opt = opt
         self.workflow = opt.workflow
@@ -157,6 +158,7 @@ class _SubgraphEmitter:
         self.delivery_profile = delivery_profile
         self.linker = helper_linker if helper_linker is not None else SourceLinker()
         self.is_macro = is_macro
+        self.amp_engine = amp_engine
         self.runtime_facts: dict[str, Any] = runtime_facts or {}
         self.pipeline_imports: set[str] = {"from __future__ import annotations", "import pandas as pd"}
         self.stage_defs: list[tuple[str, list[str], str]] = []  # (func_name, source_node_ids, code)
@@ -372,7 +374,9 @@ class _SubgraphEmitter:
         params_used: set[str] = set()
 
         if kind == "Select":
-            from alteryx2python.tools.select import _expected_output_columns, _normalize_select_fields
+            from alteryx2python.tools.select import (
+                _expected_output_columns, _normalize_select_fields, _preserves_cast_order, _projection_order,
+            )
 
             fields_list = _normalize_select_fields(cfg)
             unknown = any(f["source"] == "*Unknown" and f["selected"] for f in fields_list)
@@ -411,6 +415,10 @@ class _SubgraphEmitter:
                 if order:
                     lines.append(f"ordered = [c for c in {order!r} if c in out.columns]")
                     lines.append("out = out.reindex(columns=ordered + [c for c in out.columns if c not in ordered])")
+                elif _preserves_cast_order(cfg.get("order_changed"), selected):
+                    order_fields = self.linker.function(_projection_order)
+                    mappings = [{"source": field["source"], "rename": field["rename"]} for field in selected]
+                    lines.append(f"out = out.loc[:, {order_fields}({frame}.columns, {mappings!r}, out.columns)]")
                 lines.append("return out")
                 return lines, imps, params_used, [], True, out_kinds
 
@@ -530,6 +538,7 @@ class _SubgraphEmitter:
 
         if kind == "Summarize":
             s_fields = cfg.get("summarize_fields", [])
+            sort_groups = not self.amp_engine
             if not s_fields:
                 raise UnsupportedLowering("Summarize requires fields")
             group_fields = [f for f in s_fields if f["action"] == "GroupBy"]
@@ -566,20 +575,24 @@ class _SubgraphEmitter:
                     work = "work"
                 if measures:
                     named_aggs = ", ".join(
-                        f"{(m.get('rename') or m['field'])!r}: ({m['field']!r}, {agg_map[m['action']]!r})"
+                        f"{(m.get('rename') or m['field'])!r}: "
+                        f"({(groups[0] if m['action'] == 'Count' else m['field'])!r}, {agg_map[m['action']]!r})"
                         for m in measures
                     )
-                    lines.append(f"grouped = {work}.groupby({groups!r}, sort=False, dropna=False)")
+                    lines.append(f"grouped = {work}.groupby({groups!r}, sort={sort_groups}, dropna=False)")
                     lines.append(f"return grouped.agg(**{{{named_aggs}}}).reset_index()")
                 else:
-                    lines.append(f"return {work}[{groups!r}].drop_duplicates().reset_index(drop=True)")
+                    lines.append(f"distinct_groups = {work}[{groups!r}].drop_duplicates()")
+                    if sort_groups:
+                        lines.append(f'distinct_groups = distinct_groups.sort_values({groups!r}, kind="stable")')
+                    lines.append("return distinct_groups.reset_index(drop=True)")
                 return lines, imps, params_used, [], False, {}
 
             # General Summarize fallback (handles Concat, Mode, CountBlank, ungrouped reductions, etc.)
             from alteryx2python.generator.native_tabular import lower_tabular
 
             dummy_compiler = type("_C", (), {"linker": self.linker})()
-            body = lower_tabular(dummy_compiler, "Summarize", cfg, frame)
+            body = lower_tabular(dummy_compiler, "Summarize", {**cfg, "sort_groups": sort_groups}, frame)
             return body, imps, params_used, [], False, {}
 
         if kind == "Unique":
@@ -678,6 +691,12 @@ class _SubgraphEmitter:
             else:
                 h_stack = self.linker.function(stack_union_rows)
                 lines.append(f"return {h_stack}(frames, columns)")
+            return lines, imps, params_used, [], False, {}
+
+        if kind == "JoinMultiple":
+            from alteryx2python.generator.native_relational import lower_relational
+
+            lines = lower_relational(self, kind, cfg, arg_names)
             return lines, imps, params_used, [], False, {}
 
         if kind == "Join":
@@ -989,12 +1008,13 @@ class _SubgraphEmitter:
                 ctrl_arg = arg_names.get(ctrl_anchor) or next(iter(arg_names.values()))
                 data_args = [v for k, v in arg_names.items() if k != ctrl_anchor]
                 caller_ans = dict(node.metadata.get("macro_call_answers", {}))
-                ctrl_field = None
+                control_fields = {name: caller_ans.get(name) for name in m_spec.control_parameters}
                 for line in str(caller_ans.get("ControlParams", "")).splitlines():
                     k, sep, f_n = line.partition("=")
-                    if sep and k.strip() == m_spec.control_param:
-                        ctrl_field = f_n.strip()
-                call_parts = [ctrl_arg, *data_args, f"control_field={ctrl_field!r}"]
+                    if not sep or k not in control_fields or not f_n:
+                        raise UnsupportedLowering(f"Invalid batch control mapping: {line!r}")
+                    control_fields[k] = f_n
+                call_parts = [ctrl_arg, *data_args, f"control_fields={control_fields!r}"]
                 return [f"return {fn_name}({', '.join(call_parts)})"], imps, params_used, [], False, {}
             else:
                 ordered_args = [arg_names.get(a) or next(iter(arg_names.values())) for a in m_spec.input_anchors] if arg_names else []
@@ -1095,28 +1115,45 @@ class _SubgraphEmitter:
         if kind == "MultiFieldFormula":
             p_ast = parse_expression(cfg["expression"])
             params_used |= self._collect_expr_params(p_ast, param_names)
-            expr_c = self._scalar_expression(p_ast, param_names, static_consts)
             flds = [str(f) for f in cfg.get("fields", [])]
             explicit = [f for f in flds if f != "*Unknown"]
             lines = [f"out = {frame}.copy()", f"fields = [f for f in {explicit!r} if f in {frame}.columns]"]
             if "*Unknown" in flds:
                 lines.append(f"fields.extend(c for c in {frame}.columns if c not in fields)")
+            if selector := node.metadata.get("batch_field_selector"):
+                from alteryx2python.tools.multifieldformula import selected_batch_fields
+
+                question, bypass = selector
+                variable = param_names[question]
+                params_used.add(variable)
+                select = self.linker.function(selected_batch_fields)
+                lines[1] = f"fields = {select}({variable}, {bypass!r}, {frame}.columns)"
+            apply_fields = "fields" if cfg.get("fields_configured") else f"fields or list({frame}.columns)"
             addon = str(cfg.get("new_field_add_on", ""))
             target = (
                 "field"
                 if not cfg.get("copy_output")
                 else (f"{addon!r} + field" if str(cfg.get("new_field_add_on_pos", "Suffix")).lower() == "prefix" else f"field + {addon!r}")
             )
-            lines.extend([
-                f"for field in (fields or list({frame}.columns)):",
-                f"    out_col = {target}",
-                "    vals = []",
-                "    for row in out.to_dict('records'):",
-                '        row["_CurrentField_"] = row[field]',
-                f"        vals.append({expr_c})",
-                "    out[out_col] = vals",
-                "return out",
-            ])
+            vector = try_lower_vectorized(
+                p_ast, "out", param_names=param_names, static_constants=static_consts,
+                row_references={"_CurrentField_": LoweredExpr("out[field]", True, "any")},
+                link=self.linker.function,
+            )
+            lines.append(f"for field in ({apply_fields}):")
+            if vector is not None:
+                imps.update(vector.imports)
+                lines.append(f"    out[{target}] = {vector.code}")
+            else:
+                expr_c = self._scalar_expression(p_ast, param_names, static_consts)
+                lines.extend([
+                    "    values = []",
+                    "    for row in out.to_dict('records'):",
+                    '        row["_CurrentField_"] = row[field]',
+                    f"        values.append({expr_c})",
+                    f"    out[{target}] = values",
+                ])
+            lines.append("return out")
             return lines, imps, params_used, [], False, {}
 
         if kind == "MultiRowFormula":
@@ -1258,7 +1295,7 @@ class _SubgraphEmitter:
         tree = RemoveTracing().visit(tree)
         if node.tool_type == "Tile":
             keys = ("method", "group_fields", "num_tiles", "sort_field", "sum_field", "field",
-                    "cutoffs", "unique_fields", "dont_sort", "name_field")
+                    "cutoffs", "unique_fields", "dont_sort", "name_field", "equal_records_group_field")
             cfg = {key: cfg[key] for key in keys if key in cfg}
         tree = _Specialize(cfg, arg_names, {}).visit(tree)
         tree = _ReturnFrames(outputs).visit(tree)
@@ -2107,6 +2144,9 @@ class ModularPackageGenerator:
             log_event_ids=log_event_ids,
         )
 
+        from alteryx2python.runtime.executor import workflow_uses_amp
+
+        amp_engine = workflow_uses_amp(original.source_xml)
         helper_linker = SourceLinker()
         emitter = _SubgraphEmitter(
             opt,
@@ -2114,6 +2154,7 @@ class ModularPackageGenerator:
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
             runtime_facts=runtime_facts,
+            amp_engine=amp_engine,
         )
         pipeline_py, node_mappings = emitter.compile_pipeline()
 
@@ -2122,9 +2163,11 @@ class ModularPackageGenerator:
         if opt.reusable_macros or opt.loop_macros:
             macro_files["macros/__init__.py"] = '"""Reusable and iterative/batch macro modules."""\n'
             for m_key, r_spec in sorted(opt.reusable_macros.items()):
-                macro_files[f"macros/{m_key}.py"] = self._render_reusable_macro_module(r_spec, helper_linker, delivery_profile)
+                macro_files[f"macros/{m_key}.py"] = self._render_reusable_macro_module(
+                    r_spec, helper_linker, delivery_profile, amp_engine, opt)
             for m_key, l_spec in sorted(opt.loop_macros.items()):
-                macro_files[f"macros/{m_key}.py"] = self._render_loop_macro_module(l_spec, helper_linker, delivery_profile)
+                macro_files[f"macros/{m_key}.py"] = self._render_loop_macro_module(
+                    l_spec, helper_linker, delivery_profile, amp_engine, opt)
 
         files: dict[str, str] = {
             "__init__.py": render_init_py(),
@@ -2220,11 +2263,15 @@ class ModularPackageGenerator:
         spec: MacroSubgraphSpec,
         helper_linker: SourceLinker,
         delivery_profile: str | None,
+        amp_engine: bool,
+        available: OptimizationResult,
     ) -> str:
         sub_opt = OptimizationResult(
             workflow=spec.workflow,
             parameters=spec.parameters,
             parameter_expressions=spec.parameter_expressions,
+            reusable_macros=available.reusable_macros,
+            loop_macros=available.loop_macros,
         )
         sub_cfg = extract_config(sub_opt, delivery_profile=delivery_profile)
         sub_emitter = _SubgraphEmitter(
@@ -2233,6 +2280,7 @@ class ModularPackageGenerator:
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
             is_macro=True,
+            amp_engine=amp_engine,
         )
         body_py, _ = sub_emitter.compile_pipeline()
         in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors] or ["input_df"]
@@ -2253,11 +2301,15 @@ class ModularPackageGenerator:
         spec: LoopMacroSpec,
         helper_linker: SourceLinker,
         delivery_profile: str | None,
+        amp_engine: bool,
+        available: OptimizationResult,
     ) -> str:
         sub_opt = OptimizationResult(
             workflow=spec.workflow,
             parameters=spec.parameters,
             parameter_expressions=spec.parameter_expressions,
+            reusable_macros=available.reusable_macros,
+            loop_macros=available.loop_macros,
         )
         sub_cfg = extract_config(sub_opt, delivery_profile=delivery_profile)
         sub_emitter = _SubgraphEmitter(
@@ -2266,6 +2318,7 @@ class ModularPackageGenerator:
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
             is_macro=True,
+            amp_engine=amp_engine,
         )
         if spec.kind == "batch":
             from alteryx2python.tools.macro_engine import concat_batch_frames
@@ -2279,19 +2332,24 @@ class ModularPackageGenerator:
 
         in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors]
         if spec.kind == "batch":
-            ctrl_py = sub_cfg.python_param_names.get(spec.control_param or "", _ident(spec.control_param or "control", "param"))
+            control_parameters = {name: sub_cfg.python_param_names[name] for name in spec.control_parameters}
             loop_fn = textwrap.dedent(
                 f'''
 
-                def run_{spec.macro_key}_batch(control_df: pd.DataFrame, {", ".join(f"{a}: pd.DataFrame" for a in in_args)}, *, control_field: str | None = None):
-                    col = control_field
-                    if col is None and len(control_df.columns) == 1:
-                        col = control_df.columns[0]
-                    if col not in control_df:
-                        raise ValueError("Batch macro requires a valid control_field")
+                def run_{spec.macro_key}_batch(control_df: pd.DataFrame, {", ".join(f"{a}: pd.DataFrame" for a in in_args)}, *, control_field=None, control_fields=None):
+                    parameters = {control_parameters!r}
+                    if control_fields is None:
+                        if len(parameters) != 1:
+                            raise ValueError("Batch macro requires explicit control fields")
+                        control_fields = {{next(iter(parameters)): control_field}}
+                    columns = [control_fields[name] for name in parameters]
+                    if columns == [None] and len(control_df.columns) == 1:
+                        columns = list(control_df.columns)
+                    if any(column not in control_df for column in columns):
+                        raise ValueError("Batch macro requires a valid control field for each parameter")
                     collected: dict[str, list[pd.DataFrame]] = {{name: [] for name in {spec.output_anchors!r}}}
-                    for ctrl_val in control_df[col]:
-                        cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": {{{ctrl_py!r}: ctrl_val}}, "runtime": {{}}}}
+                    for control_values in control_df[columns].itertuples(index=False, name=None):
+                        cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": dict(zip(parameters.values(), control_values)), "runtime": {{}}}}
                         step_out = _run_macro_body(cfg, {", ".join(in_args)})
                         for name in {spec.output_anchors!r}:
                             collected[name].append(step_out[name])
@@ -2366,6 +2424,10 @@ class ModularPackageGenerator:
             out_name_to_id[cfg_name] = m_out.node_id
 
         tree = ast.parse(body_py)
+        for statement in ast.walk(tree):
+            if (isinstance(statement, ast.ImportFrom) and statement.level == 1
+                    and statement.module and statement.module.startswith("macros.")):
+                statement.module = statement.module.removeprefix("macros.")
         # Fix helper imports inside macros/ subpackage (`if __package__ and "." in __package__: from ..helpers ... else: from helpers ...`)
         for node in tree.body:
             if isinstance(node, ast.If) and any(

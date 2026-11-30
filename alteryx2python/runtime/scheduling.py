@@ -80,21 +80,56 @@ def container_guards(node, by_id, edges):
     return guards
 
 
-def detour_exclusions(nodes, edges):
-    """Find the inactive Detour anchors and nodes reachable only through them."""
+def disabled_union_inputs(nodes, edges, *, dynamic_containers=()):
+    """Ignore disabled ToolContainer streams when Union has a live input."""
+    by_id = {node.node_id: node for node in nodes}
+    disabled = set()
+    for node in nodes:
+        if (node.tool_type == "ToolContainer" and node.node_id not in dynamic_containers
+                and node.config.get("normalized", node.config).get("disabled")):
+            disabled.update(container_members(node, by_id))
+    incoming = {}
+    for edge in edges:
+        if by_id[edge.target_node_id].tool_type == "Union":
+            incoming.setdefault(edge.target_node_id, []).append(edge)
+    return {
+        edge.edge_id
+        for connections in incoming.values()
+        if any(edge.source_node_id not in disabled for edge in connections)
+        for edge in connections
+        if edge.source_node_id in disabled
+    }
+
+
+def detour_exclusions(nodes, edges, *, dynamic_detours=()):
+    """Find inactive Detour anchors and downstream nodes missing a required stream."""
     inactive = {
         (node.node_id, "Left" if node.config.get("normalized", node.config).get("detour_right") else "Right")
         for node in nodes
-        if node.tool_type == "Detour"
+        if node.tool_type == "Detour" and node.node_id not in dynamic_detours
     }
+    macro_calls = {node.node_id for node in nodes if node.tool_type.startswith("Macro_")}
+    join_nodes = {node.node_id for node in nodes if node.tool_type == "Join"}
     incoming = {}
+    macro_data_inputs = {}
+    join_inputs = {}
     for edge in edges:
-        incoming.setdefault(edge.target_node_id, []).append((edge.source_node_id, edge.source_anchor))
+        source = (edge.source_node_id, edge.source_anchor)
+        incoming.setdefault(edge.target_node_id, []).append(source)
+        if edge.target_node_id in macro_calls and edge.target_anchor != "Control":
+            macro_data_inputs.setdefault(edge.target_node_id, []).append(source)
+        if edge.target_node_id in join_nodes and edge.target_anchor in {"Left", "Right"}:
+            anchors = join_inputs.setdefault(edge.target_node_id, {})
+            anchors.setdefault(edge.target_anchor, []).append(source)
+    incoming.update(macro_data_inputs)
+    required = {node_id: [sources] for node_id, sources in incoming.items()}
+    required.update({node_id: list(anchors.values()) for node_id, anchors in join_inputs.items() if len(anchors) == 2})
     skipped = set()
     while True:
         newly_skipped = {
-            node_id for node_id, sources in incoming.items()
-            if node_id not in skipped and all(source in skipped or (source, anchor) in inactive for source, anchor in sources)
+            node_id for node_id, groups in required.items()
+            if node_id not in skipped
+            and any(all(source in skipped or (source, anchor) in inactive for source, anchor in group) for group in groups)
         }
         if not newly_skipped:
             return inactive, skipped

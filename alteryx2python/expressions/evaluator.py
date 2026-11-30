@@ -78,6 +78,8 @@ def _evaluate_binary(node: BinaryExpression, row: dict[str, Any], constants: dic
     if node.operator == "/":
         return left / right
     left, right = as_formula_value(left), as_formula_value(right)
+    if isinstance(left, str) and isinstance(right, str):
+        left, right = left.casefold(), right.casefold()
     if node.operator == ">":
         if left is None or right is None:
             return False

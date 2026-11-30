@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pandas as pd
+import pytest
 
 from alteryx2python.generator.ir_optimizer import optimize_workflow_ir
+from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.generator.parameters import ParameterExpression, prepare_parameters
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
@@ -19,6 +23,115 @@ def _parse(builder: WorkflowBuilder, tmp_path: Path, name: str = "workflow.yxmd"
     path = tmp_path / name
     path.write_text(builder.render(), encoding="utf-8")
     return XmlWorkflowParser().parse(path)
+
+
+def test_static_detour_skips_join_when_a_required_input_is_inactive(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["id"], [[1]])
+    shared = builder.add_text_input(["id"], [[1]])
+    detour = builder._node("Detour", '<DetourRight value="False"/>', (100, 100))
+    join = builder.add_join("id", "id")
+    merge = builder._node("DetourEnd", "", (350, 100))
+    builder.connect(source, detour)
+    builder.connect(detour, join, "Right", "Left")
+    builder.connect(shared, join, target_anchor="Right")
+    builder.connect(detour, merge, "Left", "Left")
+    builder.connect(join, merge, "Join", "Right")
+    workflow = _parse(builder, tmp_path)
+
+    result = run_workflow_graph(workflow, WorkflowContext())
+    assert result.node_results[str(join)].trace.status == "skipped"
+    assert result.node_results[str(merge)].outputs["Output"]["id"].tolist() == [1]
+    optimized = optimize_workflow_ir(workflow)
+    assert optimized.provenance[str(join)]["reason"] == "inactive_detour_branch"
+    assert all(node.tool_type != "Join" for node in optimized.workflow.nodes)
+
+
+@pytest.mark.parametrize(("shared", "bind_rule"), [(False, True), (True, False)])
+def test_private_rule_table_binds_dynamic_replace_to_formula(tmp_path, shared, bind_rule):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["x"], [[1], [3]])
+    settings = builder.add_text_input(["threshold"], [[2]])
+    rules = builder.add_formula([
+        ("target", "V_String", "30", '"keep"'),
+        ("expression", "V_String", "60", '"[x] > " + ToString([threshold])'),
+    ])
+    replace = builder._node(
+        "DynamicReplace",
+        '<Field_FieldName>target</Field_FieldName><Field_OutputValue>expression</Field_OutputValue>'
+        '<ValueIsExpression value="True"/>',
+        (350, 100),
+    )
+    select = builder.add_filter("[keep]")
+    builder.connect(settings, rules)
+    builder.connect(source, replace)
+    builder.connect(rules, replace, target_anchor="Expressions")
+    builder.connect(replace, select)
+    if shared:
+        other = builder.add_filter("[threshold] = 2")
+        builder.connect(rules, other)
+    workflow = _parse(builder, tmp_path)
+    expected = run_workflow_graph(workflow, WorkflowContext())
+    optimized = optimize_workflow_ir(workflow)
+    assert (optimized.provenance[str(rules)]["reason"] == "bound_static_replacement_rule") is bind_rule
+    assert (next(node for node in optimized.workflow.nodes if node.node_id == str(replace)).tool_type
+            == "Formula") is bind_rule
+    actual = run_workflow_graph(optimized.workflow, WorkflowContext())
+    pd.testing.assert_frame_equal(
+        actual.node_results[str(select)].outputs["True"], expected.node_results[str(select)].outputs["True"]
+    )
+
+
+@pytest.mark.parametrize(("output_order", "collapses"), [(("#1", "#2"), True), (("#2", "#1"), False)])
+def test_ordered_count_fallback_preserves_rows_and_union_order(tmp_path, output_order, collapses):
+    builder = WorkflowBuilder()
+    source = builder._node("DbFileInput", '<File FileFormat="0">records.csv</File>', (0, 100))
+    count = builder.add_summarize([("saved_field", "Count", "rows")])
+    zero = builder.add_text_input(["rows"], [["0"]])
+    layouts = "".join(
+        f'<MetaInfo name="{name}"><RecordInfo><Field name="rows" column="1"/></RecordInfo></MetaInfo>'
+        for name in output_order
+    )
+    order = "".join(f"<Connection>{name}</Connection>" for name in output_order)
+    union = builder._node(
+        "Union", f'<Mode>Manual</Mode><MultiMetaInfo>{layouts}</MultiMetaInfo>'
+        f'<SetOutputOrder value="True"/><OutputOrder>{order}</OutputOrder>', (400, 100),
+    )
+    sample = builder.add_sample("First", "1")
+    sink = builder.add_csv_output("result.csv")
+    builder.connect(source, count)
+    builder.connect(zero, union)
+    builder.connect(count, union)
+    builder.connect(union, sample)
+    builder.connect(sample, sink)
+    root = ET.fromstring(builder.render())
+    for edge in root.findall("Connections/Connection"):
+        origin = edge.find("Origin").get("ToolID")
+        if edge.find("Destination").get("ToolID") == str(union):
+            edge.set("name", "#1" if origin == str(count) else "#2")
+    path = tmp_path / "count_fallback.yxmd"
+    ET.ElementTree(root).write(path, encoding="utf-8")
+    workflow = XmlWorkflowParser().parse(path)
+
+    optimized = optimize_workflow_ir(workflow)
+    assert (str(sample) not in {node.node_id for node in optimized.workflow.nodes}) == collapses
+    package_dir = tmp_path / "native"
+    ModularPackageGenerator().generate(workflow).write(package_dir)
+    for values in ([], [None, None, "A"]):
+        table = pd.DataFrame({"current_field": values, "note": list(range(len(values)))})
+        table.to_csv(tmp_path / "records.csv", index=False)
+        result = run_workflow_graph(workflow, WorkflowContext(), target_node_ids={str(sample)})
+        expected_summary = [len(values)] if values else []
+        assert result.node_results[str(count)].outputs["Output"]["rows"].tolist() == expected_summary
+        expected = len(values) if collapses else 0
+        assert result.node_results[str(sample)].outputs["Output"].iloc[0, 0] == expected
+        output = tmp_path / f"output_{len(values)}"
+        process = subprocess.run(
+            [sys.executable, "-I", str(package_dir), "--input-dir", str(tmp_path), "--output-dir", str(output)],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert process.returncode == 0, process.stderr
+        assert pd.read_csv(output / "result.csv")["rows"].tolist() == [expected]
 
 
 def test_select_chain_fusion_and_dead_column_pruning_match_phase1(tmp_path: Path):

@@ -15,6 +15,32 @@ def _equal_records(frame: pd.DataFrame, num_tiles: int) -> pd.Series:
     return (pd.Series(range(len(frame.index)), index=frame.index) * num_tiles // len(frame.index) + 1).clip(upper=num_tiles)
 
 
+def _equal_records_tiles(frame, num_tiles, sort_field, group_field):
+    if num_tiles < 1:
+        raise ValueError("Equal Records requires a positive tile count")
+    ensure_fields_exist(frame, [field for field in (sort_field, group_field) if field])
+    if sort_field:
+        frame = frame.sort_values(sort_field, ascending=False, kind="stable", na_position="last")
+
+    positions = pd.Series(range(len(frame)), index=frame.index, dtype="Int64")
+    if frame.empty:
+        return frame.assign(Tile_Num=positions, Tile_SequenceNum=positions)
+
+    num_tiles = min(num_tiles, len(frame))
+    quotient, remainder = divmod(len(frame), num_tiles)
+    boundaries = pd.Series([quotient + 1] * remainder + [quotient] * (num_tiles - remainder)).cumsum()
+    if group_field:
+        group = frame[group_field]
+        # A contiguous run belongs to the tile containing its first record.
+        group_starts = group.ne(group.shift()).fillna(True)
+        positions = positions.where(group_starts).ffill().astype("Int64")
+    tiles = pd.Series(boundaries.searchsorted(positions, side="right") + 1, index=frame.index, dtype="Int64")
+    if group_field:
+        tiles = tiles.where(group.notna())
+    sequence = tiles.groupby(tiles, sort=False).cumcount().add(1).astype("Int64")
+    return frame.assign(Tile_Num=tiles, Tile_SequenceNum=sequence)
+
+
 def _equal_sum(frame: pd.DataFrame, field: str, num_tiles: int) -> pd.Series:
     values = pd.to_numeric(frame[field], errors="coerce").fillna(0)
     total = values.sum()
@@ -42,6 +68,9 @@ def _tile_group(frame: pd.DataFrame, config: dict[str, Any]) -> pd.DataFrame:
     output = frame.copy()
     if method == "EqualRecords":
         sort_field = str(config.get("sort_field") or "")
+        group_field = config.get("equal_records_group_field")
+        if group_field is not None:
+            return _equal_records_tiles(output, int(config.get("num_tiles", 1)), sort_field, group_field)
         if sort_field:
             ensure_fields_exist(output, [sort_field])
             output = output.sort_values(sort_field, kind="mergesort")

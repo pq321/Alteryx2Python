@@ -70,8 +70,10 @@ def rename_fields(inputs, fields, mode, options, warn):
         source = inputs["Source"]
         names = source[options["NewName"]]
         if options.get("InputMode", "Positional").lower() == "mapped":
-            mapping = dict(zip(source[options["OldName"]], names))
-            return _paired_renames(fields, [mapping.get(name, name) for name in fields], options, warn)
+            mapping = {
+                str(old): new for old, new in zip(source[options["OldName"]], names) if not pd.isna(old)
+            }
+            return _paired_renames(fields, [mapping.get(str(name), name) for name in fields], options, warn)
         return _paired_renames(fields, names, options, warn)
     raise NotImplementedError(f"Unsupported DynamicRename mode: {mode}")
 

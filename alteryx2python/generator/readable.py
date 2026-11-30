@@ -713,6 +713,9 @@ class ReadablePythonGenerator:
             parameter['python_name'] = name
             self.parameter_names[parameter['name']] = name
         workflow = self._expand_macros(prepared)
+        from alteryx2python.runtime.executor import workflow_uses_amp
+
+        sort_summary_groups = not workflow_uses_amp(prepared.source_xml)
         for node in workflow.nodes:
             if node.metadata.get('disabled_parameter'):
                 node.config.get('normalized', node.config)['disabled'] = False
@@ -875,6 +878,8 @@ class ReadablePythonGenerator:
                     body, outputs = lower_python_script(saved_python_script(config), arguments, self.current_constants, self.linker)
                 else:
                     body = lower_io(node.tool_type, config, next(iter(arguments.values()), None), self)
+                if node.tool_type == "Summarize":
+                    config["sort_groups"] = sort_summary_groups
                 if body is None:
                     body = lower_tabular(self, node.tool_type, config, next(iter(arguments.values()), None))
                 if body is None:

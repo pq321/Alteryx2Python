@@ -12,7 +12,7 @@ def lower_reshape(compiler, kind, config, frame):
         keys = config.get('key_fields', [])
         configured = config.get('data_fields', [])
         fields = [field['field'] for field in configured if field.get('selected') and field['field'] != '*Unknown']
-        required = keys if str(config.get('error_warn', '')).lower() == 'warn' else [*keys, *fields]
+        required = keys if str(config.get('error_warn', '')).lower() in {'warn', 'ignore'} else [*keys, *fields]
         validate = compiler.linker.function(ensure_fields_exist)
         lines = [f'{validate}({frame}, {pformat(required, width=75)})'] if required else []
         select_fields = compiler.linker.function(transpose_fields)

@@ -46,6 +46,12 @@ def test_expression_evaluates_filter_functions_and_boolean_logic():
     assert eval_expr('REGEX_Replace([FieldKey], "[^A-Za-z0-9_]", "_")', row) == "result_name"
 
 
+def test_expression_accepts_symbolic_boolean_operators():
+    assert eval_expr("True||False&&[Missing]>0", {}) is True
+    assert eval_expr('IF !IsEmpty(Begin)&&!IsEmpty(Dash) THEN "range||" ELSE "" ENDIF',
+                     {"Begin": "3", "Dash": "+"}) == "range||"
+
+
 def test_expression_evaluates_mifid_reshape_functions():
     assert eval_expr('Replace([_CurrentField_], "result_exceptions_0_", "")', {"_CurrentField_": "result_exceptions_0_assetClass"}) == "assetClass"
     assert eval_expr('PadLeft(ToString([OutputOrder]), 3, "0") + "_" + [TargetField]', {"OutputOrder": 7, "TargetField": "Report_Status"}) == "007_Report_Status"

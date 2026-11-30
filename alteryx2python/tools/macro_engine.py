@@ -173,12 +173,11 @@ def execute_static_macro(
         raise ToolUnavailableError("Combined batch/iterative macro mode is unsupported")
     if batch is not None:
         controls = [q for q in question_manifest(root) if q.kind == "ControlParam"]
-        if len(controls) != 1:
-            raise ToolUnavailableError(
-                "Local batch profile requires exactly one ControlParam"
-            )
-        control = controls[0]
-        default_control_anchor = "Control" if "Control" in inputs else control.name
+        if not controls:
+            raise ToolUnavailableError("Batch macro requires at least one ControlParam")
+        if values.pop("BatchMacroGroupBy", ""):
+            raise ToolUnavailableError("Batch macro group-by bindings are unsupported")
+        default_control_anchor = controls[0].name if len(controls) == 1 and "Control" not in inputs else "Control"
         control_anchor = config.get("control_anchor", default_control_anchor)
         control_frame = inputs.get(control_anchor)
         if control_frame is None:
@@ -190,15 +189,21 @@ def execute_static_macro(
                 raise ValueError("Malformed ControlParams field mapping")
             if marker:
                 bindings[name] = field_name
-        field = config.get("control_field", bindings.get(control.name, values.get(control.name)))
-        if field is None and len(control_frame.columns) == 1:
-            field = control_frame.columns[0]
-        if field not in control_frame:
-            raise ValueError("Batch macro requires a valid control_field")
+        control_fields = {}
+        for control in controls:
+            field = bindings.get(control.name, values.pop(control.name, None))
+            if len(controls) == 1:
+                field = config.get("control_field", field)
+                if field is None and len(control_frame.columns) == 1:
+                    field = control_frame.columns[0]
+            if field not in control_frame:
+                raise ValueError(f"Batch macro requires a valid control field for {control.name}")
+            control_fields[control.name] = field
         data = {key: value for key, value in inputs.items() if key != control_anchor}
         collected = {}
-        for value in control_frame[field]:
-            result = once(data, {**values, control.name: value})
+        selected = control_frame[list(control_fields.values())]
+        for row in selected.itertuples(index=False, name=None):
+            result = once(data, {**values, **dict(zip(control_fields, row))})
             for name, frame in result.items():
                 collected.setdefault(name, []).append(frame)
         if not collected:

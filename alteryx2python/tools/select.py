@@ -75,6 +75,17 @@ def _convert_series(series: pd.Series, dtype: str | None, size=None) -> pd.Serie
     return coerce_field(series, dtype, size)
 
 
+def _projection_order(input_columns, selected_fields, output_columns):
+    renames = {field["source"]: field.get("rename", field["source"]) for field in selected_fields}
+    return [renames.get(name, name) for name in input_columns if renames.get(name, name) in output_columns]
+
+
+def _preserves_cast_order(order_changed, selected):
+    return (order_changed is False and bool(selected)
+            and all(field.get("forced") and field.get("rename", field["source"]) == field["source"]
+                    for field in selected))
+
+
 def select_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
@@ -109,6 +120,9 @@ def select_tool(
         )
     output_fields = [{"source": name, "rename": name, "dtype": None} for name in output_names]
     _validate_unique_output_names(output_fields)
+    if _preserves_cast_order(config.get("order_changed"), selected_explicit_fields):
+        output_names = _projection_order(input_frame.columns, selected_explicit_fields, output_columns)
+        output_columns = {name: output_columns[name] for name in output_names}
 
     output_frame = _order_output_frame(
         pd.DataFrame(output_columns, index=input_frame.index),

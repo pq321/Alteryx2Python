@@ -1,0 +1,46 @@
+[
+  {
+    "id": "imputation-mean-null",
+    "macro": "Imputation_v3.yxmc",
+    "columns": ["Trade", "Price", "Size"],
+    "rows": [["A", 10.5, 100], ["B", null, 200], ["C", 30.5, null], ["D", 20.5, 300]],
+    "values": {
+      "listbox Select Incoming Fields": "\"Price\",\"Size\"",
+      "radio Null Value": "True",
+      "radio Mean": "True",
+      "checkbox Impute Indicator": "False",
+      "checkbox Imputed Values Separate Field": "False"
+    }
+  },
+  {
+    "id": "imputation-median-separate",
+    "macro": "Imputation_v3.yxmc",
+    "columns": ["Trade", "Price", "Size"],
+    "rows": [["A", 10.5, 100], ["B", null, 200], ["C", 30.5, null], ["D", 80.5, 300]],
+    "values": {
+      "listbox Select Incoming Fields": "\"Price\"",
+      "radio Null Value": "True",
+      "radio Mean": "False",
+      "radio Median": "True",
+      "checkbox Impute Indicator": "True",
+      "checkbox Imputed Values Separate Field": "True"
+    }
+  },
+  {
+    "id": "imputation-constant-sentinel",
+    "macro": "Imputation_v3.yxmc",
+    "columns": ["Trade", "Price", "Size"],
+    "rows": [["A", 10.5, 100], ["B", -1, 200], ["C", 30.5, null], ["D", null, 300]],
+    "values": {
+      "listbox Select Incoming Fields": "\"Price\"",
+      "radio Null Value": "False",
+      "radio User Specified Replace From Value": "True",
+      "updown User Replace Value": "-1",
+      "radio Mean": "False",
+      "radio User Specified Replace With Value": "True",
+      "updown User Replace With Value": "12",
+      "checkbox Impute Indicator": "False",
+      "checkbox Imputed Values Separate Field": "False"
+    }
+  }
+]

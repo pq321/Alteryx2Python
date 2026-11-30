@@ -23,6 +23,7 @@ def parse_multifieldformula_config(raw_config: dict[str, Any]) -> ToolParserResu
         normalized_config={
             "field_type": text(raw_config.get("FieldType"), ""),
             "fields": fields,
+            "fields_configured": "Fields" in raw_config,
             "copy_output": _bool_value(raw_config.get("CopyOutput")),
             "new_field_add_on": text(raw_config.get("NewFieldAddOn"), ""),
             "new_field_add_on_pos": text(raw_config.get("NewFieldAddOnPos"), "Suffix"),

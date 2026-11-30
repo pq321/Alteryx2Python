@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import pandas as pd
 
@@ -11,12 +12,25 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 
 
-def _selected_fields(frame: pd.DataFrame, config: dict[str, Any]) -> list[str]:
-    configured = [str(field) for field in config.get("fields", [])]
-    explicit = [field for field in configured if field != "*Unknown" and field in frame.columns]
+def _matching_fields(columns, configured):
+    explicit = [field for field in configured if field != "*Unknown" and field in columns]
     if "*Unknown" in configured:
-        explicit.extend(column for column in frame.columns if column not in explicit)
-    return explicit or list(frame.columns)
+        explicit.extend(column for column in columns if column not in explicit)
+    return explicit
+
+
+def selected_batch_fields(payload, bypass, columns):
+    if payload == bypass:
+        return []
+    root = ET.fromstring("<Fields>" + payload + "</Fields>")
+    fields = [field.get("name") for field in root.findall("Field")
+              if field.get("selected", "True").lower() != "false"]
+    return _matching_fields(columns, fields)
+
+
+def _selected_fields(frame: pd.DataFrame, config: dict[str, Any]) -> list[str]:
+    explicit = _matching_fields(frame.columns, [str(field) for field in config.get("fields", [])])
+    return explicit if config.get("fields_configured") else explicit or list(frame.columns)
 
 
 def _output_field_name(field: str, config: dict[str, Any]) -> str:

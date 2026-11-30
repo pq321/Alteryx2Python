@@ -76,6 +76,7 @@ class LoopMacroSpec:
     parameters: list[dict[str, Any]] = field(default_factory=list)
     parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] = field(default_factory=dict)
     control_param: str | None = None
+    control_parameters: tuple[str, ...] = ()
     control_anchor: str | None = None
     output_mode: str = "AllSame"
     output_columns: dict[str, list[str]] = field(default_factory=dict)
@@ -375,6 +376,7 @@ class _IROptimizer:
         parameter_bindings: list[dict[str, Any]] | None = None,
         parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] | None = None,
         macro_stack: tuple[str, ...] = (),
+        macro_keys: set[str] | None = None,
         runtime_facts: dict[str, Any] | None = None,
     ) -> None:
         from alteryx2python.runtime.app_config import prepare_workflow
@@ -399,6 +401,7 @@ class _IROptimizer:
             for node in self.workflow.nodes
         }
         self._macro_stack = macro_stack
+        self._macro_keys = set() if macro_keys is None else macro_keys
         self.runtime_facts: dict[str, Any] = runtime_facts or {}
 
     def _record_elimination(self, old_id: str, target_id: str | None, status: str, reason: str) -> None:
@@ -411,11 +414,22 @@ class _IROptimizer:
                 info["target_node_id"] = target_id
 
     def run(self) -> OptimizationResult:
+        from alteryx2python.runtime.scheduling import disabled_union_inputs
+
+        dynamic_containers = {
+            node.node_id for node in self.workflow.nodes if node.metadata.get("disabled_parameter")
+        }
+        ignored = disabled_union_inputs(self.workflow.nodes, self.workflow.edges, dynamic_containers=dynamic_containers)
+        self.workflow.edges = [edge for edge in self.workflow.edges if edge.edge_id not in ignored]
+        self._prune_static_detours()
         self._classify_and_process_macros()
+        self._prune_static_detours()
+        self._bind_static_replacements()
         self._fold_single_row_parameter_tables()
         for _ in range(4):
             changed = False
             changed |= self._prune_noop_and_dead_branches()
+            changed |= self._collapse_count_fallbacks()
             changed |= self._fuse_select_chains()
             changed |= self._fuse_formulas()
             changed |= self._prune_dead_columns()
@@ -432,6 +446,181 @@ class _IROptimizer:
             loop_macros=self.loop_macros,
             provenance=self.provenance,
         )
+
+    def _bind_static_replacements(self) -> None:
+        from alteryx2python.generator.static_rules import private_rule_table, single_replacement_expression
+
+        replacements = [node for node in self.workflow.nodes if node.tool_type == "DynamicReplace"]
+        if not replacements:
+            return
+        by_id = {node.node_id: node for node in self.workflow.nodes}
+        incoming: dict[str, list[EdgeIR]] = {}
+        outgoing: dict[str, list[EdgeIR]] = {}
+        for edge in self.workflow.edges:
+            incoming.setdefault(edge.target_node_id, []).append(edge)
+            outgoing.setdefault(edge.source_node_id, []).append(edge)
+        dynamic = {binding["node_id"] for binding in self.parameter_bindings}
+        dynamic.update(node_id for node_id, _ in self.parameter_expressions)
+
+        removed = set()
+        for node in replacements:
+            consumers = outgoing.get(node.node_id, [])
+            if node.node_id in dynamic or not consumers or any(edge.source_anchor != "Output" for edge in consumers):
+                continue
+            routes = incoming.get(node.node_id, [])
+            if len(routes) != 2 or {edge.target_anchor for edge in routes} != {"Input", "Expressions"}:
+                continue
+            rules = next(edge for edge in routes if edge.target_anchor == "Expressions")
+            evaluation = private_rule_table(
+                rules, by_id, incoming, outgoing, dynamic, lambda candidate: _container_scope(candidate, by_id)
+            )
+            if evaluation is None:
+                continue
+            table, producers = evaluation
+            replacement = single_replacement_expression(table, _norm_cfg(node))
+            if replacement is None:
+                continue
+            expression, assignment = replacement
+            upstream = by_id[next(edge.source_node_id for edge in routes if edge.target_anchor == "Input")]
+            columns = _known_output_columns(upstream, by_id, incoming) or set()
+            if upstream.tool_type == "RecordID":
+                columns.add(str(_norm_cfg(upstream).get("field_name", "RecordID")))
+            if not {name.casefold() for name in _referenced_fields(expression)} <= {name.casefold() for name in columns}:
+                continue
+            node.tool_type = node.tool_name = "Formula"
+            node.input_anchors = [AnchorIR("Input", "input")]
+            node.output_anchors = [AnchorIR("Output", "output")]
+            _set_norm_cfg(node, {"formula_fields": [assignment]})
+            for producer in producers:
+                removed.add(producer)
+                self._record_elimination(producer, node.node_id, "eliminated", "bound_static_replacement_rule")
+        if removed:
+            self.workflow.nodes = [node for node in self.workflow.nodes if node.node_id not in removed]
+            self.workflow.edges = [edge for edge in self.workflow.edges if edge.source_node_id not in removed]
+            _rebuild_edge_lists(self.workflow)
+
+    def _collapse_count_fallbacks(self) -> bool:
+        """Replace a private ordered Count-or-zero prefix with one row count."""
+        from alteryx2python.runtime.executor import _edge_connection_name
+
+        by_id = {node.node_id: node for node in self.workflow.nodes}
+        incoming: dict[str, list[EdgeIR]] = {}
+        outgoing: dict[str, list[EdgeIR]] = {}
+        for edge in self.workflow.edges:
+            incoming.setdefault(edge.target_node_id, []).append(edge)
+            outgoing.setdefault(edge.source_node_id, []).append(edge)
+        dynamic = {binding["node_id"] for binding in self.parameter_bindings}
+        dynamic.update(node_id for node_id, _ in self.parameter_expressions)
+        removed: set[str] = set()
+        rewrites: dict[str, str] = {}
+
+        for sample in self.workflow.nodes:
+            cfg = _norm_cfg(sample)
+            sample_edges = incoming.get(sample.node_id, [])
+            if (sample.tool_type != "Sample" or cfg.get("mode") != "First" or cfg.get("n") != 1
+                    or cfg.get("group_fields") or len(sample_edges) != 1
+                    or sample_edges[0].target_anchor != "Input" or sample_edges[0].source_anchor != "Output"):
+                continue
+            union = by_id[sample_edges[0].source_node_id]
+            union_cfg = _norm_cfg(union)
+            branches = incoming.get(union.node_id, [])
+            connections = {_edge_connection_name(edge): edge for edge in branches}
+            order = union_cfg.get("output_order", [])
+            if (union.tool_type != "Union" or len(branches) != 2 or len(order) != 2
+                    or set(order) != connections.keys() or not union_cfg.get("set_output_order")
+                    or any(edge.target_anchor != "Input" or edge.source_anchor != "Output" for edge in branches)
+                    or len(outgoing.get(union.node_id, [])) != 1):
+                continue
+            count, zero = (by_id[connections[name].source_node_id] for name in order)
+            nodes = (sample, union, count, zero)
+            if any(node.node_id in dynamic or node.node_id in removed or _container_scope(node, by_id)
+                   for node in nodes):
+                continue
+            if any(node.metadata.get("ordered_macro_outputs") for node in nodes):
+                continue
+            fields = _norm_cfg(count).get("summarize_fields", [])
+            if (count.tool_type != "Summarize" or len(fields) != 1 or fields[0].get("action") != "Count"
+                    or len(incoming.get(count.node_id, [])) != 1
+                    or zero.tool_type != "TextInput" or incoming.get(zero.node_id)
+                    or len(outgoing.get(zero.node_id, [])) != 1):
+                continue
+            name = fields[0].get("rename") or fields[0].get("field")
+            if not name:
+                continue
+            zero_cfg = _norm_cfg(zero)
+            if zero_cfg.get("fields") != [name] or zero_cfg.get("rows") != [["0"]]:
+                continue
+            if union_cfg.get("mode") != "Manual" or union_cfg.get("manual_inputs") != {
+                connection: [{"name": name, "column": 1}] for connection in order
+            }:
+                continue
+            schemas = (count.expected_output_schema, union.expected_output_schema, sample.expected_output_schema)
+            if any(schema and [(field.get("name"), field.get("type")) for field in schema.get("fields", [])]
+                   != [(name, "Int64")] for schema in schemas):
+                continue
+            if len(outgoing.get(count.node_id, [])) != 1:
+                continue
+            count.expected_output_schema = deepcopy(sample.expected_output_schema or union.expected_output_schema)
+            _set_norm_cfg(count, {**_norm_cfg(count), "_ordered_count_fallback": True})
+            rewrites[sample.node_id] = count.node_id
+            for node in (zero, union, sample):
+                removed.add(node.node_id)
+                self._record_elimination(node.node_id, count.node_id, "eliminated", "ordered_count_fallback")
+
+        if not removed:
+            return False
+        self.workflow.nodes = [node for node in self.workflow.nodes if node.node_id not in removed]
+        self.workflow.edges = [
+            replace(edge, source_node_id=rewrites[edge.source_node_id])
+            if edge.source_node_id in rewrites else edge
+            for edge in self.workflow.edges
+            if edge.target_node_id not in removed and (edge.source_node_id not in removed or edge.source_node_id in rewrites)
+        ]
+        return True
+
+    def _prune_static_detours(self) -> None:
+        from alteryx2python.runtime.scheduling import detour_exclusions
+
+        dynamic = {b["node_id"] for b in self.parameter_bindings}
+        dynamic.update(node_id for node_id, _ in self.parameter_expressions)
+        by_id = {node.node_id: node for node in self.workflow.nodes}
+        inactive, unreachable = detour_exclusions(self.workflow.nodes, self.workflow.edges, dynamic_detours=dynamic)
+        if not inactive:
+            return
+        # Boundary and container nodes still have observable topology. Keep
+        # their enclosing structure when a branch ends at such a node.
+        protected = {n.node_id for n in self.workflow.nodes
+                     if n.tool_type in {"MacroOutput", "ToolContainer", "ControlContainer"}}
+        blocked = unreachable & protected
+        if blocked:
+            return
+        self.workflow.edges = [
+            edge for edge in self.workflow.edges
+            if edge.source_node_id not in unreachable and edge.target_node_id not in unreachable
+            and (edge.source_node_id, edge.source_anchor) not in inactive
+        ]
+        for node_id in unreachable:
+            self._record_elimination(node_id, None, "eliminated", "inactive_detour_branch")
+        for node in self.workflow.nodes:
+            if node.node_id in unreachable or node.node_id in dynamic or node.tool_type not in {"Detour", "DetourEnd"}:
+                continue
+            incoming = [edge for edge in self.workflow.edges if edge.target_node_id == node.node_id]
+            if len(incoming) != 1:
+                continue
+            upstream = incoming[0]
+            if _container_scope(node, by_id) != _container_scope(by_id[upstream.source_node_id], by_id):
+                continue
+            if node.metadata.get("ordered_macro_outputs"):
+                continue
+            self.workflow.edges = [
+                replace(edge, source_node_id=upstream.source_node_id, source_anchor=upstream.source_anchor)
+                if edge.source_node_id == node.node_id else edge
+                for edge in self.workflow.edges if edge.target_node_id != node.node_id
+            ]
+            unreachable.add(node.node_id)
+            self._record_elimination(node.node_id, upstream.source_node_id, "eliminated", "static_detour_passthrough")
+        self.workflow.nodes = [node for node in self.workflow.nodes if node.node_id not in unreachable]
+        _rebuild_edge_lists(self.workflow)
 
     # ------------------------------------------------------------------
     # Pass 1: Macro classification, deduplication, and 1-call inlining
@@ -462,7 +651,7 @@ class _IROptimizer:
 
         reusable_key_by_path: dict[str, str] = {}
         loop_key_by_path: dict[str, str] = {}
-        used_keys: set[str] = set()
+        used_keys = self._macro_keys
 
         def allocate_key(stem: str) -> str:
             base = _slug(stem)
@@ -507,26 +696,30 @@ class _IROptimizer:
             # Case 1a: Batch or Iterative Macro -> LoopMacroSpec
             if batch_el is not None or iter_el is not None:
                 kind = "batch" if batch_el is not None else "iterative"
-                cache_sig = f"{path}::{kind}::{sorted((k, v) for k, v in caller_answers.items() if k != 'ControlParams')}"
+                control_names = tuple(q.name for q in question_manifest(root) if q.kind == "ControlParam")
+                if batch_el is not None and caller_answers.get("BatchMacroGroupBy"):
+                    raise UnsupportedLowering("Batch macro group-by bindings are unsupported")
+                static_answers = {k: v for k, v in caller_answers.items()
+                                  if k not in {"ControlParams", "BatchMacroGroupBy", *control_names}}
+                cache_sig = f"{path}::{kind}::{sorted(static_answers.items())}"
                 if cache_sig not in loop_key_by_path:
                     macro_key = allocate_key(path.stem)
                     parsed_child = XmlWorkflowParser().parse_xml(xml, path)
                     parsed_child.metadata["embedded_macros"] = embedded
                     if kind == "batch":
-                        controls = [q for q in question_manifest(root) if q.kind == "ControlParam"]
-                        if len(controls) != 1:
-                            raise UnsupportedLowering(f"Batch macro requires a single ControlParam: {path.name}")
-                        control_q = controls[0]
-                        static_answers = {k: v for k, v in caller_answers.items() if k not in {"ControlParams", control_q.name}}
-                        # Use dynamic parameter lowering for ControlParam when supported; otherwise prepare body
-                        prepared_child, param_exprs, param_specs = self._prepare_macro_body(
-                            parsed_child, static_answers, dynamic_questions=[control_q.name]
-                        )
+                        if not control_names:
+                            raise UnsupportedLowering(f"Batch macro has no ControlParam: {path.name}")
+                        from alteryx2python.generator.batch_fields import prepare_field_batch
+
+                        field_batch = prepare_field_batch(parsed_child, root, static_answers, control_names)
+                        prepared_child, param_exprs, param_specs = field_batch or prepare_parameters(
+                            parsed_child, static_answers, dynamic_questions=set(control_names))
                         opt_child = _IROptimizer(
                             prepared_child,
                             parameters=param_specs,
                             parameter_expressions=param_exprs,
                             macro_stack=(*self._macro_stack, str(path)),
+                            macro_keys=used_keys,
                         ).run()
                         self.reusable_macros.update(opt_child.reusable_macros)
                         self.loop_macros.update(opt_child.loop_macros)
@@ -548,7 +741,8 @@ class _IROptimizer:
                             output_anchors=output_names,
                             parameters=opt_child.parameters,
                             parameter_expressions=opt_child.parameter_expressions,
-                            control_param=control_q.name,
+                            control_param=control_names[0] if len(control_names) == 1 else None,
+                            control_parameters=control_names,
                             control_anchor=_norm_cfg(parent).get("control_anchor"),
                             output_mode=output_mode,
                             output_columns=output_columns,
@@ -563,6 +757,7 @@ class _IROptimizer:
                         opt_child = _IROptimizer(
                             prepared_child,
                             macro_stack=(*self._macro_stack, str(path)),
+                            macro_keys=used_keys,
                         ).run()
                         self.reusable_macros.update(opt_child.reusable_macros)
                         self.loop_macros.update(opt_child.loop_macros)
@@ -611,6 +806,7 @@ class _IROptimizer:
                             parameters=param_specs,
                             parameter_expressions=param_exprs,
                             macro_stack=(*self._macro_stack, str(path)),
+                            macro_keys=used_keys,
                         ).run()
                         macro_key = allocate_key(path.stem)
                         self.reusable_macros.update(opt_child.reusable_macros)
@@ -648,32 +844,11 @@ class _IROptimizer:
             opt_child = _IROptimizer(
                 prepared_child,
                 macro_stack=(*self._macro_stack, str(path)),
+                macro_keys=used_keys,
             ).run()
             self.reusable_macros.update(opt_child.reusable_macros)
             self.loop_macros.update(opt_child.loop_macros)
             self._inline_standard_macro(parent, opt_child.workflow, boundary_names, str(path))
-
-    def _prepare_macro_body(
-        self,
-        macro: WorkflowIR,
-        static_answers: dict[str, Any],
-        *,
-        dynamic_questions: list[str],
-    ) -> tuple[WorkflowIR, dict[tuple[str, tuple[Any, ...]], ExpressionNode], list[dict[str, Any]]]:
-        from alteryx2python.runtime.app_config import prepare_workflow
-        from alteryx2python.runtime.variables import bind_workflow_variables
-
-        # Try full dynamic parameter preparation first; if unsupported (e.g. ControlParam raw replace),
-        # keep a named ParameterExpression where literal probing applies or preserve Question token.
-        try:
-            return prepare_parameters(macro, static_answers)
-        except UnsupportedLowering:
-            prepared = bind_workflow_variables(prepare_workflow(macro, static_answers))
-            specs = [
-                {"name": name, "python_name": _slug(name), "kind": "TextBox", "default": "", "required": False, "choices": []}
-                for name in dynamic_questions
-            ]
-            return prepared, {}, specs
 
     def _inline_standard_macro(
         self,

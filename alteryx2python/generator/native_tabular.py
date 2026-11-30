@@ -224,8 +224,12 @@ def lower_tabular(compiler, kind, config, frame):
     if kind == 'Summarize':
         from alteryx2python.tools import summarize
         fields = config.get('summarize_fields', [])
+        sort_groups = config.get('sort_groups', True)
         if not fields:
             raise UnsupportedLowering('Summarize requires fields')
+        if config.get('_ordered_count_fallback'):
+            name = fields[0].get('rename') or fields[0]['field']
+            return [f'return pd.DataFrame({{{name!r}: [len({frame})]}}, dtype=object)']
         group_fields = [field for field in fields if field['action'] == 'GroupBy']
         measures = [field for field in fields if field['action'] != 'GroupBy']
         groups = [field['field'] for field in group_fields]
@@ -237,7 +241,7 @@ def lower_tabular(compiler, kind, config, frame):
             values = f'group[{column!r}]'
             numeric = f'pd.to_numeric({values}, errors="coerce")'
             operations = {'Sum': numeric + '.sum()', 'Avg': numeric + '.mean()', 'Median': numeric + '.median()',
-                          'StdDev': numeric + '.std()', 'Variance': numeric + '.var()', 'Count': f'int(len({values}))',
+                          'StdDev': numeric + '.std()', 'Variance': numeric + '.var()', 'Count': 'len(group)',
                           'CountNonNull': f'int({values}.count())', 'CountNull': f'int({values}.isna().sum())',
                           'Min': values + '.min()', 'Max': values + '.max()', 'GroupBy': f'group.iloc[0][{column!r}]',
                           'First': f'({values}.iloc[0] if len({values}) else None)', 'Last': f'({values}.iloc[-1] if len({values}) else None)'}
@@ -260,12 +264,13 @@ def lower_tabular(compiler, kind, config, frame):
         row = '{' + ', '.join(entries) + '}'
         if ordinary_keys:
             keys = config.get('_shared_group_keys') or repr(groups)
-            lines = [f'group_keys = {keys}', f'grouped = {frame}.groupby(group_keys, sort=False, dropna=False)']
+            lines = [f'group_keys = {keys}', f'grouped = {frame}.groupby(group_keys, sort={sort_groups}, dropna=False)']
             reserved = {'self', 'func', 'engine', 'engine_kwargs'}
             if (measures and reserved.isdisjoint(columns[len(groups):])
                     and all(field['action'] in {'Sum', 'Count'} for field in measures)):
                 aggregations = {field.get('rename') or field['field']:
-                                (field['field'], {'Sum': 'sum', 'Count': 'size'}[field['action']])
+                                (groups[0] if field['action'] == 'Count' else field['field'],
+                                 {'Sum': 'sum', 'Count': 'size'}[field['action']])
                                 for field in measures}
                 sums = [field['field'] for field in measures if field['action'] == 'Sum']
                 # Restrict pandas reductions to types that preserve the Phase 1 values and dtypes.
@@ -289,7 +294,11 @@ def lower_tabular(compiler, kind, config, frame):
             ]
         if groups:
             names = list(dict.fromkeys(columns))
-            return [f'return pd.DataFrame([{row} for _, group in {frame}.groupby({groups!r}, sort=False, dropna=False)], columns={names!r})']
+            grouped = f'{frame}.groupby({groups!r}, sort={sort_groups}, dropna=False)'
+            return [f'return pd.DataFrame([{row} for _, group in {grouped}], columns={names!r})']
+        if all(field['action'] == 'Count' for field in fields):
+            return [f'if {frame}.empty:', f'    return pd.DataFrame(columns={columns!r})',
+                    f'group = {frame}', f'return pd.DataFrame([{row}])']
         return [f'group = {frame}', f'return pd.DataFrame([{row}])']
     if kind == 'TextToColumns':
         from alteryx2python.tools.texttocolumns import _delimiter_pattern, imported_split_options, split_imported_field

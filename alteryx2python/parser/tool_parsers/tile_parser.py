@@ -16,7 +16,9 @@ def parse_tile_config(raw_config: dict[str, Any]) -> ToolParserResult:
     if method == "EqualRecords":
         config = child(raw_config, "EqualRecords")
         normalized["num_tiles"] = int(attributes(config.get("NumTiles")).get("value", "1"))
-        normalized["sort_field"] = text(config.get("EqualRecordsGroupField"))
+        normalized["sort_field"] = text(config.get("EqualRecordsSortField"))
+        if "EqualRecords" in raw_config:
+            normalized["equal_records_group_field"] = text(config.get("EqualRecordsGroupField"))
     elif method == "EqualSum":
         config = child(raw_config, "EqualSum")
         normalized["sum_field"] = text(config.get("SumField"))

@@ -13,6 +13,10 @@ from alteryx2python.engine_variables import engine_constants, TEMP_TOKEN
 
 ACTIVE_VARIABLES = ContextVar('alteryx_workflow_variables', default={})
 TOKEN = re.compile(r'(?<!\[)%((?i:Engine|User|Global|Question))\.([^%]+)%')
+EXPRESSION_KEYS = {
+    "Expression", "expression", "Filter", "filter",
+    "MessageExpression", "message_expression", "DefaultAnnotationText",
+}
 
 
 def workflow_variables(workflow, overrides=None):
@@ -38,6 +42,23 @@ def workflow_variables(workflow, overrides=None):
                 raise ValueError(f'Duplicate workflow constant: {key}')
             values[key] = value
     values.update({'Question.' + name: value for name, value in workflow.metadata.get('answers', {}).items()})
+    if workflow.source_xml and workflow.metadata.get('answers'):
+        from alteryx2python.runtime.app_config import question_manifest
+
+        names = {question.node_id: question.name for question in question_manifest(root)}
+        for connection in root.findall('./Connections/Connection'):
+            alias = connection.get('name', '')
+            origin = connection.find('Origin')
+            target = connection.find('Destination')
+            if not alias.startswith('Question.') or origin is None or target is None:
+                continue
+            if origin.get('Connection') != 'Question' or target.get('Connection') != 'Question':
+                continue
+            source = 'Question.' + names.get(origin.get('ToolID'), '')
+            if source in values:
+                if alias in values and values[alias] != values[source]:
+                    raise ValueError(f'Conflicting workflow question alias: {alias}')
+                values[alias] = values[source]
     for name, value in (overrides or {}).items():
         if name not in values:
             raise ValueError(f'Unknown workflow constant override: {name}')
@@ -47,19 +68,28 @@ def workflow_variables(workflow, overrides=None):
     return values
 
 
-def resolve_variable_tokens(value, variables):
+def resolve_variable_tokens(value, variables, *, preserve_quoted_question=False):
     if isinstance(value, str):
         def replace(match):
             name = match.group(1).title() + '.' + match.group(2)
             if name not in variables:
+                before = value[match.start() - 1:match.start()]
+                after = value[match.end():match.end() + 1]
+                if preserve_quoted_question and name.startswith("Question.") and before in {"'", '"'} and before == after:
+                    return match.group(0)
                 raise ValueError(f'Unresolved workflow variable: {name}')
             return str(variables[name])
         value = TOKEN.sub(replace, value)
         return TEMP_TOKEN.sub(lambda match: str(variables['Engine.TempFilePath']), value)
     if isinstance(value, list):
-        return [resolve_variable_tokens(item, variables) for item in value]
+        return [resolve_variable_tokens(item, variables, preserve_quoted_question=preserve_quoted_question) for item in value]
     if isinstance(value, dict):
-        return {key: resolve_variable_tokens(item, variables) for key, item in value.items()}
+        return {
+            key: resolve_variable_tokens(
+                item, variables, preserve_quoted_question=preserve_quoted_question or key in EXPRESSION_KEYS
+            )
+            for key, item in value.items()
+        }
     return value
 
 

@@ -395,11 +395,6 @@ class SourceLinker:
                                 linker.digests['native_input_datacleansing'] = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
                                 return value
                     raise UnsupportedLowering('DataCleansing requires a connected Input2 or Input anchor')
-                if module == 'joinmultiple' and function.__name__ == '_ordered_inputs' and node.args and isinstance(node.args[0], ast.Dict):
-                    entries = [(ast.literal_eval(key), value) for key, value in zip(node.args[0].keys, node.args[0].values)]
-                    linker.digests['native_input_joinmultiple'] = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
-                    return ast.List(elts=[ast.Tuple(elts=[ast.Constant(key), value], ctx=ast.Load())
-                                          for key, value in sorted(entries, key=lambda pair: (pair[0] != 'Input', pair[0]))], ctx=ast.Load())
                 signature = inspect.signature(function)
                 if any(arg.kind in (arg.VAR_POSITIONAL, arg.VAR_KEYWORD) for arg in signature.parameters.values()):
                     return node

@@ -241,6 +241,32 @@ def test_seven_question_app_compiles_once_and_runs_all_configs_without_recompila
         assert _read_csv(actual_dir / "report.csv") == _read_csv(expected_dir / "report.csv")
 
 
+@pytest.mark.parametrize("amp,expected", [(False, ["A", "B"]), (True, ["B", "A"])])
+def test_summarize_group_order_follows_workflow_engine(tmp_path, amp, expected):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["key", "amount"], [["B", "3"], ["A", "1"], ["B", "2"]])
+    summary = builder.add_summarize([("key", "GroupBy", "key"), ("amount", "Sum", "total")])
+    sink = builder.add_csv_output("summary.csv")
+    builder.connect(source, summary)
+    builder.connect(summary, sink)
+    xml = builder.render().replace(
+        "</Properties></AlteryxDocument>",
+        f'<RunWithE2 value="{amp}" /></Properties></AlteryxDocument>',
+    )
+    workflow = XmlWorkflowParser().parse_xml(xml, tmp_path / "workflow.yxmd")
+
+    result = run_workflow_graph(workflow, WorkflowContext(), target_node_ids={str(summary)})
+    assert result.node_results[str(summary)].outputs["Output"]["key"].tolist() == expected
+
+    ModularPackageGenerator().generate(workflow).write(tmp_path / "package")
+    process = subprocess.run(
+        [sys.executable, "-m", "package", "--output-dir", "phase2"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert process.returncode == 0, process.stderr
+    assert [row[0] for row in _read_csv(tmp_path / "phase2" / "summary.csv")[1:]] == expected
+
+
 def test_multirow_reference_table_and_user_variable_and_summarize_sort(tmp_path: Path):
     xml = """<?xml version="1.0"?>
 <AlteryxDocument yxmdVer="2025.1">
@@ -481,6 +507,50 @@ def test_generated_batch_uses_declared_output_mode(tmp_path, monkeypatch, mode):
         expected = (pd.DataFrame({"left": [1, 2]}) if mode == "AutoByPosition" else
                     pd.DataFrame({"left": [1.0, None], "right": [None, 2.0]}))
         pd.testing.assert_frame_equal(result, expected)
+
+
+def test_generated_batch_bindings_use_each_control_from_the_same_row(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from xml.etree import ElementTree as ET
+
+    examples = Path(__file__).resolve().parents[2] / "examples" / "cli"
+    macro = ET.parse(examples / "BatchFactor.yxmc")
+    runtime = macro.find("Properties/RuntimeProperties")
+    questions = runtime.find("Questions/Question/Questions")
+    second = deepcopy(questions.find("Question"))
+    second.find("Name").text = "offset"
+    second.find("Default").text = "0"
+    second.find("ToolId").set("value", "6")
+    questions.append(second)
+    actions = runtime.find("Actions/NoCondition/True")
+    update = deepcopy(actions.find("Action"))
+    update.find("Variable").text = "offset"
+    update.find("ReplaceText").text = "OFFSET"
+    actions.append(update)
+    macro.find(".//FormulaField").set("expression", "[x] * FACTOR + OFFSET")
+    macro.write(tmp_path / "BatchFactor.yxmc", encoding="utf-8")
+
+    caller = ET.parse(examples / "batch-macro.yxmd")
+    caller.find(".//Value[@name='ControlParams']").text = "factor=coeff\noffset=increment"
+    control = caller.find(".//Node[@ToolID='3']/Properties/Configuration")
+    ET.SubElement(control.find("Fields"), "Field", name="increment")
+    for row, value in zip(control.findall("Data/r"), ["7", "9"]):
+        ET.SubElement(row, "c").text = value
+    path = tmp_path / "caller.yxmd"
+    caller.write(path, encoding="utf-8")
+
+    workflow = XmlWorkflowParser().parse(path)
+    expected = run_workflow_graph(workflow, WorkflowContext()).node_results["2"].outputs["Output"]
+    package = tmp_path / "multi_control"
+    ModularPackageGenerator().generate(workflow).write(package)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module("multi_control.macros.batchfactor")
+    actual = module.run_batchfactor_batch(
+        pd.DataFrame({"coeff": [3, 4], "increment": [7, 9]}),
+        pd.DataFrame({"x": [2, 5]}),
+        control_fields={"factor": "coeff", "offset": "increment"},
+    )
+    assert actual["y"].tolist() == expected["y"].tolist() == [13, 22, 17, 29]
 
 
 def test_declared_truncation_applies_when_the_same_package_receives_new_data(tmp_path: Path, monkeypatch):

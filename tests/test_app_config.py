@@ -107,6 +107,51 @@ def test_conditions_formula_and_raw_xml_actions():
     assert configured.find(".//FormulaField").get("expression") == "[x] - 1"
 
 
+@pytest.mark.parametrize("answer", [["Desk", "Region"], 'Desk" /><Field name="Region'])
+def test_raw_xml_action_serializes_custom_list_and_preserves_expression_suffix(answer):
+    root = ET.fromstring(
+        """<AlteryxDocument>
+        <Nodes><Node ToolID="1"><Properties><Configuration><Fields /></Configuration></Properties></Node></Nodes>
+        <Properties><RuntimeProperties>
+          <Questions><Question><Type>ListBox</Type><Name>Groups</Name>
+            <Multiple value="True"/><Multiple_Custom value="True"/>
+            <Multiple_Separator>" /&gt;&lt;Field name="</Multiple_Separator>
+          </Question></Questions>
+          <Actions><NoCondition><True><Action><Type>UpdateRawXml</Type>
+            <Expression>IF IsEmpty([Groups]) THEN '' ELSE '&lt;Field name="' + [Groups] + '"/&gt;' ENDIF
+              + '&lt;Field name="Total"/&gt;'</Expression><Destination>1/Fields</Destination>
+          </Action></True></NoCondition></Actions>
+        </RuntimeProperties></Properties>
+        </AlteryxDocument>"""
+    )
+    configured, bound = configure_workflow(root, {"Groups": answer})
+    assert bound["Groups"] == ["Desk", "Region"]
+    assert [field.get("name") for field in configured.findall(".//Fields/Field")] == ["Desk", "Region", "Total"]
+    assert configured.findtext(".//Question/Default") == 'Desk" /><Field name="Region'
+
+    configured, _ = configure_workflow(root)
+    assert [field.get("name") for field in configured.findall(".//Fields/Field")] == ["Total"]
+
+
+@pytest.mark.parametrize("enabled,expected", [(True, "enabled"), (False, "disabled")])
+def test_numbered_checkbox_action_supports_boolean_and_text_contexts(enabled, expected):
+    root = ET.fromstring(
+        """<AlteryxDocument><Nodes><Node ToolID="1"><Properties>
+        <Configuration><Value /></Configuration></Properties></Node></Nodes>
+        <Connections><Connection name="#1"><Origin ToolID="2" Connection="Question"/>
+        <Destination ToolID="3" Connection="Question"/></Connection></Connections>
+        <Properties><RuntimeProperties>
+          <Questions><Question><Type>BooleanGroup</Type><Name>Enabled</Name><ToolId value="2"/></Question></Questions>
+          <Actions><NoCondition><True><Action><Type>UpdateValueFormula</Type><ToolId value="3"/>
+            <Expression>IF [#1] AND [#1] == "True" THEN "enabled" ELSE "disabled" ENDIF</Expression>
+            <Destination>1/Value</Destination>
+          </Action></True></NoCondition></Actions>
+        </RuntimeProperties></Properties></AlteryxDocument>"""
+    )
+    configured, _ = configure_workflow(root, {"Enabled": enabled})
+    assert configured.findtext(".//Configuration/Value") == expected
+
+
 def test_installed_macro_questions_and_action_shape():
     source = Path("D:/Alteryx/bin/RuntimeData/Macros/SelectRecords.yxmc")
     if not source.exists():

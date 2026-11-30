@@ -1,0 +1,137 @@
+[
+  {
+    "id": "weightedavg_ungrouped",
+    "macro": "WeightedAvg.yxmc",
+    "columns": [
+      "Desk",
+      "Region",
+      "Amount",
+      "Weight"
+    ],
+    "rows": [
+      [
+        "EQ",
+        "CH",
+        "10.5",
+        "2"
+      ],
+      [
+        "FX",
+        "US",
+        "30.5",
+        "3"
+      ],
+      [
+        "EQ",
+        "CH",
+        "100.5",
+        ""
+      ]
+    ],
+    "values": {
+      "Value": "Amount",
+      "Weight": "Weight",
+      "OutputFieldName": "WeightedAverage",
+      "GroupFields": ""
+    }
+  },
+  {
+    "id": "weightedavg_one_group",
+    "macro": "WeightedAvg.yxmc",
+    "columns": [
+      "Desk",
+      "Region",
+      "Amount",
+      "Weight"
+    ],
+    "rows": [
+      [
+        "FX",
+        "US",
+        "30.5",
+        "3"
+      ],
+      [
+        "EQ",
+        "CH",
+        "10.5",
+        "2"
+      ],
+      [
+        "FX",
+        "CH",
+        "40.5",
+        "1"
+      ],
+      [
+        "EQ",
+        "US",
+        "100.5",
+        ""
+      ]
+    ],
+    "values": {
+      "Value": "Amount",
+      "Weight": "Weight",
+      "OutputFieldName": "DeskAverage",
+      "GroupFields": "Desk"
+    }
+  },
+  {
+    "id": "weightedavg_two_groups",
+    "macro": "WeightedAvg.yxmc",
+    "columns": [
+      "Desk",
+      "Region",
+      "Amount",
+      "Weight"
+    ],
+    "rows": [
+      [
+        "FX",
+        "US",
+        "30.5",
+        "3"
+      ],
+      [
+        "EQ",
+        "CH",
+        "10.5",
+        "2"
+      ],
+      [
+        "FX",
+        "CH",
+        "40.5",
+        "1"
+      ],
+      [
+        "FX",
+        "US",
+        "26.5",
+        "1"
+      ],
+      [
+        "EQ",
+        "CH",
+        "100.5",
+        ""
+      ],
+      [
+        "EQ",
+        "US",
+        "10.5",
+        "1"
+      ]
+    ],
+    "values": {
+      "Value": "Amount",
+      "Weight": "Weight",
+      "OutputFieldName": "DeskRegionAverage",
+      "GroupFields": "Desk\" action=\"GroupBy\"/><SummarizeField field=\"Region"
+    },
+    "baseline_values": {
+      "GroupFields": "Desk,Region"
+    }
+  }
+]

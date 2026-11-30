@@ -1,0 +1,23 @@
+[
+  {
+    "id": "cleanse_trim",
+    "macro": "Cleanse.yxmc",
+    "columns": ["Name", "Description", "Amount", "Big", "Empty"],
+    "rows": [[" Alice ", "ab-12", 10, 987654321012, null], [null, " Café  3 ", null, null, null], [null, null, null, null, null], ["東京", "xyz", -12, 876543210123, null]],
+    "values": {"List Box (11)": "\"Name\",\"Description\",\"Amount\",\"Big\",\"Empty\"", "Check Box (15)": true, "Check Box (84)": false, "Check Box (117)": false}
+  },
+  {
+    "id": "cleanse_defaults",
+    "macro": "Cleanse.yxmc",
+    "columns": ["Name", "Description", "Amount", "Big", "Empty"],
+    "rows": [[" Alice ", "ab-12", 10, 987654321012, null], [null, " Café  3 ", null, null, null], [null, null, null, null, null], ["東京", "xyz", -12, 876543210123, null]],
+    "values": {"List Box (11)": "\"Name\",\"Description\",\"Amount\",\"Big\",\"Empty\"", "Check Box (15)": true, "Check Box (84)": true, "Check Box (117)": true}
+  },
+  {
+    "id": "cleanse_remove_nulls",
+    "macro": "Cleanse.yxmc",
+    "columns": ["Name", "Description", "Amount", "Big", "Empty"],
+    "rows": [[" Alice ", "ab-12", 10, 987654321012, null], [null, " Café  3 ", null, null, null], [null, null, null, null, null], ["東京", "xyz", -12, 876543210123, null]],
+    "values": {"List Box (11)": "\"Name\",\"Description\",\"Amount\",\"Big\",\"Empty\"", "Check Box (135)": true, "Check Box (136)": true, "Check Box (15)": false, "Check Box (84)": false, "Check Box (117)": false}
+  }
+]

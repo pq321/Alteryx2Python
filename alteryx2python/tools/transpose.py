@@ -43,11 +43,12 @@ def transpose_tool(
         for field in config.get("data_fields", [])
         if isinstance(field, dict) and field.get("selected", False)
     ]
-    selected_data_field_set = set(selected_data_fields)
-    data_fields = [field for field in input_frame.columns if field in selected_data_field_set]
+    data_fields = transpose_fields(input_frame.columns, key_fields, config.get("data_fields", []))
     ensure_fields_exist(input_frame, key_fields)
-    missing_data_fields = [field for field in selected_data_fields if field not in input_frame.columns]
-    if missing_data_fields and str(config.get("error_warn", "")).lower() != "warn":
+    missing_data_fields = [
+        field for field in selected_data_fields if field != "*Unknown" and field not in input_frame.columns
+    ]
+    if missing_data_fields and str(config.get("error_warn", "")).lower() not in {"warn", "ignore"}:
         ensure_fields_exist(input_frame, missing_data_fields)
 
     rows: list[dict[str, Any]] = []

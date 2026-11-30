@@ -14,7 +14,7 @@ from alteryx2python.expressions.lexer import tokenize
 
 from alteryx2python.expressions.functions import FUNCTION_REGISTRY
 
-SUPPORTED_FUNCTIONS = frozenset(FUNCTION_REGISTRY)
+SUPPORTED_FUNCTIONS = frozenset(FUNCTION_REGISTRY) | {"IIF", "SWITCH"}
 
 
 class _ExpressionParser:
@@ -23,24 +23,15 @@ class _ExpressionParser:
         self.position = 0
 
     def parse(self):
-        if self._match_keyword("IF"):
-            return self._parse_if()
         node = self._parse_or()
         if self._peek() is not None:
             raise UnsupportedExpressionError(f"Unexpected expression token: {self._peek()}")
         return node
 
     def _parse_if(self):
-        condition = self._parse_or()
-        self._expect_keyword("THEN")
-        true_value = self._parse_or(stop_keywords={"ELSE", "ELSEIF"})
-        if self._match_keyword("ELSEIF"):
-            false_value = self._parse_if_tail()
-        else:
-            self._expect_keyword("ELSE")
-            false_value = self._parse_or(stop_keywords={"ENDIF"})
+        conditional = self._parse_if_tail()
         self._expect_keyword("ENDIF")
-        return ConditionalExpression(condition=condition, true_value=true_value, false_value=false_value)
+        return conditional
 
     def _parse_if_tail(self):
         condition = self._parse_or()
@@ -67,6 +58,20 @@ class _ExpressionParser:
 
     def _parse_comparison(self, stop_keywords: set[str] | None = None):
         node = self._parse_additive(stop_keywords)
+        negate_membership = [
+            token.upper() for token in self.tokens[self.position:self.position + 2]
+        ] == ["NOT", "IN"]
+        if negate_membership:
+            self._advance()
+        if self._match_keyword("IN", stop_keywords):
+            self._expect("(")
+            options = [self._parse_or()]
+            while self._peek() == ",":
+                self._advance()
+                options.append(self._parse_or())
+            self._expect(")")
+            membership = FunctionExpression("In", [node, *options])
+            return UnaryExpression("!", membership) if negate_membership else membership
         while self._peek() in {">", ">=", "<", "<=", "=", "==", "!="}:
             operator = self._advance()
             node = BinaryExpression(node, operator, self._parse_additive(stop_keywords))
@@ -97,6 +102,8 @@ class _ExpressionParser:
             raise UnsupportedExpressionError("Unexpected end of expression")
         if stop_keywords and token.upper() in stop_keywords:
             raise UnsupportedExpressionError(f"Unexpected expression terminator: {token}")
+        if self._match_keyword("IF"):
+            return self._parse_if()
         if token == "(":
             self._advance()
             node = self._parse_or()
@@ -136,6 +143,18 @@ class _ExpressionParser:
                     break
                 self._advance()
         self._expect(")")
+        if normalized_name == "IIF":
+            if len(args) != 3:
+                raise UnsupportedExpressionError("IIF requires three arguments")
+            return ConditionalExpression(*args)
+        if normalized_name == "SWITCH":
+            if len(args) < 4 or len(args) % 2:
+                raise UnsupportedExpressionError("Switch requires a value, default and at least one case/result pair")
+            selector, result, *pairs = args
+            for index in range(len(pairs) - 2, -1, -2):
+                condition = BinaryExpression(selector, "=", pairs[index])
+                result = ConditionalExpression(condition, pairs[index + 1], result)
+            return result
         return FunctionExpression(name=name, args=args)
 
     def _looks_like_function(self) -> bool:

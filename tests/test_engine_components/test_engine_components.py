@@ -173,6 +173,25 @@ def test_update_select_action_marks_only_selected_fields(tmp_path):
     assert state["*Unknown"] == "True"
 
 
+def test_native_update_select_binds_named_wire_and_new_fields(tmp_path):
+    from xml.etree import ElementTree as ET
+    from alteryx2python.runtime.app_config import configure_workflow
+
+    root = ET.parse(_app_xml(tmp_path)).getroot()
+    action = root.find(".//Actions//Action")
+    action.find("ToolId").set("value", "11")
+    action.find("Variable").text = "chosen columns"
+    action.remove(action.find("Destination"))
+    ET.SubElement(action, "SelectTool", value="2")
+    wire = ET.SubElement(root.find("Connections"), "Connection", name="chosen columns")
+    ET.SubElement(wire, "Origin", ToolID="9", Connection="Question")
+    ET.SubElement(wire, "Destination", ToolID="11", Connection="Question")
+
+    configured, _ = configure_workflow(root, {"pick": "A=False,B=True,new=True"})
+    state = {field.get("field"): field.get("selected") for field in configured.findall(".//SelectField")}
+    assert state == {"A": "False", "B": "True", "*Unknown": "True", "new": "True"}
+
+
 def test_delete_tool_action_removes_node_and_edges(tmp_path):
     from alteryx2python.runtime.app_config import configure_workflow
 

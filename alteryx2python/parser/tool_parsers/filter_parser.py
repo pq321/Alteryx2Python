@@ -19,7 +19,8 @@ def parse_filter_config(raw_config: dict[str, Any]) -> ToolParserResult:
         if not field or ']' in field:
             raise ValueError('Simple Filter requires a valid field name')
         if operator in {'=', '!=', '>', '>=', '<', '<='} and len(operands) == 1:
-            normalized['expression'] = f'[{field}] {operator} {json.dumps(operands[0])}'
+            operand = json.dumps(operands[0])
+            normalized['expression'] = f'[{field}] {operator} FilterOperand([{field}], {operand})'
         elif operator in {'IsNull', 'IsNotNull', 'IsEmpty', 'IsNotEmpty'}:
             function = 'IsNull' if 'Null' in operator else 'IsEmpty'
             normalized['expression'] = ('!' if 'Not' in operator else '') + f'{function}([{field}])'

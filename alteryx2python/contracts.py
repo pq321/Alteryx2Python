@@ -231,6 +231,8 @@ def _assert_select_contract(
 
 
 def _select_expected_columns(input_frame: pd.DataFrame, config: dict[str, Any]) -> list[str]:
+    from alteryx2python.tools.select import _preserves_cast_order, _projection_order
+
     fields = [field for field in config.get("select_fields", []) if isinstance(field, dict)]
     explicit_sources = {str(field.get("source")) for field in fields if field.get("source") != "*Unknown"}
     columns: list[str] = []
@@ -242,6 +244,9 @@ def _select_expected_columns(input_frame: pd.DataFrame, config: dict[str, Any]) 
             columns.extend(column for column in input_frame.columns if column not in explicit_sources)
         elif source:
             columns.append(str(field.get("rename", source)))
+    explicit = [field for field in fields if field.get("selected", True) and field.get("source") != "*Unknown"]
+    if _preserves_cast_order(config.get("order_changed"), explicit):
+        columns = _projection_order(input_frame.columns, explicit, columns)
     expected_output_columns = _expected_output_columns(config.get("expected_output_schema"))
     if expected_output_columns:
         ordered = [column for column in expected_output_columns if column in columns]
@@ -325,15 +330,20 @@ def _assert_union_contract(
 ) -> list[ContractAssertion]:
     if not inputs or "Output" not in outputs:
         return []
-    from alteryx2python.tools.union import _ordered_input_anchors
-    ordered_frames = [inputs[anchor] for anchor in _ordered_input_anchors(inputs, config)]
+    from alteryx2python.tools.union import _align_manual, _byname_output_columns, _ordered_input_anchors
+
+    ordered_anchors = _ordered_input_anchors(inputs, config)
+    ordered_frames = [inputs[anchor] for anchor in ordered_anchors]
     mode = str(config.get("mode", "ByName")).lower()
     if mode == "bypos":
         expected_columns = _expected_output_columns(config.get("expected_output_schema")) or list(ordered_frames[0].columns)
         message = "Union ByPos output columns must match the first input columns"
+    elif mode in {"manual", "manualdelayed"}:
+        expected_columns, _ = _align_manual(ordered_anchors, inputs, config)
+        message = "Union output columns must follow the manual column mapping"
     else:
-        expected_columns = list(dict.fromkeys(column for frame in ordered_frames for column in frame.columns))
-        message = "Union output columns must be the by-name union of input columns"
+        expected_columns = _byname_output_columns(ordered_frames, config.get("by_name_output_mode", "All"))
+        message = "Union output columns must follow the configured by-name output mode"
     expected_row_count = sum(len(frame.index) for frame in ordered_frames)
     output = outputs["Output"]
     return [

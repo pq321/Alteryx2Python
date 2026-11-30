@@ -1,0 +1,104 @@
+[
+  {
+    "id": "random-records-seeded-count",
+    "macro": "RandomRecords.yxmc",
+    "columns": ["Trade", "Amount"],
+    "rows": [["A", 10], ["B", null], ["C", 30], ["D", 40], ["E", 50], ["F", 60]],
+    "values": {
+      "Number": "True",
+      "NNumber": "3",
+      "Percent": "False",
+      "NPercent": "10",
+      "Deterministic": "True",
+      "Seed": "42"
+    }
+  },
+  {
+    "id": "random-records-seeded-percentage",
+    "macro": "RandomRecords.yxmc",
+    "columns": ["Trade", "Amount"],
+    "rows": [["A", 10], ["B", null], ["C", 30], ["D", 40], ["E", 50], ["F", 60], ["G", 70], ["H", 80]],
+    "values": {
+      "Number": "False",
+      "NNumber": "1000",
+      "Percent": "True",
+      "NPercent": "50",
+      "Deterministic": "True",
+      "Seed": "17"
+    }
+  },
+  {
+    "id": "random-records-unseeded",
+    "macro": "RandomRecords.yxmc",
+    "columns": ["Trade", "Amount"],
+    "rows": [["A", 10], ["B", null], ["C", 30], ["D", 40], ["E", 50], ["F", 60], ["G", 70], ["H", 80]],
+    "values": {
+      "Number": "True",
+      "NNumber": "3",
+      "Percent": "False",
+      "NPercent": "10",
+      "Deterministic": "False",
+      "Seed": "17"
+    }
+  },
+  {
+    "id": "select-records-default",
+    "macro": "SelectRecords.yxmc",
+    "columns": ["Trade", "Amount"],
+    "rows": [["A", 10], ["B", null], ["C", 30]],
+    "values": {"Ranges": "-100"}
+  },
+  {
+    "id": "select-records-disjoint-ranges",
+    "macro": "SelectRecords.yxmc",
+    "columns": ["Trade", "Amount"],
+    "rows": [["A", null], ["B", 20], ["C", 30], ["D", 40], ["E", 50], ["F", null], ["G", 70], ["H", 80], ["I", 90], ["J", 100]],
+    "values": {"Ranges": "-2\n4\n6-7\n9+"}
+  },
+  {
+    "id": "select-records-no-matches",
+    "macro": "SelectRecords.yxmc",
+    "columns": ["Trade", "Amount"],
+    "rows": [["A", 10], ["B", null], ["C", 30]],
+    "values": {"Ranges": "8-10"}
+  },
+  {
+    "id": "multifield-binning-equal-records",
+    "macro": "MultiFieldBinning_v2.yxmc",
+    "columns": ["Trade", "Exposure", "Spread"],
+    "rows": [["A", 7, -2.5], ["B", 2, 0.5], ["C", 10, 0.0], ["D", 15, 5.5], ["E", -2, 12.5], ["F", 3, 5.0]],
+    "values": {
+      "List Box (297)": "Exposure=True,Spread=False",
+      "Radio Button (299)": "True",
+      "Numeric Up Down (298)": "2",
+      "Radio Button (301)": "False",
+      "Numeric Up Down (300)": "5"
+    }
+  },
+  {
+    "id": "multifield-binning-equal-intervals",
+    "macro": "MultiFieldBinning_v2.yxmc",
+    "columns": ["Trade", "Exposure", "Spread"],
+    "rows": [["A", 7, -2.5], ["B", 2, 0.5], ["C", 10, 0.0], ["D", 15, 5.5], ["E", -2, 12.5], ["F", 3, 5.0]],
+    "values": {
+      "List Box (297)": "Exposure=True,Spread=True",
+      "Radio Button (299)": "False",
+      "Numeric Up Down (298)": "5",
+      "Radio Button (301)": "True",
+      "Numeric Up Down (300)": "3"
+    }
+  },
+  {
+    "id": "multifield-binning-ties",
+    "macro": "MultiFieldBinning_v2.yxmc",
+    "columns": ["Trade", "Exposure", "Spread"],
+    "rows": [["A", 0, 5.0], ["B", 0, 5.0], ["C", 0, 5.0], ["D", 1, 5.0], ["E", 2, 10.5], ["F", 2, 12.5]],
+    "values": {
+      "List Box (297)": "Exposure=True,Spread=True",
+      "Radio Button (299)": "True",
+      "Numeric Up Down (298)": "5",
+      "Radio Button (301)": "False",
+      "Numeric Up Down (300)": "5"
+    }
+  }
+]

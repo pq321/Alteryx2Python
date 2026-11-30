@@ -4,6 +4,30 @@ from alteryx2python.generator.source_linker import UnsupportedLowering
 
 
 def lower_relational(compiler, kind, config, arguments):
+    if kind == 'JoinMultiple':
+        from alteryx2python.tools.joinmultiple import (
+            _apply_select, _connection_name, _join_by_fields, _join_by_position, _join_fields, _ordered_inputs,
+        )
+        from alteryx2python.tools.union import _expected_output_columns
+
+        if len(arguments) < 2:
+            raise UnsupportedLowering('JoinMultiple needs at least two inputs')
+        names = config.get('input_connection_names', {})
+        streams = [(names.get(anchor, _connection_name(index)), frame)
+                   for index, (anchor, frame) in enumerate(_ordered_inputs(arguments), start=1)]
+        lines = ['streams = [' + ', '.join(f'({name!r}, {frame})' for name, frame in streams) + ']']
+        if config.get('join_by_record_position'):
+            join = compiler.linker.function(_join_by_position)
+            lines.append(f'joined = {join}(streams)')
+        else:
+            keys = {name: _join_fields(config, name) for name, _ in streams}
+            join = compiler.linker.function(_join_by_fields)
+            lines.append(f'joined = {join}(streams, {keys!r}, {config.get("output_join_only", True)!r})')
+        select = compiler.linker.function(_apply_select)
+        saved_columns = _expected_output_columns(config.get('expected_output_schema'))
+        native_names = 'output_join_only' in config
+        return lines + [f'return {select}(joined, {config.get("select_fields", [])!r}, '
+                        f'{saved_columns!r}, native_names={native_names!r}).reset_index(drop=True)']
     if kind == 'Union':
         from alteryx2python.tools.union import _ordered_input_anchors, _expected_output_columns, rename_union_fields, stack_union_rows
         ordered = _ordered_input_anchors(arguments, config)

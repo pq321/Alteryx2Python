@@ -1,0 +1,21 @@
+[
+  {
+    "id": "countrecords_mixed",
+    "macro": "CountRecords.yxmc",
+    "columns": ["Field1", "Note"],
+    "rows": [[1, "a"], [1, "b"], [null, "c"], [2, "d"]]
+  },
+  {
+    "id": "countrecords_renamed_null",
+    "macro": "CountRecords.yxmc",
+    "columns": ["TradeKey", "Note"],
+    "rows": [[null, "a"], [null, "b"]]
+  },
+  {
+    "id": "countrecords_zero_rows",
+    "macro": "CountRecords.yxmc",
+    "columns": ["Field1", "Note"],
+    "rows": [[1, "a"]],
+    "empty": true
+  }
+]

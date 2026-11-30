@@ -7,12 +7,34 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.field_contracts import DEFAULT_SIZES
 
 
 def _size(series: pd.Series) -> int:
     if pd.api.types.is_string_dtype(series) or pd.api.types.is_object_dtype(series):
-        return int(series.dropna().astype(str).map(len).max() or 0)
+        return max(map(len, series.dropna().astype(str)), default=0)
     return 0
+
+
+def describe_fields(frame: pd.DataFrame) -> pd.DataFrame:
+    declared = {item["name"]: item for item in frame.attrs.get("alteryx_schema", [])}
+    fields = []
+    for name in frame.columns:
+        series = frame[name]
+        contract = declared.get(name, {})
+        dtype = contract.get("type")
+        if not dtype:
+            inferred = pd.api.types.infer_dtype(series, skipna=True)
+            dtype = {"integer": "Int64", "floating": "Double", "boolean": "Bool",
+                     "decimal": "FixedDecimal", "datetime64": "DateTime",
+                     "empty": "Bool", "string": "V_WString"}.get(inferred, str(series.dtype))
+        width = contract.get("size")
+        if width is None:
+            width = DEFAULT_SIZES.get(dtype, 0) if dtype not in {"String", "WString", "V_String", "V_WString"} else _size(series)
+        size, _, scale = str(width).partition(".")
+        fields.append(dict(Name=name, Type=dtype, Size=int(size), Scale=int(scale or 0),
+                           Source=contract.get("source", ""), Description=contract.get("description", "")))
+    return pd.DataFrame(fields, columns=["Name", "Type", "Size", "Scale", "Source", "Description"])
 
 
 def fieldinfo_tool(
@@ -26,27 +48,7 @@ def fieldinfo_tool(
     if not isinstance(input_frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
 
-    output = pd.DataFrame(
-        [
-            {
-                "Name": column,
-                "Type": str(input_frame[column].dtype),
-                "Size": _size(input_frame[column]),
-                "Scale": 0,
-                "Source": "",
-                "Description": "",
-            }
-            for column in input_frame.columns
-        ]
-    )
-    declared = {item['name']: item for item in input_frame.attrs.get('alteryx_schema', [])}
-    for index, column in enumerate(input_frame.columns):
-        if column in declared:
-            contract = declared[column]
-            output.loc[index, 'Type'] = contract['type']
-            size, _, scale = str(contract.get('size', 0)).partition('.')
-            output.loc[index, 'Size'] = int(size)
-            output.loc[index, 'Scale'] = int(scale or 0)
+    output = describe_fields(input_frame)
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
