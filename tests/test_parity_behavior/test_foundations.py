@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -262,7 +263,7 @@ def test_blob_and_run_command_migration_reaches_standalone(tmp_path):
     workflow = tmp_path / "blob_command.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
     assert audit_workflow(XmlWorkflowParser().parse(workflow))["phase_two"]["status"] == "compiled"
-    with pytest.raises(ValueError, match="executable is not explicitly allowed"):
+    with pytest.raises(ValueError, match=rf"Run Command {command} .*not explicitly allowed.*--allow-command"):
         prepare_migration(workflow, tmp_path / "unapproved")
 
     case = tmp_path / "case"
@@ -380,6 +381,17 @@ def test_run_command_windows_scripts_reach_standalone(tmp_path, extension):
     assert pd.read_csv(case / "delivery/delivery-output/final.csv")["Trade"].tolist() == ["T1", "T2"]
 
 
+@pytest.mark.parametrize("program", ["cmd", r"C:\Windows\System32\cmd.exe"])
+def test_command_delay_classification(program, monkeypatch):
+    from alteryx2python.tools.delivery import command_delay_seconds
+
+    monkeypatch.setenv("SystemRoot", r"c:\WINDOWS")
+    assert command_delay_seconds(program, "/c timeout /t 20 /nobreak") == 20
+    assert command_delay_seconds(program, "/c timeout /t 20 /nobreak & echo extra") is None
+    assert command_delay_seconds(program, "/c timeout /t 20 /nobreak\n") is None
+    assert command_delay_seconds(r"C:\Other\cmd.exe", "/c timeout /t 20 /nobreak") is None
+
+
 def test_xlsm_preserve_format_and_delay_with_user_path(tmp_path):
     import os
     from openpyxl.styles import PatternFill
@@ -423,7 +435,8 @@ def test_xlsm_preserve_format_and_delay_with_user_path(tmp_path):
         builder.connect(source, sink)
         settings.append((workbook.name, "$" in selector, preserve))
     delay = builder._node(
-        "RunCommand", '<ProgramName>cmd</ProgramName><Arguments>/c timeout /t 0 /nobreak</Arguments>'
+        "RunCommand", f'<ProgramName>{Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"}</ProgramName>'
+        '<Arguments>/c timeout /t 0 /nobreak</Arguments>'
         '<OutputConfiguration><Configuration><File FileFormat="0">%User.Base%Static/test.txt</File>'
         '</Configuration></OutputConfiguration>', (250, 370),
     )
@@ -437,6 +450,7 @@ def test_xlsm_preserve_format_and_delay_with_user_path(tmp_path):
     case = tmp_path / "case"
     prepare_migration(source_path, case)
     manifest = verify_manifest(case / "native")
+    assert manifest["command_bindings"][str(delay)]["program_name"] == "cmd"
     assert manifest["command_bindings"][str(delay)]["input_file"] == f"node-{delay}/test.txt"
     result = resume_migration(case)
     assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result

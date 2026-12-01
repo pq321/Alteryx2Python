@@ -47,7 +47,7 @@ def add_parser(subparsers, handler):
     designer.add_argument("--reprompt", action="store_true",
                           help="Re-enter App answers and logging event choices instead of reusing the saved profile")
     designer.add_argument("--archive", action="store_true",
-                          help="Create a new timestamped case folder instead of reusing the profile's active case folder")
+                          help="Use a uniquely named case folder even for the first run")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
     compare = steps.add_parser("compare", help="Collect Designer evidence, compare Phase 1, and verify Phase 2")
     compare.add_argument("node", nargs="?", help="Alteryx Tool ID to highlight")
@@ -134,7 +134,7 @@ def _designer(args, state_file, state):
         case = args.case.resolve()
         result = _read(case / "migration.json")
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        _save_latest(state_file, {"case": str(case)})
+        _save_latest(state_file, {**state, "case": str(case)})
     else:
         if "workflow" not in state:
             raise ValueError("Run demo inspect <workflow> first.")
@@ -149,7 +149,9 @@ def _designer(args, state_file, state):
         reprompt = bool(getattr(args, "reprompt", False))
         archive = bool(getattr(args, "archive", False))
         include_probes = bool(getattr(args, "probes", False)) and not bool(getattr(args, "fast", False))
-        case = (inspection / f"case-{uuid4().hex[:12]}") if archive else (inspection / "case")
+        case = inspection / "case"
+        if archive or case.exists():
+            case = inspection / f"case-{uuid4().hex[:12]}"
         saved = _read(inspection / "inspect.json")
         is_app = source.suffix.lower() == ".yxwz"
 
@@ -175,8 +177,6 @@ def _designer(args, state_file, state):
             supplied_answers = None
             interactive_answers = is_app and bool(saved.get("questions"))
 
-        if not archive and case.exists():
-            shutil.rmtree(case)
         print(f"Preparing case: {case}", file=sys.stderr, flush=True)
         try:
             result = prepare_migration(

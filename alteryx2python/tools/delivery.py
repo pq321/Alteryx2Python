@@ -323,9 +323,15 @@ def command_arguments(arguments):
 
 
 def command_delay_seconds(program, arguments):
-    if str(program).casefold() not in {'cmd', 'cmd.exe'} or not isinstance(arguments, str):
+    program = str(program)
+    system_root = os.environ.get('SystemRoot')
+    is_system_cmd = system_root and PureWindowsPath(program) == PureWindowsPath(system_root, 'System32', 'cmd.exe')
+    if (program.casefold() not in {'cmd', 'cmd.exe'} and not is_system_cmd) or not isinstance(arguments, str):
         return None
-    match = re.fullmatch(r'\s*/c\s+timeout(?:\.exe)?\s+/t\s+([0-9]{1,5})\s+/nobreak\s*', arguments, re.IGNORECASE)
+    match = re.fullmatch(
+        r'[ \t]*/c[ \t]+timeout(?:\.exe)?[ \t]+/t[ \t]+([0-9]{1,5})[ \t]+/nobreak[ \t]*',
+        arguments, re.IGNORECASE,
+    )
     return int(match.group(1)) if match else None
 
 

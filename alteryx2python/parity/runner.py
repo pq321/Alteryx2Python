@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import locale
+import os
 import platform
 import re
 import subprocess
@@ -444,12 +445,11 @@ def prepare(
             saved_program = cfg.get("program_name", "")
             delay = command_delay_seconds(saved_program, cfg.get("arguments", ""))
             if delay is not None and 0 <= delay <= 30 and not cfg.get("output_file"):
-                import os
-
-                program = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
-                if not program.is_file():
+                system_root = os.environ.get("SystemRoot")
+                program = Path(system_root) / "System32" / "cmd.exe" if system_root else None
+                if program is None or not program.is_file():
                     raise ValueError(f"Run Command {node_id} needs Windows cmd.exe for Designer capture")
-                binding = {"program_name": saved_program, "arguments": cfg["arguments"]}
+                binding = {"program_name": "cmd", "arguments": cfg["arguments"]}
             else:
                 from shutil import which
 
@@ -457,7 +457,10 @@ def prepare(
                 program = (local_program if local_program.is_file()
                            else Path(which(saved_program) or local_program)).resolve()
                 if program not in allowed_tools or not program.is_file():
-                    raise ValueError(f"Run Command {node_id} executable is not explicitly allowed: {program}")
+                    raise ValueError(
+                        f"Run Command {node_id} executable is not explicitly allowed: {program}. "
+                        "To authorize a trusted executable for demo designer, pass --allow-command with its full path."
+                    )
                 binding = {"program_name": str(program), "arguments": cfg.get("arguments", "")}
                 delay = None
             for key in ("input_file", "output_file"):

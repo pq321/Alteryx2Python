@@ -471,7 +471,11 @@ def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(t
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     assert session.designer(prepare_only=True, probes=True) == 0
     capsys.readouterr()
-    manifest_full = verify_manifest(case / "native")
+    latest = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    rerun_case = Path(latest["case"])
+    assert rerun_case != case
+    assert verify_manifest(case / "native")["probe_mode"] == "outputs_only"
+    manifest_full = verify_manifest(rerun_case / "native")
     assert manifest_full["probe_mode"] == "full"
     assert len(manifest_full["probes"]) >= 1
     assert manifest_full["log_event_ids"] == ["0"]

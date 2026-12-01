@@ -40,6 +40,60 @@ def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path,
     assert not (case / "delivery").exists()
 
 
+def test_demo_retries_and_reruns_without_removing_previous_cases(tmp_path, monkeypatch):
+    from pathlib import Path
+    from stat import S_IREAD, S_IWRITE
+
+    from alteryx2python.parity import presentation
+
+    monkeypatch.chdir(tmp_path)
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Name"], [["sample"]])
+    builder.connect(source, builder.add_csv_output("result.csv"))
+    workflow = tmp_path / "sample.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    assert main(["demo", "inspect", str(workflow)]) == 0
+
+    state_file = tmp_path / "reports/demo/latest.json"
+    inspected = json.loads(state_file.read_text(encoding="utf-8"))
+    snapshot = Path(inspected["inspection"]) / "case/inputs/121/snapshot.csv"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text("partially staged input", encoding="utf-8")
+    snapshot.chmod(S_IREAD)
+    prepare_migration = presentation.prepare_migration
+
+    def fail_preparation(*args, **kwargs):
+        raise PermissionError("input could not be staged")
+
+    launched = []
+
+    def launch(case, *args):
+        result = json.loads((case / "migration.json").read_text(encoding="utf-8"))
+        launched.append(Path(result["native_workflow"]))
+        return {"status": "outputs_ready"}
+
+    monkeypatch.setattr(presentation, "launch_designer", launch)
+    try:
+        assert main(["demo", "designer", "--prepare-only"]) == 0
+        prepared = json.loads(state_file.read_text(encoding="utf-8"))
+        assert main(["demo", "designer", "--case", prepared["case"]]) == 0
+
+        monkeypatch.setattr(presentation, "prepare_migration", fail_preparation)
+        assert main(["demo", "designer"]) == 2
+        assert json.loads(state_file.read_text(encoding="utf-8")) == prepared
+
+        monkeypatch.setattr(presentation, "prepare_migration", prepare_migration)
+        assert main(["demo", "designer"]) == 0
+        latest = json.loads(state_file.read_text(encoding="utf-8"))
+        assert latest["case"] != prepared["case"]
+        assert len(launched) == 2
+        assert launched[0].name != launched[1].name
+        assert launched[0].is_file() and launched[1].is_file()
+        assert snapshot.read_text(encoding="utf-8") == "partially staged input"
+    finally:
+        snapshot.chmod(S_IREAD | S_IWRITE)
+
+
 def test_demo_rejects_changed_workflow_after_inspection(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     builder = WorkflowBuilder()
