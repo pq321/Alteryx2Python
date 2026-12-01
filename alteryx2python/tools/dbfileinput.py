@@ -85,7 +85,8 @@ def _header_row(config: dict[str, Any]) -> bool:
 
 
 def _delimiter(config: dict[str, Any]) -> str:
-    return _option(config, "Delimeter", "\t" if str(config.get("file", "")).lower().endswith(".tsv") else ",") or ","
+    delimiter = _option(config, "Delimeter", ",") or ","
+    return "\t" if delimiter == r"\t" else delimiter
 
 
 def _encoding(config: dict[str, Any]) -> str | None:

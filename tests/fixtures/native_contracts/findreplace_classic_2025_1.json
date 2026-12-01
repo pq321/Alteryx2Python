@@ -1,0 +1,610 @@
+{
+  "designer_version": "2025.1.2.165",
+  "engine": "original",
+  "source_sha256": "2e2562977209eee6a70265c03748cf755dd3ed75660a42fc732532ba1885e29f",
+  "targets": [
+    [
+      "cat cat dog"
+    ],
+    [
+      "dog cat cat"
+    ],
+    [
+      "catapult dog"
+    ],
+    [
+      "pAt cat"
+    ],
+    [
+      "PAT"
+    ],
+    [
+      "cat"
+    ],
+    [
+      "cat_1"
+    ],
+    [
+      "cat-1"
+    ],
+    [
+      "cat1"
+    ],
+    [
+      "1cat"
+    ],
+    [
+      "écat"
+    ],
+    [
+      "caté"
+    ],
+    [
+      "concatenate"
+    ],
+    [
+      "X"
+    ],
+    [
+      "cats"
+    ],
+    [
+      null
+    ]
+  ],
+  "lookup": [
+    [
+      "dog",
+      "D"
+    ],
+    [
+      "cat",
+      "C"
+    ],
+    [
+      "pAt",
+      "P"
+    ],
+    [
+      "cat",
+      "Z"
+    ],
+    [
+      "X",
+      "Xr"
+    ],
+    [
+      "cats",
+      "CS"
+    ],
+    [
+      "C",
+      "recursed"
+    ]
+  ],
+  "cases": {
+    "any-first.csv": {
+      "node_id": 3,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"False\" /><ReplaceMultipleFound value=\"False\" /><NoCase value=\"False\" /><FindMode>FindAny</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "Z cat dog"
+        ],
+        [
+          "D cat cat"
+        ],
+        [
+          "Zapult dog"
+        ],
+        [
+          "P cat"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "Z_1"
+        ],
+        [
+          "Z-1"
+        ],
+        [
+          "Z1"
+        ],
+        [
+          "1Z"
+        ],
+        [
+          "éZ"
+        ],
+        [
+          "Zé"
+        ],
+        [
+          "conZenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "cdc4d7a0a4c0ed3b43ae3714c8376b73ad79ff3e0cb3093ef442563605c972ef"
+    },
+    "any-multi.csv": {
+      "node_id": 5,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"False\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindAny</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "Z Z D"
+        ],
+        [
+          "D Z Z"
+        ],
+        [
+          "Zapult D"
+        ],
+        [
+          "P Z"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "Z_1"
+        ],
+        [
+          "Z-1"
+        ],
+        [
+          "Z1"
+        ],
+        [
+          "1Z"
+        ],
+        [
+          "éZ"
+        ],
+        [
+          "Zé"
+        ],
+        [
+          "conZenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "3a9e2bdf2d47751c11355fd0275b7769686a76a77cb5cfd060f20046180961e4"
+    },
+    "any-word.csv": {
+      "node_id": 7,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"True\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindAny</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "Z Z D"
+        ],
+        [
+          "D Z Z"
+        ],
+        [
+          "catapult D"
+        ],
+        [
+          "P Z"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "Z_1"
+        ],
+        [
+          "Z-1"
+        ],
+        [
+          "cat1"
+        ],
+        [
+          "1cat"
+        ],
+        [
+          "écat"
+        ],
+        [
+          "caté"
+        ],
+        [
+          "concatenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "a518161cef90ed4a35a72b22f9d90b9ccef8d2604259c096d1924d3af2c50ae5"
+    },
+    "begin.csv": {
+      "node_id": 9,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"False\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindBegin</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "Z cat dog"
+        ],
+        [
+          "D cat cat"
+        ],
+        [
+          "Zapult dog"
+        ],
+        [
+          "P cat"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "Z_1"
+        ],
+        [
+          "Z-1"
+        ],
+        [
+          "Z1"
+        ],
+        [
+          "1cat"
+        ],
+        [
+          "écat"
+        ],
+        [
+          "Zé"
+        ],
+        [
+          "concatenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "b648b7caaacbc578cdaab0b6e920654e0fea428a4509669e022b510355fbbc45"
+    },
+    "begin-word.csv": {
+      "node_id": 11,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"True\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindBegin</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "Z cat dog"
+        ],
+        [
+          "D cat cat"
+        ],
+        [
+          "catapult dog"
+        ],
+        [
+          "P cat"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "Z_1"
+        ],
+        [
+          "Z-1"
+        ],
+        [
+          "cat1"
+        ],
+        [
+          "1cat"
+        ],
+        [
+          "écat"
+        ],
+        [
+          "caté"
+        ],
+        [
+          "concatenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "d37486fe7ff8742697595d5e3be082f0fe196ea9d7fa42c6946395f0f36ee4c5"
+    },
+    "whole.csv": {
+      "node_id": 13,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"False\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindWhole</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "cat cat dog"
+        ],
+        [
+          "dog cat cat"
+        ],
+        [
+          "catapult dog"
+        ],
+        [
+          "pAt cat"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "cat_1"
+        ],
+        [
+          "cat-1"
+        ],
+        [
+          "cat1"
+        ],
+        [
+          "1cat"
+        ],
+        [
+          "écat"
+        ],
+        [
+          "caté"
+        ],
+        [
+          "concatenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "5c0098ea0118fd2b9f31d2a3ee087e4609e6e067eb4be3b1486caab73f515cf2"
+    },
+    "whole-word.csv": {
+      "node_id": 15,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"True\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindWhole</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "cat cat dog"
+        ],
+        [
+          "dog cat cat"
+        ],
+        [
+          "catapult dog"
+        ],
+        [
+          "pAt cat"
+        ],
+        [
+          "PAT"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "cat_1"
+        ],
+        [
+          "cat-1"
+        ],
+        [
+          "cat1"
+        ],
+        [
+          "1cat"
+        ],
+        [
+          "écat"
+        ],
+        [
+          "caté"
+        ],
+        [
+          "concatenate"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "5c0098ea0118fd2b9f31d2a3ee087e4609e6e067eb4be3b1486caab73f515cf2"
+    },
+    "nocase.csv": {
+      "node_id": 17,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Replace</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"False\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"True\" /><FindMode>FindAny</FindMode></Configuration>",
+      "rows": [
+        [
+          "label"
+        ],
+        [
+          "Z Z D"
+        ],
+        [
+          "D Z Z"
+        ],
+        [
+          "Zapult D"
+        ],
+        [
+          "P Z"
+        ],
+        [
+          "P"
+        ],
+        [
+          "Z"
+        ],
+        [
+          "Z_1"
+        ],
+        [
+          "Z-1"
+        ],
+        [
+          "Z1"
+        ],
+        [
+          "1Z"
+        ],
+        [
+          "éZ"
+        ],
+        [
+          "Zé"
+        ],
+        [
+          "recursedonZe"
+        ],
+        [
+          "Xr"
+        ],
+        [
+          "CS"
+        ],
+        []
+      ],
+      "native_probe_sha256": "03ad8867edb02c3576a94bb8fdb23e66ccb52e955e0745897a21b3190f54f958"
+    },
+    "append.csv": {
+      "node_id": 19,
+      "config": "<Configuration><FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>Append</ReplaceMode><ReplaceAppendFields><Field field=\"replacement\" /></ReplaceAppendFields><MatchWholeWord value=\"False\" /><ReplaceMultipleFound value=\"True\" /><NoCase value=\"False\" /><FindMode>FindAny</FindMode></Configuration>",
+      "rows": [
+        [
+          "label",
+          "replacement"
+        ],
+        [
+          "cat cat dog",
+          "Z"
+        ],
+        [
+          "dog cat cat",
+          "D"
+        ],
+        [
+          "catapult dog",
+          "Z"
+        ],
+        [
+          "pAt cat",
+          "P"
+        ],
+        [
+          "PAT",
+          ""
+        ],
+        [
+          "cat",
+          "Z"
+        ],
+        [
+          "cat_1",
+          "Z"
+        ],
+        [
+          "cat-1",
+          "Z"
+        ],
+        [
+          "cat1",
+          "Z"
+        ],
+        [
+          "1cat",
+          "Z"
+        ],
+        [
+          "écat",
+          "Z"
+        ],
+        [
+          "caté",
+          "Z"
+        ],
+        [
+          "concatenate",
+          "Z"
+        ],
+        [
+          "X",
+          "Xr"
+        ],
+        [
+          "cats",
+          "CS"
+        ],
+        [
+          "",
+          ""
+        ]
+      ],
+      "native_probe_sha256": "f4ec3bd0076ba862684fdcf4e50a9989a8aa4458e5abd275e67461c95d201a9c"
+    }
+  }
+}

@@ -1,0 +1,68 @@
+# Alteryx 2025.1.2 evidence index
+
+The original DeepSeek Harness records use `session.v4.jsonl.zstd` under `C:/Users/windows10/.dsh/sessions/--E-Automation--/<session ID>/`. The parent session is `session-77cbbc8d-8ae5-4ad5-b715-115ec53323d0`. Sequence numbers below refer to decoded JSONL records in that session unless a child is specified.
+
+| Task | Child session ID | Original records and status |
+| --- | --- | --- |
+| 1. Tool configuration contracts | `77ca10c3-44f3-4f0f-9108-97b17f356499` | Assigned at 4941, marked completed at 5229, delivery at 5230 and child 1595. |
+| 2. AMP YXDB format | `c549a2da-2c35-495d-9c97-27a37b198448` | Assigned at 4951, native delimiter report at 5280, agent exited with an error at 5302. Decoder, specification and tests are present. |
+| 3. Formula and configuration resolution | `2b682603-676c-4133-9955-28031fd0ab0d` | Assigned at 4954, original smoke run at 5183 and 5204, default-delimiter probe handed over at 5213, agent exited with an error at 5307. |
+
+## Reusable artifacts
+
+- **Configuration.** The JSON and Markdown cover 14 tools and 170 XML keys. The raw work directory contains IL extraction, 133 per-tool traces, resources and sample-shape scripts. The native option catalog records file offsets for 363 `Option` and 265 `Value` entries from `SrcDataWrap2.dll`. Other tools require their own schema and runtime verification. [Contract JSON](base_tools.json) · [Contract guide](base_tools.md) · [IL evidence](../../reports/rea_evidence/contracts_base_work/) · [Native option catalog](../../reports/rea_evidence/contracts_base_srctdw2_option_literals.json)
+- **AMP YXDB.** Original samples are under `E:/tmp/amp_probe/yx/`, including typed, Blob, multiple-packet and delimiter cases. The input delimiter evidence uses an omitted `Delimeter` on both `.csv` and `.tsv`, with the native bytes and capture hashes recorded alongside the tests. [Decoder](../../alteryx2python/yxdb_amp.py) · [Format specification](yxdb_amp_format.md) · [Native fixture provenance](../../tests/test_yxdb_amp/NOTES.md)
+- **Formula.** The original `E:/tmp/semantics_probe/` directory contains `manifest.json`, `gen_probe.py`, `make_probes.py`, `p01_core.yxmd` through `p05_misc.yxmd`, and small native smoke outputs in `out/smoke2/`. The planned `expression_semantics.json`, `expression_semantics.md`, `config_resolution_order.md` and durable native fixtures remained outstanding at the end of that session. A missing probe output or a compile-time error cannot establish a result value.
+
+## Focused Formula calibration
+
+The prepared plans cover 30 original expressions in eight workflows. Null arithmetic, integer division, two-argument rounding, FixedDecimal assignment and string comparisons each have a dedicated plan. One-argument rounding, zero increment and division by zero each have a separate plan so a failed expression can be attributed to its own case. The copied manifest retains the source expressions, output types and expected workflow outputs. [Run plans](../../reports/formula-calibration/20261201-135453/) · [Expression inventory](../../reports/formula-calibration/20261201-135453/manifest.json)
+
+The durable fixture records the actual engine outputs and evidence status. The
+four MultiRowFormula boundary cases confirm omitted `OtherRows` and `Empty`
+fill the out-of-range row with zero for the tested integer expression, `NULL`
+passes null, and `Nearest` repeats the boundary row. Existing in-range nulls
+are preserved. [Native evidence](../../tests/fixtures/native_contracts/formula_2025_1.json) · [Comparison](../../reports/formula-calibration/20261201-135453/multirow-boundary/delivery-2/comparison-summary.md)
+
+## Installation-wide contract extraction
+
+The 2025.1.2.165 installation has 187 confirmed plugin IDs representing 186
+normalized tools, plus 8 palette records pending confirmation. The schema
+report spans 194 normalized tool types across both sets. It records 1,736
+observed configuration paths whose legal domain remains unproven. Config
+observations, serializer declarations, and native behavior carry independent
+evidence in the report. [Installed inventory](../../reports/installed-contracts/inventory.json) · [Schema report](../../reports/installed-contracts/installed-contracts.json)
+
+REA extracted CIL for 58 `Configure` classes across the three GUI assemblies.
+The reports retain 870 method bodies or method declarations along with build
+hashes and metadata tokens. These classes supplement the HTML, macro and
+binary evidence for the full installation. [REA extraction index](../../reports/installed-contracts/rea/index.json)
+
+FindReplace uses `Targets` and `Source` inputs. Nine Classic branches matched
+Designer, Phase 1, and the standalone Phase 2 package. The engine selects
+leftmost longest matches and uses the last duplicate lookup key in the tested
+cases. A later append test matched the native collision suffix `alias3` and
+confirmed the empty append list fails without output. [Classic truth table](../../tests/fixtures/native_contracts/findreplace_classic_2025_1.json) · [Acceptance](../../reports/findreplace-calibration/valid-64a2cefb/delivery-4/acceptance.json) · [Append captures](../../reports/findreplace-calibration/append-boundary/)
+
+Browse Everywhere can supply native anchor records from an unchanged workflow.
+The first AMP and Classic runs read through the installed Designer API, and
+the limit test distinguishes a truncated cache from a complete capture.
+[Browse Everywhere contract](browse_everywhere.md)
+
+The RegEx Tokenize case uses the installed HTML declaration for `ParseSimple`
+and `ErrorHandling`, then reads the Classic cache from the original workflow.
+Split-to-rows replaces the selected field, expands matches and emits a null
+record for a value with no match. Split-to-columns preserves the input field,
+fills missing columns with null and discards overflow tokens in `Warn` and
+`Ignore`. The `Warn` case reported one warning and `Ignore` did not. The three
+successful branches matched Phase 1 and the standalone Phase 2 package. The
+`Error` run emitted a header-only file for the failing branch and completed
+other outputs. Phase 1 reports overflow as unsupported in this mode. Phase 2
+rejects its compilation until it can preserve those file effects.
+[Node comparison](../../reports/browse-everywhere-20261201/regex/after.json) · [Package acceptance](../../reports/browse-everywhere-20261201/regex/delivery-case/delivery/acceptance.json)
+
+## AppendFields CartesianMode calibration
+
+The Classic Designer matrix uses `Allow`, `Warn` and `Error` at five Targets × Source sizes (`2×2`, `2×16`, `2×17`, `16×2` and `17×2`). Only `Warn` and `Error` with 17 Source records issue a diagnostic. The message is `There were more than 16 records in the source.` With `CancelOnError=False`, Designer writes all 34 rows for the error branch and reports a failed run. [Case matrix](../../reports/appendfields-cartesian-evidence-20261201/appendfields-original/cartesian-cases.json) · [Designer capture](../../reports/appendfields-cartesian-evidence-20261201/appendfields-original/native/designer-result.png)
+
+In the installed Classic engine, `AlteryxBasePluginsEngine.dll` (SHA-256 `5eb07b83e3ee955ecfb211fe59ba58b27ba7098c26fea1c3dc0ce2ce1da33000`), the instruction at `0x180036f95` compares the Source count with 16. The branch near `0x180036fdf` emits the warning or error severity. The Phase 1 execution and both Phase 2 exports reproduce the 15 saved Classic CSV outputs in order, including the outputs written on the failed run. [Python comparison](../../reports/appendfields-cartesian-evidence-20261201/verified-python-20261201/comparisons.json)

@@ -975,6 +975,7 @@ class _IROptimizer:
     # Pass 2: Fold 1-row TextInput + AppendFields into workflow parameters
     # ------------------------------------------------------------------
     def _fold_single_row_parameter_tables(self) -> None:
+        from alteryx2python.tools.appendfields import cartesian_mode
         from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
         by_id = {n.node_id: n for n in self.workflow.nodes}
@@ -1010,6 +1011,11 @@ class _IROptimizer:
                 continue
 
             append_cfg = _norm_cfg(append_node)
+            try:
+                cartesian_mode(append_cfg)
+            except ValueError:
+                # Preserve the node so lowering can report the invalid configuration.
+                continue
             selection = append_cfg.get("select_fields", [])
             if selection and not (
                 len(selection) == 1

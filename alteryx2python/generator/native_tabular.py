@@ -160,11 +160,17 @@ def lower_tabular(compiler, kind, config, frame):
             lines += [f'output = output[[{field!r}] + [name for name in output.columns if name != {field!r}]]']
         return lines + ['return output']
     if kind == 'Sample':
-        mode, n = str(config.get('mode', 'First')).lower(), int(config.get('n', 0))
+        from alteryx2python.tools.sample import sample_mode
+
+        try:
+            mode = sample_mode(config)
+        except ValueError as error:
+            raise UnsupportedLowering(str(error)) from error
+        n = int(config.get('n', 0))
         if n < 0:
             raise UnsupportedLowering('Sample N must be non-negative')
         lines = []
-        if mode == 'random':
+        if mode == 'Random':
             from alteryx2python.tools.sample import sample_by_chance
 
             chance = compiler.linker.function(sample_by_chance)
@@ -172,15 +178,15 @@ def lower_tabular(compiler, kind, config, frame):
             lines.append('rng = np.random.default_rng(0)')
 
         def sample(value):
-            if mode in {'first', 'last'}:
-                return f'{value}.{"head" if mode == "first" else "tail"}({n}).copy()'
-            if mode == 'skip':
+            if mode in {'First', 'Last'}:
+                return f'{value}.{"head" if mode == "First" else "tail"}({n}).copy()'
+            if mode == 'Skip':
                 return f'{value}.iloc[{n}:].copy()'
-            if mode in {'sample', 'everynth'}:
+            if mode == 'Sample':
                 return f'{value}.iloc[::{n}].copy()' if n else f'{value}.iloc[:0].copy()'
-            if mode == 'npercent':
+            if mode == 'NPercent':
                 return f'{value}.head((len({value}) * {n} + 50) // 100).copy()'
-            if mode == 'random':
+            if mode == 'Random':
                 return f'{chance}({value}, {n}, rng)'
             raise UnsupportedLowering(f'Unsupported Sample mode: {mode}')
         groups = config.get('group_fields', [])

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any
+import warnings
 
 import pandas as pd
 
@@ -23,7 +24,9 @@ def union_tool(
     ordered_anchors = _ordered_input_anchors(inputs, config)
     ordered_frames = [inputs[anchor] for anchor in ordered_anchors]
     if mode.lower() == "byname":
-        columns = _byname_output_columns(ordered_frames, config.get("by_name_output_mode", "All"))
+        output_mode, error_mode = byname_union_options(config)
+        check_byname_fields(ordered_frames, error_mode, context.record_warning)
+        columns = _byname_output_columns(ordered_frames, output_mode)
         frames = ordered_frames
     elif mode.lower() == "bypos":
         columns = _bypos_output_columns(ordered_frames, config)
@@ -64,6 +67,31 @@ def _byname_output_columns(frames, mode="All"):
     if str(mode).lower() == "subset":
         return [name for name in frames[0].columns if all(name in frame.columns for frame in frames[1:])]
     return list(dict.fromkeys(column for frame in frames for column in frame.columns))
+
+
+def byname_union_options(config):
+    output_mode = str(config.get("by_name_output_mode", "All"))
+    error_mode = str(config.get("by_name_error_mode", "Warning"))
+    if output_mode.lower() not in {"all", "subset"}:
+        raise ValueError(f"Unsupported Union ByName_OutputMode: {output_mode!r}")
+    if error_mode.lower() not in {"error", "warning", "ignore"}:
+        raise ValueError(f"Unsupported Union ByName_ErrorMode: {error_mode!r}")
+    return output_mode.lower(), error_mode.lower()
+
+
+def check_byname_fields(frames, error_mode, warn=None):
+    if error_mode == "ignore":
+        return
+    expected_fields = set(frames[0].columns)
+    if all(set(frame.columns) == expected_fields for frame in frames[1:]):
+        return
+    message = "Union inputs have different fields"
+    if error_mode == "error":
+        raise ValueError(message)
+    if warn is None:
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    else:
+        warn(message)
 
 
 def rename_union_fields(frame, columns):

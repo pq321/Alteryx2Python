@@ -56,7 +56,7 @@ def test_ubs_packages_keep_host_metadata_out_of_generated_python():
         if case.name.startswith("02"):
             assert "def compute_is_wash_suspect(" in pipeline
             assert "def compute_rolling_split_notional(" in pipeline
-            assert ".shift(1)" in pipeline
+            assert re.search(r"\.shift\(1(?:,|\))", pipeline)
             assert "for pos, idx in enumerate(positions):" in pipeline
             assert pipeline.count("rel = pos - 1") == 1
         if case.name.startswith("04"):
@@ -1345,3 +1345,109 @@ def test_standalone_formula_promotes_decimal_after_append(tmp_path):
     )
     assert run.returncode == 0, run.stderr
     assert (output / "amount.csv").read_bytes() == (tmp_path / "amount.csv").read_bytes()
+
+
+def test_native_package_formula_preserves_null_arithmetic(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["raw"], [["0"], ["2"], [""]])
+    formula = builder.add_formula([
+        ("denominator", "Double", "8", "[raw]"),
+        ("null_sum", "Double", "8", "Null() + 1"),
+        ("typed_sum", "Double", "8", "[denominator] + 1"),
+        ("zero_division", "Double", "8", "1 / 0"),
+        ("ratio", "Double", "8", "1 / [denominator]"),
+        ("ratio_missing", "Int32", "4", "IF IsNull(1 / [denominator]) THEN 1 ELSE 0 ENDIF"),
+        ("label", "V_WString", "12", '"text" + Null()'),
+    ])
+    builder.connect(source, formula)
+    builder.connect(formula, builder.add_csv_output("results.csv"))
+    path = tmp_path / "null_arithmetic.yxmd"
+    path.write_text(builder.render(), encoding="utf-8")
+    workflow = XmlWorkflowParser().parse(path)
+    expected = run_workflow_graph(workflow, WorkflowContext()).node_results[str(formula)].outputs["Output"]
+    assert expected["null_sum"].isna().all()
+    assert expected["zero_division"].isna().all()
+    assert expected["typed_sum"].iloc[:2].tolist() == [1.0, 3.0]
+    assert pd.isna(expected["typed_sum"].iloc[2])
+    assert expected["ratio"].isna().tolist() == [True, False, True]
+    assert expected["ratio"].iloc[1] == 0.5
+    assert expected["ratio_missing"].tolist() == [1, 0, 1]
+    assert expected["label"].tolist() == ["text"] * 3
+
+    artifact = ModularPackageGenerator().generate(workflow)
+    pipeline = artifact.files["pipeline.py"]
+    assert ".mask(" in pipeline
+    assert "to_dict('records')" not in pipeline
+    package = tmp_path / "package"
+    artifact.write(package)
+    output = tmp_path / "output"
+    run = subprocess.run(
+        [sys.executable, "-I", str(package), "--output-dir", str(output)],
+        capture_output=True, encoding="utf-8",
+    )
+    assert run.returncode == 0, run.stderr
+    assert (output / "results.csv").read_bytes() == (tmp_path / "results.csv").read_bytes()
+
+
+@pytest.mark.parametrize("mode", ["omitted", "Empty", "NULL", "Nearest"])
+def test_multirow_numeric_boundaries_match_designer(tmp_path, mode):
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "native_contracts" / "formula_2025_1.json"
+    probe = json.loads(fixture.read_text(encoding="utf-8"))["multirow_formula"]
+    expected = [
+        float(row[-1]) if row[-1] else None
+        for row in probe["native_csv_by_other_rows"][mode]["rows"]
+    ]
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["raw"], probe["input_rows"])
+    typed = builder.add_formula([("value", "Double", "8", "[raw]")])
+    moving_sum = builder.add_multi_row_formula(probe["expression"], "sum")
+    builder.connect(source, typed)
+    builder.connect(typed, moving_sum)
+    builder.connect(moving_sum, builder.add_csv_output("results.csv"))
+    xml = builder.render()
+    other_rows = "" if mode == "omitted" else f"<OtherRows>{mode}</OtherRows>"
+    path = tmp_path / "multirow_boundary.yxmd"
+    path.write_text(xml.replace("<OtherRows>Empty</OtherRows>", other_rows), encoding="utf-8")
+    workflow = XmlWorkflowParser().parse(path)
+    output = run_workflow_graph(workflow, WorkflowContext()).node_results[str(moving_sum)].outputs["Output"]
+    assert output["sum"].astype(object).where(output["sum"].notna(), None).tolist() == expected
+
+    artifact = ModularPackageGenerator().generate(workflow)
+    pipeline = artifact.files["pipeline.py"]
+    if mode in {"omitted", "Empty"}:
+        assert ".shift(1, fill_value=0)" in pipeline
+    package = tmp_path / "package"
+    artifact.write(package)
+    destination = tmp_path / "output"
+    run = subprocess.run(
+        [sys.executable, "-I", str(package), "--output-dir", str(destination)],
+        capture_output=True, encoding="utf-8",
+    )
+    assert run.returncode == 0, run.stderr
+    assert (destination / "results.csv").read_bytes() == (tmp_path / "results.csv").read_bytes()
+
+
+def test_multirow_unrecognized_boundary_does_not_lower(tmp_path):
+    from alteryx2python.generator.readable import ReadablePythonGenerator
+    from alteryx2python.parser.tool_parsers.multirowformula_parser import parse_multirowformula_config
+
+    result = parse_multirowformula_config({"OtherRows": {"text": "PreviousOrZero"}})
+    assert result.warnings == [
+        "MultiRowFormula unknown OtherRows 'PreviousOrZero'. Expected Empty, NULL, Nearest"
+    ]
+
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["value"], [["2"]])
+    target = builder.add_multi_row_formula("[Row-1:value] + 1", "sum")
+    builder.connect(source, target)
+    path = tmp_path / "invalid_other_rows.yxmd"
+    path.write_text(
+        builder.render().replace("<OtherRows>Empty</OtherRows>", "<OtherRows>PreviousOrZero</OtherRows>"),
+        encoding="utf-8",
+    )
+    workflow = XmlWorkflowParser().parse(path)
+    with pytest.raises(ValueError, match="unknown OtherRows"):
+        run_workflow_graph(workflow, WorkflowContext())
+    for generator in (ReadablePythonGenerator(), ModularPackageGenerator()):
+        with pytest.raises(ValueError, match="unknown OtherRows"):
+            generator.generate(workflow)

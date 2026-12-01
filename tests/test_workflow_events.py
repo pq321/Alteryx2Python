@@ -45,7 +45,7 @@ def event_workflow(tmp_path, expression='[value] * 2', size='4'):
 
 @pytest.mark.parametrize('outcome', ['clean','warnings','failure'])
 def test_before_after_success_failure_and_warning_events(tmp_path,outcome):
-    workflow = event_workflow(tmp_path, '[value] / 0' if outcome == 'failure' else '[value] * 2',
+    workflow = event_workflow(tmp_path, '[missing] * 2' if outcome == 'failure' else '[value] * 2',
                               '2' if outcome == 'warnings' else '20')
     expected_root, actual_root = tmp_path/'baseline',tmp_path/'readable'
     context = WorkflowContext(runtime_config={'input_dir':str(expected_root), 'output_dir':str(tmp_path/'unrelated'),
@@ -59,7 +59,7 @@ def test_before_after_success_failure_and_warning_events(tmp_path,outcome):
         return namespace['run_workflow'](input_dir=actual_root, output_dir=tmp_path/'output', allowed_commands=[sys.executable])
     for run in (baseline,readable):
         if outcome == 'failure':
-            with pytest.raises(ZeroDivisionError):
+            with pytest.raises(KeyError, match='missing'):
                 run()
         else:
             run()

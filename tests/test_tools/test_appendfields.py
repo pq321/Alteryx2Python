@@ -23,13 +23,31 @@ def test_appendfields_allows_cartesian_append(workflow_context):
     ]
 
 
-def test_appendfields_error_mode_rejects_many_to_many(workflow_context):
-    with pytest.raises(ValueError, match="many-to-many"):
-        appendfields_tool(
-            {"Targets": pd.DataFrame({"id": [1, 2]}), "Source": pd.DataFrame({"label": ["A", "B"]})},
-            {"cartesian_mode": "Error"},
-            workflow_context,
-        )
+@pytest.mark.parametrize(("targets", "source"), [(2, 2), (2, 16), (17, 2)])
+def test_appendfields_error_mode_limits_only_source_rows(workflow_context, targets, source):
+    output = appendfields_tool(
+        {"Targets": pd.DataFrame({"id": range(targets)}), "Source": pd.DataFrame({"label": range(source)})},
+        {"cartesian_mode": "Error"},
+        workflow_context,
+    )["Output"]
+    assert len(output) == targets * source
+    assert not workflow_context.warnings
+
+
+@pytest.mark.parametrize("mode", ["Allow", "wArN", "error", "Never"])
+def test_appendfields_cartesian_mode_above_limit(workflow_context, mode):
+    inputs = {"Targets": pd.DataFrame({"id": range(2)}), "Source": pd.DataFrame({"label": range(17)})}
+    config = {"cartesian_mode": mode}
+    message = "There were more than 16 records in the source."
+    if mode == "error":
+        with pytest.raises(ValueError, match=message):
+            appendfields_tool(inputs, config, workflow_context)
+    elif mode == "Never":
+        with pytest.raises(ValueError, match="Unsupported AppendFields CartesianMode"):
+            appendfields_tool(inputs, config, workflow_context)
+    else:
+        assert len(appendfields_tool(inputs, config, workflow_context)["Output"]) == 34
+        assert workflow_context.warnings == ([message] if mode == "wArN" else [])
 
 
 @pytest.mark.parametrize(("mode", "expected"), [

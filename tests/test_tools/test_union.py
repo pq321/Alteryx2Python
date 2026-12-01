@@ -1,10 +1,18 @@
 from decimal import Decimal
+import subprocess
+import sys
 
 import pandas as pd
 import pytest
 
+from alteryx2python.generator.package_compiler import ModularPackageGenerator
+from alteryx2python.generator.readable import ReadablePythonGenerator
+from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.union_parser import parse_union_config
+from alteryx2python.parser.xml_parser import XmlWorkflowParser
+from alteryx2python.runtime.executor import run_workflow_graph
 from alteryx2python.tools.union import union_tool
+from alteryx2python.workflow_generator import WorkflowBuilder
 
 
 def test_union_by_name_all_outputs_combined_rows(workflow_context):
@@ -22,6 +30,81 @@ def test_union_by_name_all_outputs_combined_rows(workflow_context):
         {"RecordID": 1.0, "Value": "EQ", "TargetField": None},
         {"RecordID": None, "Value": "BUYER-1", "TargetField": "Buyer_ID"},
     ]
+
+
+def _byname_workflow(tmp_path, *, error_mode="Warning", output_mode="All", matching_fields=False):
+    builder = WorkflowBuilder()
+    first = builder.add_text_input(["Code"], [["A"]])
+    second = (
+        builder.add_text_input(["Code"], [["B"]]) if matching_fields
+        else builder.add_text_input(["Code", "Extra"], [["B", "value"]])
+    )
+    union = builder._node(
+        "Union",
+        f"<Mode>ByName</Mode><ByName_ErrorMode>{error_mode}</ByName_ErrorMode>"
+        f"<ByName_OutputMode>{output_mode}</ByName_OutputMode>",
+        (250, 150),
+    )
+    builder.connect(first, union)
+    builder.connect(second, union)
+    builder.connect(union, builder.add_csv_output("union.csv"))
+    source = tmp_path / "union.yxmd"
+    source.write_text(builder.render(), encoding="utf-8")
+    return XmlWorkflowParser().parse(source), str(union)
+
+
+@pytest.mark.parametrize("error_mode, output_mode, matching_fields, expected_columns", [
+    ("Warning", "All", False, ["Code", "Extra"]),
+    ("Ignore", "Subset", False, ["Code"]),
+    ("Error", "All", False, None),
+    ("Error", "All", True, ["Code"]),
+])
+def test_union_by_name_field_policy_both_phases(
+    tmp_path, workflow_context, error_mode, output_mode, matching_fields, expected_columns,
+):
+    workflow, union = _byname_workflow(
+        tmp_path, error_mode=error_mode, output_mode=output_mode, matching_fields=matching_fields,
+    )
+    message = "Union inputs have different fields"
+    if expected_columns is None:
+        with pytest.raises(ValueError, match=message):
+            run_workflow_graph(workflow, workflow_context)
+    else:
+        phase_one = run_workflow_graph(workflow, workflow_context)
+        assert list(phase_one.node_results[union].outputs["Output"].columns) == expected_columns
+    package = tmp_path / "package"
+    ModularPackageGenerator().generate(workflow).write(package)
+    destination = tmp_path / "output"
+    result = subprocess.run(
+        [sys.executable, "-I", str(package), "--output-dir", str(destination)],
+        capture_output=True, text=True, check=False,
+    )
+
+    if expected_columns is None:
+        assert result.returncode != 0
+        assert message in result.stderr
+        assert not (destination / "union.csv").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    output = pd.read_csv(destination / "union.csv")
+    assert list(output.columns) == expected_columns
+    assert output["Code"].tolist() == ["A", "B"]
+    assert (message in workflow_context.warnings) == (error_mode == "Warning")
+    assert (message in result.stderr) == (error_mode == "Warning")
+
+
+@pytest.mark.parametrize("options, invalid_field", [
+    ({"output_mode": "Combine"}, "ByName_OutputMode"),
+    ({"error_mode": "Warn"}, "ByName_ErrorMode"),
+])
+def test_union_rejects_unknown_by_name_enums(tmp_path, workflow_context, options, invalid_field):
+    workflow, _ = _byname_workflow(tmp_path, **options)
+    with pytest.raises(ValueError, match=invalid_field):
+        run_workflow_graph(workflow, workflow_context)
+    with pytest.raises(UnsupportedLowering, match=invalid_field):
+        ModularPackageGenerator().generate(workflow)
+    with pytest.raises(UnsupportedLowering, match=invalid_field):
+        ReadablePythonGenerator().generate(workflow)
 
 
 def test_union_by_pos_uses_expected_output_schema(workflow_context):

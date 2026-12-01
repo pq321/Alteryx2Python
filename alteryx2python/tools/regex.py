@@ -21,11 +21,45 @@ def _regex_flags(config: dict[str, Any]) -> int:
     return re.IGNORECASE if config.get("case_insensitive", True) else 0
 
 
-def _parse_simple(value: Any, pattern: re.Pattern[str], config: dict[str, Any]) -> list[str]:
-    text = "" if pd.isna(value) else str(value)
-    matches = pattern.findall(text)
-    values = [item if isinstance(item, str) else item[0] for item in matches]
-    return values[: int(config.get("parse_simple", {}).get("num_fields", 1))]
+def _tokens(value, pattern):
+    if pd.isna(value):
+        return []
+    group = 1 if pattern.groups else 0
+    return [match.group(group) for match in pattern.finditer(str(value))]
+
+
+def tokenize_rows(frame, field, pattern):
+    tokens = frame[field].map(lambda value: _tokens(value, pattern) or [None])
+    output = frame.assign(**{field: tokens}).explode(field, ignore_index=True)
+    values = output[field].astype(object)
+    output[field] = values.where(values.notna(), None)
+    return output
+
+
+def tokenize_columns(frame, field, pattern, names):
+    parts = [_tokens(value, pattern) for value in frame[field]]
+    output = frame.copy()
+    for index, name in enumerate(names):
+        output[name] = pd.Series([row[index] if index < len(row) else None for row in parts],
+                                 index=output.index, dtype=object)
+    return output, [value for value, row in zip(frame[field], parts) if len(row) > len(names)]
+
+
+def tokenize_settings(config):
+    settings = config.get("parse_simple", {})
+    mode = settings.get("error_handling", "")
+    if mode not in {"", "Warn", "Ignore", "Error"}:
+        raise ValueError(f"Unsupported RegEx Tokenize error handling: {mode}")
+    split = bool(settings.get("split_to_rows"))
+    count = int(settings.get("num_fields", 1))
+    if not split and count < 1:
+        raise ValueError("RegEx Tokenize requires at least one output column")
+    root = settings.get("root_name", config["field"])
+    return split, mode, [f"{root}{index}" for index in range(1, count + 1)]
+
+
+def token_overflow_message(value):
+    return f'The Value "{value}" had too many parts to fit the configured output columns.'
 
 
 def regex_tool(
@@ -70,16 +104,18 @@ def regex_tool(
             for field_name, group in zip(fields, match.groups()):
                 output.at[index, field_name] = "" if group is None else group
     elif method == "ParseSimple":
-        settings = config.get("parse_simple", {})
-        root_name = str(settings.get("root_name", field))
-        num_fields = int(settings.get("num_fields", 1))
-        names = [f"{root_name}{index}" for index in range(1, num_fields + 1)]
-        for name in names:
-            output[name] = ""
-        for index, value in output[field].items():
-            parts = _parse_simple(value, pattern, config)
-            for name, part in zip(names, parts):
-                output.at[index, name] = part
+        split, mode, names = tokenize_settings(config)
+        if split:
+            output = tokenize_rows(input_frame, field, pattern)
+        else:
+            output, overflow = tokenize_columns(input_frame, field, pattern, names)
+            if overflow and mode == "Error":
+                raise NotImplementedError("RegEx Tokenize Error mode requires native streaming failure boundaries")
+            if overflow and not mode:
+                raise NotImplementedError("RegEx Tokenize overflow requires explicit ErrorHandling")
+            if mode == "Warn":
+                for value in overflow:
+                    context.record_warning(token_overflow_message(value))
     else:
         raise NotImplementedError(f"RegEx method is not supported: {method}")
 

@@ -116,6 +116,8 @@ def try_lower_vectorized(
     folded_kinds = {column.casefold(): kind for column, kind in known_column_kinds.items()}
 
     def arithmetic_code(operand: LoweredExpr) -> str:
+        if operand.code == "None":
+            return "float('nan')"
         if link is not None and operand.is_series and operand.kind == "any":
             return f"{link(as_formula_series)}({operand.code})"
         return operand.code
@@ -211,6 +213,8 @@ def try_lower_vectorized(
                 is_str_concat = left.kind == "string" or right.kind == "string"
                 if is_str_concat:
                     def as_str_part(part: LoweredExpr) -> str:
+                        if part.code == "None":
+                            return '""'
                         if part.kind == "string":
                             return part.code
                         if part.is_series:
@@ -223,17 +227,20 @@ def try_lower_vectorized(
                         kind="string",
                         imports=imps,
                     )
-                if row_references and left.is_series and right.is_series:
-                    code = f"{left.code}.add({right.code}, fill_value=0)" if left.kind == right.kind == "numeric" else (
-                        f'({left.code}.add({right.code}, fill_value=0) '
-                        f'if pd.api.types.is_numeric_dtype({left.code}) and pd.api.types.is_numeric_dtype({right.code}) '
-                        f'else {left.code} + {right.code})'
-                    )
-                    return LoweredExpr(code, is_series=True, kind="numeric", imports=imps)
-
             if op in {"+", "-", "*", "/", "^"}:
                 python_op = "**" if op == "^" else op
-                code = f"({arithmetic_code(left)} {python_op} {arithmetic_code(right)})"
+                left_code, right_code = arithmetic_code(left), arithmetic_code(right)
+                if op == "/":
+                    if right.is_series:
+                        right_code = f"({right_code}).mask(lambda denominator: denominator.eq(0))"
+                    elif isinstance(node.right, LiteralExpression) and isinstance(node.right.value, (int, float)):
+                        if node.right.value == 0:
+                            right_code = "float('nan')"
+                    elif right.code != "None":
+                        right_code = (
+                            f"({right_code} if pd.notna({right_code}) and {right_code} != 0 else float('nan'))"
+                        )
+                code = f"({left_code} {python_op} {right_code})"
                 return LoweredExpr(code, is_series=either_series, kind="numeric", imports=imps)
 
             if op in {"=", "==", "!=", "<", "<=", ">", ">="}:

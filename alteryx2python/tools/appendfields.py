@@ -10,6 +10,18 @@ from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.field_contracts import coerce_field
 
 
+CARTESIAN_SOURCE_LIMIT = 16
+CARTESIAN_LIMIT_MESSAGE = "There were more than 16 records in the source."
+
+
+def cartesian_mode(config: dict[str, Any]) -> str:
+    mode = config.get("cartesian_mode", "Error")
+    normalized = str(mode).casefold()
+    if normalized not in {"allow", "warn", "error"}:
+        raise ValueError(f"Unsupported AppendFields CartesianMode: {mode!r}")
+    return normalized
+
+
 def _frame(inputs: dict[str, pd.DataFrame], anchor: str) -> pd.DataFrame:
     if anchor not in inputs:
         raise KeyError(f"AppendFields tool requires a {anchor} anchor")
@@ -83,9 +95,16 @@ def appendfields_tool(
 ) -> dict[str, pd.DataFrame]:
     targets = _frame(inputs, "Targets")
     source = _frame(inputs, "Source")
-    mode = str(config.get("cartesian_mode", "Error"))
-    if mode == "Error" and len(targets.index) * len(source.index) > max(len(targets.index), len(source.index)):
-        raise ValueError("AppendFields CartesianMode=Error rejects many-to-many append")
+    mode = cartesian_mode(config)
+    if mode != "allow" and len(source) > CARTESIAN_SOURCE_LIMIT:
+        if mode == "warn":
+            context.record_warning(CARTESIAN_LIMIT_MESSAGE)
+        else:
+            error = ValueError(CARTESIAN_LIMIT_MESSAGE)
+            if (context.runtime_config or {}).get("_cancel_on_error", True):
+                raise error
+            context.record_error(CARTESIAN_LIMIT_MESSAGE)
+            context.continuing_errors.append(error)
 
     fields = config.get("select_fields", [])
     output, names = append_rows(targets, source, fields, config.get("order_changed", False))
@@ -103,7 +122,7 @@ def appendfields_tool(
         outputs=outputs,
         status="success",
         config={
-            "cartesian_mode": mode,
+            "cartesian_mode": mode.capitalize(),
             "input_schema": {"Targets": snapshot_schema(targets), "Source": snapshot_schema(source)},
             "output_schema": snapshot_schema(output),
         },

@@ -67,7 +67,7 @@ def _infer_types(frame: pd.DataFrame, infer_dates: bool = True) -> pd.DataFrame:
     become booleans. Other values stay as text.
     """
     inferred = frame.copy()
-    dates = []
+    fields = []
     for column in inferred.columns:
         values = inferred[column]
         non_empty = [value for value in values if value is not None and str(value) != ""]
@@ -90,9 +90,11 @@ def _infer_types(frame: pd.DataFrame, infer_dates: bool = True) -> pd.DataFrame:
             parsed = pd.to_datetime(values, format="%Y-%m-%d", errors="coerce")
             if parsed.notna().sum() == len(non_empty):
                 inferred[column] = parsed
-                dates.append({"name": column, "type": "Date", "size": 10})
-    if dates:
-        inferred.attrs["alteryx_schema"] = dates
+                fields.append({"name": column, "type": "Date", "size": 10})
+        elif all(ord(char) <= 255 for value in non_empty for char in value):
+            fields.append({"name": column, "type": "V_String", "size": max(map(len, non_empty))})
+    if fields:
+        inferred.attrs["alteryx_schema"] = fields
     return inferred
 
 

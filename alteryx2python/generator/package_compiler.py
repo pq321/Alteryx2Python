@@ -184,7 +184,7 @@ class _SubgraphEmitter:
             UnaryExpression,
         )
         from alteryx2python.expressions.functions import FUNCTION_REGISTRY
-        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, modulo
+        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, divide, modulo
 
         def render(node) -> str:
             if isinstance(node, ParameterExpression):
@@ -229,7 +229,9 @@ class _SubgraphEmitter:
                     return f"{self.linker.function(add_nullable)}({left}, {right})"
                 if op == "%":
                     return f"{self.linker.function(modulo)}({left}, {right})"
-                if op in {"-", "*", "/", "^"}:
+                if op == "/":
+                    return f"{self.linker.function(divide)}({left}, {right})"
+                if op in {"-", "*", "^"}:
                     h_op = self.linker.function(arithmetic_operand)
                     l_code = left if isinstance(node.left, LiteralExpression) and node.left.value is not None else f"{h_op}({left})"
                     r_code = right if isinstance(node.right, LiteralExpression) and node.right.value is not None else f"{h_op}({right})"
@@ -619,9 +621,9 @@ class _SubgraphEmitter:
             return body, imps, params_used, [], True, dict(in_kinds)
 
         if kind == "Union":
+            from alteryx2python.generator.native_relational import lower_union_by_name
             from alteryx2python.tools.union import (
                 _align_manual,
-                _byname_output_columns,
                 _expected_output_columns,
                 _ordered_input_anchors,
                 rename_union_fields,
@@ -634,16 +636,11 @@ class _SubgraphEmitter:
             frames_expr = "[" + ", ".join(arg_names[a] for a in ordered) + "]"
             mode = str(cfg.get("mode", "ByName")).lower()
             lines = [f"frames = {frames_expr}"]
-            by_name_mode = str(cfg.get("by_name_output_mode", "All"))
             homogeneous_nodes = set(self.runtime_facts.get("union_homogeneous_nodes") or ())
             is_proven_homogeneous = node.node_id in homogeneous_nodes and mode == "byname"
 
             if mode == "byname":
-                if by_name_mode.lower() == "subset":
-                    h_cols = self.linker.function(_byname_output_columns)
-                    lines.append(f"columns = {h_cols}(frames, {by_name_mode!r})")
-                else:
-                    lines.append("columns = list(dict.fromkeys(col for f in frames for col in f.columns))")
+                lines.extend(lower_union_by_name(self, cfg))
             elif mode == "bypos":
                 expected = _expected_output_columns(cfg.get("expected_output_schema"))
                 h_rename = self.linker.function(rename_union_fields)
@@ -668,7 +665,7 @@ class _SubgraphEmitter:
                 lines.append(f"return {h_stack}(frames, columns)")
             return lines, imps, params_used, [], False, {}
 
-        if kind == "JoinMultiple":
+        if kind in {"FindReplace", "JoinMultiple"}:
             from alteryx2python.generator.native_relational import lower_relational
 
             lines = lower_relational(self, kind, cfg, arg_names)
@@ -694,15 +691,12 @@ class _SubgraphEmitter:
             return lines, imps, params_used, [], False, {}
 
         if kind == "AppendFields":
+            from alteryx2python.generator.native_relational import lower_appendfields_limit
             from alteryx2python.tools.appendfields import append_rows
 
             t_arg, s_arg = arg_names["Targets"], arg_names["Source"]
-            lines = []
-            if cfg.get("cartesian_mode", "Error") == "Error":
-                lines.extend([
-                    f"if len({t_arg}) * len({s_arg}) > max(len({t_arg}), len({s_arg})):",
-                    '    raise ValueError("AppendFields CartesianMode=Error rejects many-to-many append")',
-                ])
+            lines = lower_appendfields_limit(cfg, s_arg, imps)
+            defer_error = not cfg["_cancel_on_error"] and str(cfg.get("cartesian_mode", "Error")).casefold() == "error"
             sel = [{k: f[k] for k in ("source", "selected", "rename") if k in f} for f in cfg.get("select_fields", [])]
             h_app = self.linker.function(append_rows)
             lines.append(f"out, col_names = {h_app}({t_arg}, {s_arg}, {sel!r}, {bool(cfg.get('order_changed'))!r})")
@@ -716,7 +710,7 @@ class _SubgraphEmitter:
                         f"    out[col_name] = {cast_c}",
                     ])
             lines.append("return out")
-            return lines, imps, params_used, [], False, {}
+            return lines, imps, params_used, ["workflow_errors"] if defer_error else [], False, {}
 
         if kind in {"RunningTotal", "Rank", "TextToColumns"}:
             from alteryx2python.generator.native_tabular import lower_tabular
@@ -1140,7 +1134,7 @@ class _SubgraphEmitter:
         if kind == "MultiRowFormula":
             from dataclasses import fields as dc_fields, is_dataclass
             from alteryx2python.expressions.ast import FieldReference
-            from alteryx2python.tools.multirowformula import _empty_value_for, _target_field
+            from alteryx2python.tools.multirowformula import _empty_row_values, _empty_value_for, _target_field, other_rows_mode
 
             target = _target_field(cfg)
             p_ast = parse_expression(cfg["expression"])
@@ -1161,7 +1155,9 @@ class _SubgraphEmitter:
                         collect_refs(item)
 
             collect_refs(p_ast)
-            nearest = str(cfg.get("other_rows", "Empty")).lower() == "nearest"
+            other_rows = other_rows_mode(cfg)
+            nearest = other_rows == "Nearest"
+            empty = other_rows == "Empty"
             if not nearest and all(offset < 0 and fld.casefold() != target.casefold() for offset, fld in refs.values()):
                 aliases = {ref: f"lag_{i}" for i, ref in enumerate(refs, 1)}
                 lowered = try_lower_vectorized(
@@ -1178,8 +1174,19 @@ class _SubgraphEmitter:
                     if groups and refs:
                         lines.append(f"grouped = out.groupby({groups!r}, sort=False, dropna=False)")
                     source = "grouped" if groups else "out"
+                    if empty and any(in_kinds.get(fld, "any") == "any" for _, fld in refs.values()):
+                        lines.append(f"boundary = {self.linker.function(_empty_row_values)}(out)")
                     for ref, (offset, fld) in refs.items():
-                        lines.append(f"{aliases[ref]} = {source}[{fld!r}].shift({-offset})")
+                        fill = ""
+                        if empty:
+                            field_kind = in_kinds.get(fld, "any")
+                            if field_kind == "any":
+                                fill = f", fill_value=boundary.get({fld!r})"
+                            else:
+                                defaults = {"numeric": 0, "decimal": 0, "bool": False, "string": ""}
+                                if field_kind in defaults:
+                                    fill = f", fill_value={defaults[field_kind]!r}"
+                        lines.append(f"{aliases[ref]} = {source}[{fld!r}].shift({-offset}{fill})")
                     lines.append(f"out[{target!r}] = {lowered.code}")
                     kind_out = lowered.kind
                     if dtype:
@@ -1193,8 +1200,13 @@ class _SubgraphEmitter:
             expr_c = self._scalar_expression(p_ast, param_names, static_consts)
             g_key = f"tuple(row.get(f) for f in {groups!r})" if groups else "()"
             lines = [f"rows = {frame}.copy().to_dict('records')"]
+            if empty and refs:
+                lines.append(f"boundary = {self.linker.function(_empty_row_values)}({frame})")
             if not cfg.get("update_field"):
-                lines.extend(["for row in rows:", f"    row[{target!r}] = {_empty_value_for(target, target, dtype)!r}"])
+                initial = _empty_value_for(dtype)
+                lines.extend(["for row in rows:", f"    row[{target!r}] = {initial!r}"])
+                if empty and refs:
+                    lines.append(f"boundary[{target!r}] = {initial!r}")
             lines.extend([
                 "pos_by_group = {}",
                 "for idx, row in enumerate(rows):",
@@ -1215,7 +1227,8 @@ class _SubgraphEmitter:
                         f"    {neighbor} = positions[rel] if 0 <= rel < len(positions) else {fb}",
                     ])
                 neighbor = neighbors[offset]
-                loop.append(f"    row[{ref_name!r}] = {_empty_value_for(fld, target, dtype)!r} if {neighbor} is None else rows[{neighbor}].get({fld!r})")
+                boundary_value = f"boundary.get({fld!r})" if empty else "None"
+                loop.append(f"    row[{ref_name!r}] = {boundary_value} if {neighbor} is None else rows[{neighbor}].get({fld!r})")
             conv = (
                 "bool" if dtype.lower() == "bool" else (
                     "int" if dtype.lower() in {"byte", "int16", "int32", "int64"} else (
@@ -1251,7 +1264,7 @@ class _SubgraphEmitter:
         arg_names: dict[str, str],
         outputs: tuple[str, ...],
     ) -> list[str]:
-        """Fallback AST specialization for other audited tools (FindReplace, JSONParse, etc.)."""
+        """Fallback AST specialization for other audited tools such as JSONParse."""
         from alteryx2python.generator.readable import _ReturnFrames, _Specialize
         from alteryx2python.tools.registry import TOOL_REGISTRY
 
@@ -1375,12 +1388,14 @@ class _SubgraphEmitter:
             _next_input_anchor_name,
             _normalized_config,
             _topological_order,
+            cancels_on_error,
         )
         from alteryx2python.runtime.scheduling import container_guards
         from alteryx2python.tools.registry import TOOL_REGISTRY
 
         by_id = {n.node_id: n for n in self.workflow.nodes}
         order = _topological_order(self.workflow.nodes, self.workflow.edges)
+        stop_on_error = cancels_on_error(self.workflow.source_xml)
 
         # Determine which output anchors of each node are actually consumed downstream
         consumed_by_node: dict[str, set[str]] = {n.node_id: set() for n in self.workflow.nodes}
@@ -1399,7 +1414,7 @@ class _SubgraphEmitter:
         }
 
         used_func_names = {"run_pipeline", "transform", "_transform", "_call_stage", "run_stage"}
-        used_var_names: set[str] = {"audit", "config", "params", "results", "read_table", "write_result", "operations", "run_stage"} | set(param_names.values())
+        used_var_names: set[str] = {"audit", "config", "params", "results", "read_table", "write_result", "operations", "run_stage", "workflow_errors"} | set(param_names.values())
         var_by_anchor: dict[tuple[str, str], str] = {}
         orchestration_lines: list[str] = []
         mapping_entries: list[dict[str, Any]] = []
@@ -1435,6 +1450,8 @@ class _SubgraphEmitter:
                 source_tool_id=node.source_tool_id,
                 expected_output_schema=node.expected_output_schema,
             )
+            if node.tool_type == "AppendFields":
+                cfg["_cancel_on_error"] = stop_on_error
 
             # Handle I/O & Reference Boundary Nodes directly in run_pipeline(config)
             if node.tool_type == "DbFileInput":
@@ -1639,6 +1656,9 @@ class _SubgraphEmitter:
         io_imports = sorted(used_io_helpers)
         all_imports = set(self.pipeline_imports)
         entry_name = "run_pipeline" if self.is_macro else "transform"
+        has_deferred_errors = any("workflow_errors" in op.runtime_kwargs for op in compiled_ops.values())
+        error_setup = ["    workflow_errors = []"] if has_deferred_errors else []
+        error_check = ["    if workflow_errors:", "        raise workflow_errors[0]"] if has_deferred_errors else []
         if not self.is_macro:
             has_sinks = "write_output_table" in used_io_helpers
             run_lines = [
@@ -1648,7 +1668,9 @@ class _SubgraphEmitter:
                 "",
                 "def _transform(read_table, params, operations, *, run_stage=_call_stage, audit=None, write_result=None):",
                 *(["    results = {}"] if has_sinks else []),
+                *error_setup,
                 *orchestration_lines,
+                *error_check,
             ]
             if has_sinks:
                 run_lines.append("    return results")
@@ -1677,7 +1699,9 @@ class _SubgraphEmitter:
             ]
             if "write_output_table" in used_io_helpers:
                 run_lines.append("    written_outputs = {}")
+            run_lines.extend(error_setup)
             run_lines.extend(orchestration_lines)
+            run_lines.extend(error_check)
             run_lines.append('    return {"frames": {' + terminal_items + "}}")
 
         if self.is_macro and io_imports:

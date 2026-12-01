@@ -28,6 +28,7 @@ def parse_regex_config(raw_config: dict[str, Any]) -> ToolParserResult:
                 "split_to_rows": _bool_value(child(parse_simple, "SplitToRows")),
                 "root_name": text(child(parse_simple, "RootName"), text(raw_config.get("Field"))),
                 "num_fields": int(str(attributes(child(parse_simple, "NumFields")).get("value", "1")) or "1"),
+                "error_handling": text(child(parse_simple, "ErrorHandling")),
             },
             "parse_complex_fields": [
                 str(attributes(field).get("field", ""))

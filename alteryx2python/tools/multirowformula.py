@@ -6,10 +6,20 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
-from alteryx2python.expressions.standard_functions import frame_field_types
+from alteryx2python.expressions.standard_functions import frame_field_types, predicate_for_field_type
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+
+
+OTHER_ROWS_MODES = ("Empty", "NULL", "Nearest")
+
+
+def other_rows_mode(config: dict[str, Any]) -> str:
+    mode = config.get("other_rows", "Empty")
+    if mode not in OTHER_ROWS_MODES:
+        raise ValueError(f"MultiRowFormula unknown OtherRows {mode!r}. Expected {', '.join(OTHER_ROWS_MODES)}")
+    return mode
 
 
 def _target_field(config: dict[str, Any]) -> str:
@@ -18,10 +28,19 @@ def _target_field(config: dict[str, Any]) -> str:
     return str(config.get("create_field_name", ""))
 
 
-def _empty_value_for(field_name: str, target_field: str, field_type: str) -> Any:
-    if field_name == target_field and field_type.lower() in {"bool", "byte", "int16", "int32", "int64", "fixeddecimal", "double", "float"}:
+def _empty_value_for(field_type: str | None) -> Any:
+    predicate = predicate_for_field_type(field_type)
+    if predicate == "ISNUMBER":
         return 0
+    if predicate == "ISSTRING":
+        return ""
+    if str(field_type).lower() in {"bool", "boolean"}:
+        return False
     return None
+
+
+def _empty_row_values(frame: pd.DataFrame) -> dict[str, Any]:
+    return {name: _empty_value_for(field_type) for name, field_type in frame_field_types(frame).items()}
 
 
 def _coerce_value(value: Any, field_type: str) -> Any:
@@ -46,7 +65,7 @@ def _resolve_reference_index(position: int, offset: int, group_positions: list[i
     target_group_index = group_index + offset
     if 0 <= target_group_index < len(group_positions):
         return group_positions[target_group_index]
-    if other_rows.lower() == "nearest" and group_positions:
+    if other_rows == "Nearest" and group_positions:
         return group_positions[0] if target_group_index < 0 else group_positions[-1]
     return None
 
@@ -56,21 +75,19 @@ def _add_row_references(
     rows: list[dict[str, Any]],
     position: int,
     group_positions: list[int],
-    config: dict[str, Any],
+    num_rows: int,
+    other_rows: str,
+    field_types: dict[str, str | None],
+    boundary: dict[str, Any],
 ) -> None:
-    num_rows = int(config.get("num_rows", 1))
-    other_rows = str(config.get("other_rows", "Empty"))
-    target_field = _target_field(config)
-    field_type = str(config.get("create_field_type", ""))
-    field_names = set().union(*(row.keys() for row in rows)) if rows else set()
     for offset in range(-num_rows, num_rows + 1):
         if offset == 0:
             continue
         reference_index = _resolve_reference_index(position, offset, group_positions, other_rows)
-        for field_name in field_names:
+        for field_name in field_types:
             key = f"Row{offset}:{field_name}"
             if reference_index is None:
-                row_context[key] = _empty_value_for(field_name, target_field, field_type)
+                row_context[key] = boundary.get(field_name)
             else:
                 row_context[key] = rows[reference_index].get(field_name)
 
@@ -94,20 +111,27 @@ def multirowformula_tool(
         raise ValueError("MultiRowFormula config requires expression")
     group_by_fields = [str(field) for field in config.get("group_by_fields", [])]
     ensure_fields_exist(input_frame, group_by_fields)
+    other_rows = other_rows_mode(config)
+    num_rows = int(config.get("num_rows", 1))
 
     rows = input_frame.copy().to_dict("records")
-    if not bool(config.get("update_field", False)):
+    field_types = frame_field_types(input_frame)
+    if not config.get("update_field"):
+        field_types[target_field] = config.get("create_field_type")
+        initial_value = _empty_value_for(field_types[target_field])
         for row in rows:
-            row[target_field] = _empty_value_for(target_field, target_field, str(config.get("create_field_type", "")))
+            row[target_field] = initial_value
+    boundary = (
+        {name: _empty_value_for(dtype) for name, dtype in field_types.items()}
+        if other_rows == "Empty"
+        else {}
+    )
 
     positions_by_group: dict[tuple[Any, ...], list[int]] = {}
     for index, row in enumerate(rows):
         positions_by_group.setdefault(_group_key(row, group_by_fields), []).append(index)
 
     parsed_expression = parse_expression(expression)
-    field_types = frame_field_types(input_frame)
-    if not config.get("update_field"):
-        field_types[target_field] = config.get("create_field_type")
     for index, row in enumerate(rows):
         row_context = dict(row)
         _add_row_references(
@@ -115,13 +139,14 @@ def multirowformula_tool(
             rows,
             index,
             positions_by_group[_group_key(row, group_by_fields)],
-            config,
+            num_rows,
+            other_rows,
+            field_types,
+            boundary,
         )
         try:
             computed = evaluate_expression(parsed_expression, row_context, field_types=field_types)
         except TypeError:
-            # Alteryx null-propagation semantics: arithmetic against a null
-            # row reference (first row, OtherRows=Empty) yields null.
             computed = None
         row[target_field] = _coerce_value(
             computed,
@@ -141,8 +166,8 @@ def multirowformula_tool(
             "target_field": target_field,
             "expression": expression,
             "group_by_fields": group_by_fields,
-            "other_rows": config.get("other_rows", "Empty"),
-            "num_rows": config.get("num_rows", 1),
+            "other_rows": other_rows,
+            "num_rows": num_rows,
             "input_schema": snapshot_schema(input_frame),
             "output_schema": snapshot_schema(output),
         },

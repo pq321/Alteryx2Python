@@ -102,8 +102,8 @@ def test_file_family_round_trip_standalone(tmp_path, suffix, code):
     else:
         data.to_csv(source, sep="\t", index=False)
     builder = WorkflowBuilder()
-    input_id = builder._node("DbFileInput", f'<File FileFormat="{code}">{source.name}</File>', (30, 100))
     delimiter = "<FormatSpecificOptions><Delimeter>\\t</Delimeter></FormatSpecificOptions>" if suffix == ".tsv" else ""
+    input_id = builder._node("DbFileInput", f'<File FileFormat="{code}">{source.name}</File>{delimiter}', (30, 100))
     sink_id = builder._node("DbFileOutput", f'<File FileFormat="{code}">out{suffix}</File>{delimiter}', (150, 100))
     builder.connect(input_id, sink_id)
     workflow = tmp_path / "roundtrip.yxmd"
@@ -112,6 +112,49 @@ def test_file_family_round_trip_standalone(tmp_path, suffix, code):
     prepare_migration(workflow, case)
     result = resume_migration(case)
     assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result
+    if suffix == ".tsv":
+        pd.testing.assert_frame_equal(pd.read_csv(case / "delivery/delivery-output/out.tsv", sep="\t"), data)
+
+
+def test_tsv_without_configured_delimiter_uses_csv_default(tmp_path):
+    # First record of the Designer 2025.1.2 AMP delim_tsv_out.yxdb probe.
+    # Its one field was named "A B C" and the cell retained both tabs.
+    (tmp_path / "source.tsv").write_bytes(b"A\tB\tC\nx\ty\t1\n")
+    builder = WorkflowBuilder()
+    source = builder._node("DbFileInput", '<File FileFormat="0">source.tsv</File>', (30, 100))
+    sink = builder._node("DbFileOutput", '<File FileFormat="0">out.tsv</File>', (150, 100))
+    builder.connect(source, sink)
+    workflow = tmp_path / "delimiter.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    case = tmp_path / "case"
+    prepare_migration(workflow, case)
+    result = resume_migration(case)
+    assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result
+    frame = pd.read_csv(case / "delivery/delivery-output/out.tsv", dtype=str)
+    assert frame.columns.tolist() == ["A B C"]
+    assert frame.values.tolist() == [["x\ty\t1"]]
+
+
+@pytest.mark.parametrize(("option", "expected"), [
+    ("", b"name,desk\r\nalpha,client\r\n"),
+    (r"<Delimeter>\t</Delimeter>", b"name\tdesk\r\nalpha\tclient\r\n"),
+])
+def test_tsv_output_delimiter_uses_format_options_not_suffix(tmp_path, option, expected):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["name", "desk"], [["alpha", "client"]])
+    sink = builder._node(
+        "DbFileOutput",
+        f'<File FileFormat="0">out.tsv</File><FormatSpecificOptions>{option}</FormatSpecificOptions>',
+        (200, 100),
+    )
+    builder.connect(source, sink)
+    workflow = tmp_path / "delimiter.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    case = tmp_path / "case"
+    prepare_migration(workflow, case)
+    result = resume_migration(case)
+    assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result
+    assert (case / "delivery/delivery-output/out.tsv").read_bytes() == expected
 
 
 def test_xlsm_sheet_and_range_modes_preserve_vba_part(tmp_path):

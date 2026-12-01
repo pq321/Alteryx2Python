@@ -65,7 +65,7 @@ def _csv_headers(source, options):
     for index, line in enumerate(lines, start):
         if line.strip():
             labels = next(csv.reader(chain((line,), lines), delimiter=options.get("delimiter", ",")))
-            return input_field_names(labels, "Field_"), index
+            return input_field_names([label.replace("\t", " ") for label in labels], "Field_"), index
     return [], start
 
 

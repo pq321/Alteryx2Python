@@ -423,7 +423,7 @@ def test_findreplace_helper_configuration_and_anchor_maps_are_compiled_away(tmp_
     builder = WorkflowBuilder()
     target = builder.add_text_input(['label'], [['hello red'], ['green']])
     lookup = builder.add_text_input(['term', 'replacement'], [['red', 'blue']])
-    operation = builder._node('FindReplace', '<FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>' + mode + '</ReplaceMode><ReplaceAppendFields><Field field="replacement"/></ReplaceAppendFields>', (1, 0))
+    operation = builder._node('FindReplace', '<FieldFind>label</FieldFind><FieldSearch>term</FieldSearch><FindMode>FindAny</FindMode><ReplaceFoundField>replacement</ReplaceFoundField><ReplaceMode>' + mode + '</ReplaceMode><ReplaceMultipleFound value="True"/><ReplaceAppendFields><Field field="replacement"/></ReplaceAppendFields>', (1, 0))
     builder.connect(target, operation, target_anchor='Targets')
     builder.connect(lookup, operation, target_anchor='Source')
     workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / 'replace.yxmd')

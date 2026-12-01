@@ -371,6 +371,7 @@ def _apply_dynamic_action(root, action, values):
     path = _value(action, "Destination")
     destinations = {
         "Update Cell": (r"Data/r\[\d+\]/c\[\d+\]", "TextInput"),
+        "Update Detour Direction": (r"DetourRight/@value", "Detour"),
         "Update Detour Direction from Question": (r"DetourRight/@value", "Detour"),
         "Enable/Disable Container": (r"Disabled/@value", "ToolContainer"),
         "Enable/Disable Container from Question": (r"Disabled/@value", "ToolContainer"),

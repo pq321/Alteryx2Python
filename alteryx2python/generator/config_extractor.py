@@ -139,6 +139,8 @@ def _toml_scalar(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_toml_scalar(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(_render_table_entries(value)) + " }"
     if value is None:
         return '""'
     return json.dumps(str(value), ensure_ascii=False)
@@ -539,6 +541,8 @@ def extract_config(
                 "columns": fields_list,
                 "dtypes": dtypes_map,
             }
+            if schema := inferred.attrs.get("alteryx_schema"):
+                ref_entry["schema"] = schema
             if null_Sentinels:
                 ref_entry["null_rows"] = {k: v for k, v in null_Sentinels.items()}
             if cell_params:
@@ -578,7 +582,7 @@ def extract_config(
             elif format_name == "csv":
                 if not p.name:
                     raise UnsupportedLowering("DbFileOutput requires a filename")
-                has_header, delim, ending, encoding = delimited_output_options(cfg)
+                has_header, delim, ending, encoding, quote_mode = delimited_output_options(cfg)
                 out_entry = {
                     "path": p.as_posix(),
                     "filename": p.name,
@@ -588,6 +592,8 @@ def extract_config(
                     "has_header": bool(has_header),
                     "line_terminator": ending,
                 }
+                if quote_mode in {"true", "never"}:
+                    out_entry["quote_mode"] = quote_mode
                 if node.node_id in alteryx_csv_outputs:
                     out_entry["alteryx_Compat_format"] = True
             elif format_name in {"json", "parquet"}:

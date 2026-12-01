@@ -167,7 +167,7 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         raise UnsupportedLowering(f"Unsupported DbFileOutput FileFormat: {file_format or path.suffix}")
     if not path.name:
         raise UnsupportedLowering("DbFileOutput requires a filename")
-    header, delimiter, ending, encoding = delimited_output_options(config)
+    header, delimiter, ending, encoding, quote_mode = delimited_output_options(config)
     limit = _max_records(config)
     writer = compiler.linker.function(write_delimited_table)
     lines = [
@@ -182,7 +182,8 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
             f'path = {resolve_output}({parameter}, output_dir, input_dir, use_workflow_output_paths)',
         ]
     return lines + [
-        f"{writer}(path, output, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, encoding={encoding!r})",
+        f"{writer}(path, output, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, "
+        f"encoding={encoding!r}, quote_mode={quote_mode!r})",
         "return None",
     ]
 

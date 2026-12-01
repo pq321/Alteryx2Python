@@ -33,7 +33,9 @@ def lower_reshape(compiler, kind, config, frame):
             lines += ['fields.extend(column for column in output.columns if column not in fields)']
         return lines + ['for field in fields or list(output.columns):', f'    output[field] = {function}(output[field])', 'return output']
     if kind == 'RegEx':
-        from alteryx2python.tools.regex import _replacement
+        from alteryx2python.tools.regex import (
+            _replacement, token_overflow_message, tokenize_columns, tokenize_rows, tokenize_settings,
+        )
         compiler.linker.imports.add('import re')
         field, method = config.get('field', ''), config.get('method', 'Match')
         flags = 're.IGNORECASE' if config.get('case_insensitive', True) else '0'
@@ -46,18 +48,31 @@ def lower_reshape(compiler, kind, config, frame):
             lines += ['values = []', f'for value in output[{field!r}]:', '    text = "" if pd.isna(value) else str(value)',
                       '    match = pattern.search(text)', f'    values.append({replacement}({config.get("replace_expression", "")!r}, match) if match else {fallback})',
                       f'output[{field!r}] = values']
-        elif method in {'ParseSimple', 'ParseComplex'}:
-            settings = config.get('parse_simple', {})
-            names = ([str(name) for name in config.get('parse_complex_fields', [])] if method == 'ParseComplex' else
-                     [str(settings.get('root_name', field)) + str(index) for index in range(1, int(settings.get('num_fields', 1)) + 1)])
+        elif method == 'ParseComplex':
+            names = [str(name) for name in config.get('parse_complex_fields', [])]
             for name in names:
                 lines += [f'output[{name!r}] = ""']
             lines += [f'for index, value in output[{field!r}].items():', '    text = "" if pd.isna(value) else str(value)']
-            if method == 'ParseComplex':
-                lines += ['    match = pattern.search(text)', '    if match is None:', '        continue', '    parts = match.groups()']
-            else:
-                lines += [f'    parts = [part if isinstance(part, str) else part[0] for part in pattern.findall(text)][: {len(names)}]']
+            lines += ['    match = pattern.search(text)', '    if match is None:', '        continue', '    parts = match.groups()']
             lines += [f'    for name, part in zip({names!r}, parts):', '        output.at[index, name] = "" if part is None else part']
+        elif method == 'ParseSimple':
+            try:
+                split, mode, names = tokenize_settings(config)
+            except ValueError as error:
+                raise UnsupportedLowering(str(error)) from error
+            if split:
+                tokenize = compiler.linker.function(tokenize_rows)
+                return lines[1:] + [f'return {tokenize}({frame}, {field!r}, pattern)']
+            if mode == 'Error':
+                raise UnsupportedLowering('RegEx Tokenize Error mode requires native streaming failure boundaries')
+            tokenize = compiler.linker.function(tokenize_columns)
+            lines = lines[1:] + [f'output, overflowing = {tokenize}({frame}, {field!r}, pattern, {names!r})']
+            if mode == 'Warn':
+                compiler.linker.imports.add('import warnings')
+                message = compiler.linker.function(token_overflow_message)
+                lines += ['for value in overflowing:', f'    warnings.warn({message}(value), RuntimeWarning, stacklevel=2)']
+            elif not mode:
+                lines += ['if overflowing:', '    raise NotImplementedError("RegEx Tokenize overflow requires explicit ErrorHandling")']
         else:
             raise UnsupportedLowering(f'Unsupported RegEx method: {method}')
         return lines + ['return output']

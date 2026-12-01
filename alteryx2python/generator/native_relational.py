@@ -3,7 +3,62 @@ from alteryx2python.generator.native_fields import coerce
 from alteryx2python.generator.source_linker import UnsupportedLowering
 
 
+def lower_union_by_name(compiler, config):
+    from alteryx2python.tools.union import _byname_output_columns, byname_union_options, check_byname_fields
+
+    try:
+        output_mode, error_mode = byname_union_options(config)
+    except ValueError as error:
+        raise UnsupportedLowering(str(error)) from error
+    lines = []
+    if error_mode != 'ignore':
+        check_fields = compiler.linker.function(check_byname_fields)
+        lines.append(f'{check_fields}(frames, {error_mode!r})')
+    if output_mode == 'subset':
+        select_columns = compiler.linker.function(_byname_output_columns)
+        lines.append(f'columns = {select_columns}(frames, {output_mode!r})')
+    else:
+        lines.append('columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))')
+    return lines
+
+
+def lower_appendfields_limit(config, source, imports):
+    from alteryx2python.tools.appendfields import CARTESIAN_LIMIT_MESSAGE, CARTESIAN_SOURCE_LIMIT, cartesian_mode
+
+    try:
+        mode = cartesian_mode(config)
+    except ValueError as error:
+        raise UnsupportedLowering(str(error)) from error
+    if mode == 'allow':
+        return []
+    if mode == 'warn':
+        imports.add('import warnings')
+        emit = f'warnings.warn({CARTESIAN_LIMIT_MESSAGE!r}, RuntimeWarning, stacklevel=2)'
+    elif config.get('_cancel_on_error', True):
+        emit = f'raise ValueError({CARTESIAN_LIMIT_MESSAGE!r})'
+    else:
+        emit = f'workflow_errors.append(ValueError({CARTESIAN_LIMIT_MESSAGE!r}))'
+    return [f'if len({source}) > {CARTESIAN_SOURCE_LIMIT}:', f'    {emit}']
+
+
 def lower_relational(compiler, kind, config, arguments):
+    if kind == 'FindReplace':
+        from alteryx2python.tools.findreplace import findreplace_frames, findreplace_modes
+
+        try:
+            find_mode, replace_mode = findreplace_modes(config)
+        except ValueError as error:
+            raise UnsupportedLowering(str(error)) from error
+        if not {"Targets", "Source"} <= arguments.keys():
+            raise UnsupportedLowering("FindReplace requires both connected inputs")
+        options = (
+            config.get("field_find", ""), config.get("field_search", ""), find_mode, replace_mode,
+            config.get("replace_found_field", ""), config.get("append_fields", []),
+            config.get("no_case", False), config.get("match_whole_word", False),
+            config.get("replace_multiple_found", True),
+        )
+        apply = compiler.linker.function(findreplace_frames)
+        return [f"return {apply}({arguments['Targets']}, {arguments['Source']}, *{options!r})"]
     if kind == 'JoinMultiple':
         from alteryx2python.tools.joinmultiple import (
             _apply_select, _connection_name, _join_by_fields, _join_by_position, _join_fields, _ordered_inputs,
@@ -37,7 +92,7 @@ def lower_relational(compiler, kind, config, arguments):
         lines = [f'frames = {frames}']
         mode = str(config.get('mode', 'ByName')).lower()
         if mode == 'byname':
-            lines += ['columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))']
+            lines += lower_union_by_name(compiler, config)
         elif mode == 'bypos':
             expected = _expected_output_columns(config.get('expected_output_schema'))
             rename = compiler.linker.function(rename_union_fields)
@@ -62,10 +117,7 @@ def lower_relational(compiler, kind, config, arguments):
         from alteryx2python.tools.appendfields import append_rows
 
         targets, source = arguments['Targets'], arguments['Source']
-        lines = []
-        if config.get('cartesian_mode', 'Error') == 'Error':
-            lines += [f'if len({targets}) * len({source}) > max(len({targets}), len({source})):',
-                      '    raise ValueError("AppendFields CartesianMode=Error rejects many-to-many append")']
+        lines = lower_appendfields_limit(config, source, compiler.linker.imports)
         fields = config.get('select_fields', [])
         selection = [{key: field[key] for key in ('source', 'selected', 'rename') if key in field} for field in fields]
         append = compiler.linker.function(append_rows)

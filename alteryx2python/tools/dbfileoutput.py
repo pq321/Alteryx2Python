@@ -74,9 +74,7 @@ def _max_records(config: dict[str, Any]) -> int | None:
 
 def _line_ending(config: dict[str, Any]) -> str:
     style = _format_option(config, "LineEndStyle", "CRLF").upper()
-    if style == "LF":
-        return "\n"
-    return "\r\n"
+    return {"LF": "\n", "CR": "\r"}.get(style, "\r\n")
 
 
 def _format_cell(value: Any, date_only: bool = False) -> str | None:
@@ -103,17 +101,18 @@ def _date_columns(frame: pd.DataFrame) -> set[str]:
 
 def delimited_output_options(config):
     header = _format_option(config, "HeaderRow", "True").lower() == "true"
-    default_delimiter = "\t" if str(config.get("file", "")).lower().endswith(".tsv") else ","
-    delimiter = _format_option(config, "Delimeter", default_delimiter) or default_delimiter
+    delimiter = _format_option(config, "Delimeter", ",") or ","
     if delimiter == r"\t":
         delimiter = "\t"
     line_ending = _line_ending(config)
     code_page = _format_option(config, "CodePage", "28591")
     encoding = {"65001": "utf-8-sig" if _format_option(config, "WriteBOM", "False").lower() == "true" else "utf-8", "1200": "utf-16", "28591": "latin-1"}.get(code_page, f"cp{code_page}")
-    return header, delimiter, line_ending, encoding
+    quote_mode = _format_option(config, "ForceQuotes", "False").strip().lower()
+    return header, delimiter, line_ending, encoding, quote_mode
 
 
-def write_delimited_table(path, frame, *, header, delimiter, line_ending, encoding, midnight_as_date=False):
+def write_delimited_table(path, frame, *, header, delimiter, line_ending, encoding, quote_mode="false",
+                          midnight_as_date=False):
     date_columns = _date_columns(frame)
     ensure_output_directory(path.parent)
 
@@ -126,14 +125,19 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
     def csv_field(value):
         if value is None:
             return ""
-        if value == "" or value != value.strip(" \t") or delimiter in value or any(mark in value for mark in '"\r\n'):
+        if quote_mode == "never":
+            if delimiter in value:
+                raise ValueError("When Quote Mode is Never, field cannot contain a delimiter character")
+            return value
+        if (quote_mode == "true" or value == "" or value != value.strip(" \t")
+                or delimiter in value or any(mark in value for mark in '"\r\n')):
             return '"' + value.replace('"', '""') + '"'
         return value
 
     with path.open("w", encoding=encoding, newline="") as stream:
         if header:
             stream.write(delimiter.join(csv_field(str(column)) for column in frame.columns) + line_ending)
-        if not header and len(frame.columns) == 1:
+        if not header and len(frame.columns) == 1 and quote_mode not in {"true", "never"}:
             values = (format_value(value, frame.columns[0]) or "" for value in frame.iloc[:, 0])
             stream.write(line_ending.join(values) + line_ending)
             return
@@ -142,8 +146,9 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
             stream.write(delimiter.join(fields) + line_ending)
 
 
-def write_delimited_frame(path, output_frame, header, delimiter, line_ending, encoding):
-    write_delimited_table(path, output_frame, header=header, delimiter=delimiter, line_ending=line_ending, encoding=encoding)
+def write_delimited_frame(path, output_frame, header, delimiter, line_ending, encoding, quote_mode="false"):
+    write_delimited_table(path, output_frame, header=header, delimiter=delimiter,
+                          line_ending=line_ending, encoding=encoding, quote_mode=quote_mode)
 
 
 def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[str, Any]) -> None:

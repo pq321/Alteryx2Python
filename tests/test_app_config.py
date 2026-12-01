@@ -2,12 +2,29 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
-from alteryx2python.runtime.app_config import configure_workflow, question_manifest
+from alteryx2python.runtime.app_config import apply_actions, configure_workflow, question_manifest
 from alteryx2python.workflow_spec import WorkflowSpec, NodeSpec, EdgeSpec
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.executor import run_workflow_graph
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.generator.python_generator import PythonGenerator
+
+
+@pytest.mark.parametrize("value", ["True", "False"])
+def test_condition_action_can_set_native_detour_direction(value):
+    root = ET.fromstring(f"""
+        <AlteryxDocument><Nodes><Node ToolID="3">
+          <GuiSettings Plugin="AlteryxBasePluginsGui.Detour.Detour"/>
+          <Properties><Configuration><DetourRight value="False"/></Configuration></Properties>
+        </Node></Nodes><Properties><RuntimeProperties><Actions><NoCondition><True><Action>
+          <Type>Dynamic</Type><ToolId value="2"/><Mode>Expression</Mode>
+          <Mapping>Update Detour Direction</Mapping><Expression>"{value}"</Expression>
+          <Destination>3/DetourRight/@value</Destination>
+        </Action></True></NoCondition></Actions></RuntimeProperties></Properties></AlteryxDocument>
+    """)
+    bound = apply_actions(root, {})
+    assert bound.find(".//DetourRight").get("value") == value
+    assert root.find(".//DetourRight").get("value") == "False"
 
 
 def app_xml():

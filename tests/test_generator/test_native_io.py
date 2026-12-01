@@ -275,6 +275,20 @@ def test_output_scalar_formatting_matches_runtime(tmp_path, frame, header):
     pd.testing.assert_frame_equal(frame, original, check_exact=True)
 
 
+def test_delimited_output_uses_native_quote_modes(tmp_path):
+    frame = pd.DataFrame({"Item": ['a"b', None, "a,b"], "Amount": [1, 2, 3]})
+    config = {"file": "quoted.csv", "format_specific_options": {"ForceQuotes": "True"}}
+    compiled = _compile("DbFileOutput", config, "source_frame")
+    compiled(frame, input_dir=tmp_path, output_dir=tmp_path)
+    assert (tmp_path / "quoted.csv").read_bytes() == b'"Item","Amount"\r\n"a""b","1"\r\n,"2"\r\n"a,b","3"\r\n'
+
+    config = {"file": "never.csv", "format_specific_options": {"ForceQuotes": "Never"}}
+    compiled = _compile("DbFileOutput", config, "source_frame")
+    with pytest.raises(ValueError, match="cannot contain a delimiter"):
+        compiled(frame, input_dir=tmp_path, output_dir=tmp_path)
+    assert (tmp_path / "never.csv").read_bytes() == b'Item,Amount\r\na"b,1\r\n,2\r\n'
+
+
 @pytest.mark.parametrize(
     "kind, file, attributes, message",
     [

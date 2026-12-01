@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list, attributes, child, text
+from alteryx2python.tools.sample import sample_mode
 
 
 def parse_sample_config(raw_config: dict[str, Any]) -> ToolParserResult:
-    legacy_values = _legacy_value_config(raw_config)
-    if legacy_values:
+    if "Mode" not in raw_config and (legacy_values := _legacy_value_config(raw_config)):
         return ToolParserResult(normalized_config=legacy_values)
 
     group_fields = [
@@ -15,13 +15,17 @@ def parse_sample_config(raw_config: dict[str, Any]) -> ToolParserResult:
         for field in as_list(child(raw_config, "GroupFields").get("Field", []))
         if attributes(field).get("name")
     ]
-    return ToolParserResult(
-        normalized_config={
-            "mode": text(raw_config.get("Mode"), "First"),
-            "n": int(text(raw_config.get("N"), "0") or "0"),
-            "group_fields": group_fields,
-        }
-    )
+    settings = {
+        "n": int(text(raw_config.get("N"), "0") or "0"),
+        "group_fields": group_fields,
+    }
+    if "Mode" in raw_config:
+        settings["mode"] = text(raw_config["Mode"])
+    try:
+        settings["mode"] = sample_mode(settings)
+    except ValueError as error:
+        return ToolParserResult(settings, [str(error)])
+    return ToolParserResult(settings)
 
 
 def _legacy_value_config(raw_config: dict[str, Any]) -> dict[str, Any]:

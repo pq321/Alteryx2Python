@@ -10,6 +10,16 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 
 
+SAMPLE_MODES = ("First", "Last", "Skip", "Sample", "Random", "NPercent")
+
+
+def sample_mode(config: dict[str, Any]) -> str:
+    mode = config.get("mode", "First")
+    if mode not in SAMPLE_MODES:
+        raise ValueError(f"Unsupported Sample Mode {mode!r}; expected {', '.join(SAMPLE_MODES)}")
+    return mode
+
+
 def _apply_grouped(frame: pd.DataFrame, group_fields: list[str], sampler) -> pd.DataFrame:
     if not group_fields:
         return sampler(frame)
@@ -30,18 +40,17 @@ def sample_by_chance(frame, n, rng):
 
 
 def _sample_frame(frame: pd.DataFrame, mode: str, n: int) -> pd.DataFrame:
-    normalized = mode.lower()
-    if normalized == "first":
+    if mode == "First":
         return frame.head(n).copy()
-    if normalized == "last":
+    if mode == "Last":
         return frame.tail(n).copy()
-    if normalized == "skip":
+    if mode == "Skip":
         return frame.iloc[n:].copy()
-    if normalized in {"sample", "everynth"}:
+    if mode == "Sample":
         if n == 0:
             return frame.iloc[0:0].copy()
         return frame.iloc[::n].copy()
-    if normalized == "npercent":
+    if mode == "NPercent":
         count = (len(frame.index) * n + 50) // 100
         return frame.head(count).copy()
     raise NotImplementedError(f"Sample mode is not supported: {mode}")
@@ -57,13 +66,13 @@ def sample_tool(
     input_frame = inputs["Input"]
     if not isinstance(input_frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
-    mode = str(config.get("mode", "First"))
+    mode = sample_mode(config)
     n = int(config.get("n", 0))
     group_fields = [str(field) for field in config.get("group_fields", [])]
 
     if n < 0:
         raise ValueError("Sample N must be non-negative")
-    if mode.lower() == "random":
+    if mode == "Random":
         rng = np.random.default_rng(0)
         output = _apply_grouped(input_frame, group_fields, lambda frame: sample_by_chance(frame, n, rng))
     else:

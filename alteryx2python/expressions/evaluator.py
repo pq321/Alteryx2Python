@@ -14,7 +14,7 @@ from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.fields import field_value
 from alteryx2python.expressions.functions import call_function
 from alteryx2python.expressions.standard_functions import predicate_for_field_type
-from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, modulo
+from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, divide, modulo
 
 
 def evaluate_expression(node, row: dict[str, Any], constants: dict[str, Any] | None = None, *, field_types=None) -> Any:
@@ -83,14 +83,14 @@ def _evaluate_binary(node: BinaryExpression, row: dict[str, Any], constants: dic
         return add_nullable(left, right)
     if node.operator == "%":
         return modulo(left, right)
-    if node.operator in {"-", "*", "/", "^"}:
+    if node.operator == "/":
+        return divide(left, right)
+    if node.operator in {"-", "*", "^"}:
         left, right = arithmetic_operand(left), arithmetic_operand(right)
     if node.operator == "-":
         return left - right
     if node.operator == "*":
         return left * right
-    if node.operator == "/":
-        return left / right
     if node.operator == "^":
         return left ** right
     if node.operator in {"=", "==", "!=", ">", ">=", "<", "<="}:

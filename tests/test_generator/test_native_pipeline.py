@@ -6,7 +6,9 @@ import sys
 import pandas as pd
 import pytest
 
+from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.generator.readable import ReadablePythonGenerator
+from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import run_workflow_graph
@@ -152,8 +154,8 @@ def test_sort_reads_saved_dictionary_locale_and_preserves_product_codes_in_both_
     assert checkpoints["3"]["Output"]["Prod"].tolist() == sorted(products)
 
 
-@pytest.mark.parametrize("mode,n", [("First", 2), ("Last", 2), ("Sample", 2), ("EveryNth", 3),
-                                  ("Random", 3), ("NPercent", 50), ("EveryNth", 0)])
+@pytest.mark.parametrize("mode,n", [("First", 2), ("Last", 2), ("Sample", 2), ("Sample", 3),
+                                  ("Random", 3), ("NPercent", 50), ("Sample", 0)])
 @pytest.mark.parametrize("grouped", [False, True])
 def test_sample_modes_grouped_and_ungrouped(tmp_path, mode, n, grouped):
     _unary(tmp_path, "Sample", ["batch", "reading"],
@@ -161,11 +163,30 @@ def test_sample_modes_grouped_and_ungrouped(tmp_path, mode, n, grouped):
            {"mode": mode, "n": n, "group_fields": ["batch"] if grouped else []})
 
 
-@pytest.mark.parametrize("mode", ["First", "Last", "Sample", "EveryNth", "Random", "NPercent"])
+@pytest.mark.parametrize("mode", ["First", "Last", "Skip", "Sample", "Random", "NPercent"])
 @pytest.mark.parametrize("grouped", [False, True])
 def test_sample_empty_inputs_keep_schema(tmp_path, mode, grouped):
     _unary(tmp_path, "Sample", ["region", "measurement"], [],
            {"mode": mode, "n": 2, "group_fields": ["region"] if grouped else []})
+
+
+@pytest.mark.parametrize("mode", ["EveryNth", "sample", ""])
+def test_sample_rejects_unknown_modes_in_runtime_and_compilers(tmp_path, mode):
+    from alteryx2python.parser.tool_parsers.sample_parser import parse_sample_config
+
+    parsed = parse_sample_config({"Mode": {"text": mode}, "N": {"text": "2"}})
+    assert parsed.normalized_config["mode"] == mode
+    assert parsed.warnings and "Unsupported Sample Mode" in parsed.warnings[0]
+    workflow = _workflow(
+        tmp_path,
+        [_text("seed", ["id"], [["1"]]), _node("result", "Sample", parsed.normalized_config)],
+        [("seed", "Output", "result", "Input")],
+    )
+    with pytest.raises(ValueError, match="Unsupported Sample Mode"):
+        run_workflow_graph(deepcopy(workflow), WorkflowContext())
+    for generator in (ReadablePythonGenerator(), ModularPackageGenerator()):
+        with pytest.raises(UnsupportedLowering, match="Unsupported Sample Mode"):
+            generator.generate(workflow)
 
 
 @pytest.mark.parametrize("group_fields", [[], ["region"]])
@@ -441,6 +462,76 @@ def test_appendfields_collisions_empty_and_typed_selections(tmp_path, scenario):
              _node("appended", "AppendFields", config)]
     _compare(_workflow(tmp_path, nodes, [("targets", "Output", "appended", "Targets"),
                                        ("source", "Output", "appended", "Source")]), tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["Warn", "Error", "Never", ""])
+def test_appendfields_limit_in_generated_code(tmp_path, monkeypatch, mode):
+    import importlib
+    from xml.etree import ElementTree as ET
+
+    from alteryx2python.parser.xml_parser import XmlWorkflowParser
+    from alteryx2python.workflow_generator import WorkflowBuilder
+
+    builder = WorkflowBuilder()
+    invalid = mode not in {"Warn", "Error"}
+    source_size = 1 if invalid else 17
+    targets = builder.add_text_input(["id"], [["one"], ["two"]])
+    source = builder.add_text_input(["label"], [[str(index)] for index in range(source_size)])
+    append = builder._node("AppendFields", f"<CartesianMode>{mode}</CartesianMode>", (1, 0))
+    sink = builder.add_csv_output(str(tmp_path / "baseline.csv"))
+    builder.connect(targets, append, target_anchor="Targets")
+    builder.connect(source, append, target_anchor="Source")
+    builder.connect(append, sink)
+    root = ET.fromstring(builder.render())
+    properties = root.find("Properties")
+    cancel = properties.find("CancelOnError")
+    if cancel is None:
+        cancel = ET.SubElement(properties, "CancelOnError")
+    cancel.set("value", "False")
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), tmp_path / "workflow.yxmd")
+
+    if invalid:
+        for generator in (ReadablePythonGenerator(), ModularPackageGenerator()):
+            with pytest.raises(UnsupportedLowering, match="Unsupported AppendFields CartesianMode"):
+                generator.generate(deepcopy(workflow))
+        return
+
+    script = ReadablePythonGenerator().generate(deepcopy(workflow))
+    package = ModularPackageGenerator().generate(deepcopy(workflow))
+    namespace = {"__file__": str(tmp_path / "standalone.py")}
+    exec(script.source, namespace)
+    package_name = "append_" + mode.lower()
+    package.write(tmp_path / package_name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    runner = importlib.import_module(package_name)
+    io_utils = importlib.import_module(f"{package_name}.io_utils")
+    package_file = tmp_path / "package.csv"
+    output_key = package.config_spec.output_key_by_node[str(sink)]
+    config = io_utils.load_config(output_dir=tmp_path, overrides={"outputs": {output_key: {"path": package_file.name}}})
+    script_dir = tmp_path / "script"
+    script_file = script_dir / "baseline.csv"
+    context = WorkflowContext()
+    message = "There were more than 16 records in the source."
+    if mode == "Error":
+        with pytest.raises(ValueError, match=message):
+            run_workflow_graph(workflow, context)
+        assert context.errors == [message]
+        with pytest.raises(ValueError, match=message):
+            namespace["run_workflow"](input_dir=tmp_path, output_dir=script_dir)
+        with pytest.raises(ValueError, match=message):
+            runner.run_pipeline(config)
+    else:
+        run_workflow_graph(workflow, context)
+        assert context.warnings == [message]
+        with pytest.warns(RuntimeWarning, match=message):
+            namespace["run_workflow"](input_dir=tmp_path, output_dir=script_dir)
+        with pytest.warns(RuntimeWarning, match=message):
+            runner.run_pipeline(config)
+
+    baseline = pd.read_csv(tmp_path / "baseline.csv")
+    assert len(baseline) == 34
+    pd.testing.assert_frame_equal(pd.read_csv(script_file), baseline)
+    pd.testing.assert_frame_equal(pd.read_csv(package_file), baseline)
 
 
 def test_branch_rejoin_and_delivery_sink_match_runtime(tmp_path):

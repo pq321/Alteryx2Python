@@ -17,6 +17,19 @@ def test_expression_evaluates_literals_fields_and_arithmetic():
     assert eval_expr("ROUND([Spend]/[Visits], 1)", row) == pytest.approx(5.0)
 
 
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("Null() + 1", None),
+    ("1 + [Missing]", None),
+    ("1 / 0", None),
+    ("[Value] / [Missing]", None),
+    ("IsNull(1 / 0)", True),
+    ('Null() + "text"', "text"),
+    ('"text" + Null()', "text"),
+])
+def test_expression_null_arithmetic(expression, expected):
+    assert eval_expr(expression, {"Missing": None, "Value": 2}) == expected
+
+
 @pytest.mark.parametrize(('expression', 'expected'), [
     ('FindString(Null(), "x")', -1),
     ('EndsWith(Null(), "x")', False),

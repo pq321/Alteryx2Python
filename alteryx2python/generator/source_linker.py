@@ -370,11 +370,6 @@ class SourceLinker:
                     if function.__name__ == '_done' and len(node.args) >= 3:
                         linker.digests['native_macro_output'] = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
                         return node.args[2]
-                if function.__module__ == 'alteryx2python.tools.findreplace' and function.__name__ == '_input_frame' and len(node.args) == 2 and isinstance(node.args[0], ast.Dict) and isinstance(node.args[1], ast.Constant):
-                    for key, value in zip(node.args[0].keys, node.args[0].values):
-                        if isinstance(key, ast.Constant) and key.value == node.args[1].value:
-                            return value
-                    raise UnsupportedLowering('FindReplace requires both connected inputs')
                 module = function.__module__.removeprefix('alteryx2python.tools.')
                 fixed_frame = function.__name__ == '_input_frame' and module in {
                     'buffer', 'createpoints', 'distance', 'generalize', 'polybuild',

@@ -868,7 +868,10 @@ def render_io_utils_py(
                             result[col] = pd.to_datetime(series.replace("", pd.NA), errors="coerce").astype(target_dtype)
                         else:
                             result[col] = series.astype(target_dtype)
-                    return pd.DataFrame(result)
+                    out_df = pd.DataFrame(result)
+                    if schema := entry.get("schema"):
+                        out_df.attrs["alteryx_schema"] = schema
+                    return out_df
                 '''
             ).strip().replace(
                 "    __RESTORE_REFERENCE_TYPES__",
@@ -996,7 +999,8 @@ def render_io_utils_py(
                 has_header = bool(entry.get("has_header", True))
                 line_terminator = str(entry.get("line_terminator", "\\n"))
                 _write_csv(path, out_df, header=has_header, delimiter=delimiter,
-                           line_ending=line_terminator, encoding=encoding, midnight_as_date=True)
+                           line_ending=line_terminator, encoding=encoding,
+                           quote_mode=entry.get("quote_mode", "false"), midnight_as_date=True)
                 return path
                 '''
             ).strip(),

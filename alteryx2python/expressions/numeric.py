@@ -33,11 +33,15 @@ def add_nullable(left, right):
         return right
     if right is None and isinstance(left, str):
         return left
-    if left is None and isinstance(right, (int, float)):
-        left = 0
-    if right is None and isinstance(left, (int, float)):
-        right = 0
+    if left is None or right is None:
+        return None
     return left + right
+
+
+def divide(left, right):
+    if pd.isna(left) or pd.isna(right) or right == 0:
+        return None
+    return as_formula_value(left) / as_formula_value(right)
 
 
 def compare_values(left, right, operation):

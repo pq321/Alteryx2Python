@@ -266,7 +266,7 @@ class ReadablePythonGenerator:
         from alteryx2python.expressions.ast import (LiteralExpression, FieldReference, BinaryExpression,
             ConditionalExpression, UnaryExpression, FunctionExpression)
         from alteryx2python.expressions.functions import FUNCTION_REGISTRY
-        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, modulo
+        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, divide, modulo
 
         def render(child):
             return self.expression(child, literal_names)
@@ -316,7 +316,9 @@ class ReadablePythonGenerator:
                 return f'{self.linker.function(add_nullable)}({left}, {right})'
             if operator == '%':
                 return f'{self.linker.function(modulo)}({left}, {right})'
-            if operator in {'-', '*', '/', '^'}:
+            if operator == '/':
+                return f'{self.linker.function(divide)}({left}, {right})'
+            if operator in {'-', '*', '^'}:
                 operand = self.linker.function(arithmetic_operand)
                 power = '**' if operator == '^' else operator
                 if not isinstance(expression.left, LiteralExpression) or expression.left.value is None:
@@ -473,7 +475,7 @@ class ReadablePythonGenerator:
                 '    for row in output.to_dict("records"):', '        row["_CurrentField_"] = row[field]',
                 f'        values.append({expression})', '    output[output_field] = values', 'return output']
         if kind == 'MultiRowFormula':
-            from alteryx2python.tools.multirowformula import _target_field, _empty_value_for
+            from alteryx2python.tools.multirowformula import _empty_row_values, _empty_value_for, _target_field, other_rows_mode
             from alteryx2python.expressions.ast import FieldReference
             from dataclasses import fields, is_dataclass
             target = _target_field(config)
@@ -494,22 +496,30 @@ class ReadablePythonGenerator:
                         collect(item)
             collect(parsed)
             group_key = f'tuple(row.get(field) for field in {groups!r})' if groups else '()'
-            record_key = f'tuple(record.get(field) for field in {groups!r})' if groups else '()'
+            other_rows = other_rows_mode(config)
+            empty = other_rows == 'Empty'
             lines = [f'rows = {frame}.copy().to_dict("records")']
+            if empty and references:
+                lines.append(f'boundary = {self.linker.function(_empty_row_values)}({frame})')
             if not config.get('update_field'):
-                lines += ['for row in rows:', f'    row[{target!r}] = {_empty_value_for(target, target, dtype)!r}']
+                initial = _empty_value_for(dtype)
+                lines += ['for row in rows:', f'    row[{target!r}] = {initial!r}']
+                if empty and references:
+                    lines.append(f'boundary[{target!r}] = {initial!r}')
             lines += ['positions_by_group = {}', 'for index, row in enumerate(rows):',
                 f'    positions_by_group.setdefault({group_key}, []).append(index)',
-                'for index, record in enumerate(rows):', '    row = dict(record)',
-                f'    positions = positions_by_group[{record_key}]', '    position = positions.index(index)']
+                'for positions in positions_by_group.values():', '    for position, index in enumerate(positions):']
+            loop = ['    record = rows[index]', '    row = dict(record)']
             for reference, (offset, field) in references.items():
-                fallback = '(positions[0] if relative < 0 else positions[-1])' if str(config.get('other_rows', 'Empty')).lower() == 'nearest' else 'None'
-                lines += [f'    relative = position + {offset}', f'    neighbor = positions[relative] if 0 <= relative < len(positions) else {fallback}',
-                          f'    row[{reference!r}] = {_empty_value_for(field, target, dtype)!r} if neighbor is None else rows[neighbor].get({field!r})']
+                fallback = '(positions[0] if relative < 0 else positions[-1])' if other_rows == 'Nearest' else 'None'
+                boundary_value = f'boundary.get({field!r})' if empty else 'None'
+                loop += [f'    relative = position + {offset}', f'    neighbor = positions[relative] if 0 <= relative < len(positions) else {fallback}',
+                         f'    row[{reference!r}] = {boundary_value} if neighbor is None else rows[neighbor].get({field!r})']
             conversion = ('bool' if dtype.lower() == 'bool' else 'int' if dtype.lower() in {'byte','int16','int32','int64'} else 'float' if dtype.lower() in {'fixeddecimal','double','float'} else None)
             computed = f'computed if computed is None or pd.isna(computed) else {conversion}(computed)' if conversion else 'computed'
-            return lines + ['    try:', f'        computed = {expression}', '    except TypeError:', '        computed = None',
-                            f'    record[{target!r}] = {computed}', 'return pd.DataFrame(rows)']
+            loop += ['    try:', f'        computed = {expression}', '    except TypeError:', '        computed = None',
+                     f'    record[{target!r}] = {computed}']
+            return lines + ['    ' + line for line in loop] + ['return pd.DataFrame(rows)']
         if kind == 'Formula':
             lines = [f'output = {frame}.copy()']
             for index, field in enumerate(config.get('formula_fields', [])):
@@ -706,6 +716,12 @@ class ReadablePythonGenerator:
         by_id = {node.node_id: node for node in workflow.nodes}
         has_messages = any(node.tool_type == 'Message' for node in workflow.nodes)
         stop_on_error = cancels_on_error(prepared.source_xml)
+        continue_after_append_error = not stop_on_error and any(
+            node.tool_type == 'AppendFields' and str(_normalized_config(node).get('cartesian_mode', 'Error')).casefold() == 'error'
+            for node in workflow.nodes
+        )
+        if self.reusable and continue_after_append_error:
+            raise UnsupportedLowering('Reusable single-file export cannot preserve AppendFields output writes with CancelOnError=False. Use package export.')
         continue_after_command_error = not stop_on_error and any(node.tool_type == 'RunCommand' for node in workflow.nodes)
         continue_after_message_error = not stop_on_error and any(
             node.tool_type == 'Message' and (node.config.get('normalized', node.config).get('type') or '').lower() in {'error', 'errorstop'}
@@ -795,6 +811,10 @@ class ReadablePythonGenerator:
                     ['output_dir'] if node.tool_type in {'DbFileOutput', 'Email', 'PortfolioComposerRender'} else [])
                 if node.tool_type == 'DbFileOutput' or (node.tool_type == 'PortfolioComposerRender' and self.profile == 'xlsx-table-v1'):
                     runtime_arguments.extend(['input_dir', 'use_workflow_output_paths'])
+                if node.tool_type == 'AppendFields' and not stop_on_error:
+                    config['_cancel_on_error'] = False
+                    if str(config.get('cartesian_mode', 'Error')).casefold() == 'error':
+                        runtime_arguments.append('workflow_errors')
                 if node.tool_type == 'Message':
                     config['_cancel_on_error'] = stop_on_error
                     if continue_after_message_error and (config.get('type') or '').lower() in {'error', 'errorstop'}:
@@ -1000,7 +1020,7 @@ class ReadablePythonGenerator:
         if has_messages:
             pipeline += '    deferred_messages = []\n'
             calls.extend(['    for emit in deferred_messages:', '        emit()'])
-        if continue_after_command_error or continue_after_message_error:
+        if continue_after_command_error or continue_after_message_error or continue_after_append_error:
             pipeline += '    workflow_errors = []\n'
             calls.extend(['    if workflow_errors:', '        raise workflow_errors[0]'])
         for item in self.parameters:
