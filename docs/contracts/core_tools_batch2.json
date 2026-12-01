@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "designer_version": "2025.1.2.165",
+  "evidence_root": "../../reports/rea_evidence/m3_tools/batch2/",
+  "rules": [
+    {
+      "id": "regex_whole_match_and_copy_unmatched",
+      "tool": "RegEx",
+      "paths": ["Configuration/Method", "Configuration/Replace/CopyUnmatched/@value"],
+      "confidence": "proven",
+      "scope": "Match and Replace on the tested text, empty and null inputs",
+      "behavior": "Match uses the full field. Replace visits all matches. CopyUnmatched controls retention of the original unmatched spans.",
+      "static": ["base-0x18001bf40.txt", "core-0x1800bdd90.txt"],
+      "native": ["canvas/regex-datetime-classic/dual-anchor-integrated.json", "canvas/regex-datetime-amp/dual-anchor-integrated.json"]
+    },
+    {
+      "id": "datetime_conversion_direction",
+      "tool": "DateTime",
+      "paths": ["Configuration/IsFrom/@value", "Configuration/Format", "Configuration/Language"],
+      "confidence": "proven",
+      "scope": "Saved English date and time formats in the supplemental canvases",
+      "behavior": "True formats temporal values. False parses text using the selected format and emits null for invalid text.",
+      "static": ["base-0x18006c730.txt", "core-0x1800b9b80.txt"],
+      "native": ["canvas/regex-datetime-classic/dual-anchor-integrated.json", "canvas/regex-datetime-amp/dual-anchor-integrated.json"]
+    },
+    {
+      "id": "datetime_locale_registry",
+      "tool": "DateTime",
+      "paths": ["Configuration/Language", "Configuration/Format"],
+      "confidence": "static_only",
+      "scope": "Installed language and built-in format selectors",
+      "values": ["Chinese", "English", "French", "German", "Italian", "Japanese", "Portuguese", "Spanish"],
+      "behavior": "The GUI initializes the locale registry from RuntimeData and enumerates built-in masks by language and source field type. It also presents a separate custom format choice.",
+      "static": ["gui-datetime-configure.cs#L87", "gui-datetime-configure.cs#L615", "gui-datetime-registry.json"]
+    },
+    {
+      "id": "multirow_gui_window_bounds",
+      "tool": "MultiRowFormula",
+      "paths": ["Configuration/NumRows/@value"],
+      "confidence": "static_only",
+      "scope": "GUI widget and engine reader",
+      "gui_minimum": 1,
+      "gui_maximum": 10000,
+      "engine_default": 1,
+      "behavior": "The GUI accepts window sizes from 1 to 10000. The AMP XML reader retrieves a signed 32-bit value, with default 1 in both engines.",
+      "static": ["gui-multirow-configure.cs#L761", "base-0x1800d31b0.txt#L169", "core-0x180108fb0.txt#L232"]
+    },
+    {
+      "id": "multirow_gui_creation_types",
+      "tool": "MultiRowFormula",
+      "paths": ["Configuration/CreateField_Type", "Configuration/CreateField_Size"],
+      "confidence": "static_only",
+      "scope": "GUI create-field options",
+      "values": ["Bool", "Byte", "Int16", "Int32", "Int64", "FixedDecimal", "Float", "Double", "String", "WString", "V_String", "V_WString", "Date", "Time", "DateTime", "SpatialObj"],
+      "behavior": "The GUI initializes Int32 and size 4, and delegates type-dependent sizes to the shared FieldSize widget logic.",
+      "static": ["gui-multirow-configure.cs#L178", "gui-multirow-configure.cs#L335", "gui-field-size.cs", "gui-field-type.cs"]
+    },
+    {
+      "id": "generaterows_gui_creation_types",
+      "tool": "GenerateRows",
+      "paths": ["Configuration/CreateField_Type", "Configuration/CreateField_Size"],
+      "confidence": "static_only",
+      "scope": "GUI create-field options",
+      "values": ["Bool", "Byte", "Int16", "Int32", "Int64", "FixedDecimal", "Float", "Double", "String", "WString", "V_String", "V_WString", "Date", "Time", "DateTime"],
+      "behavior": "The GUI reads an Int32 type and size 254 when the XML omits them, then applies type-dependent size through the shared widget logic.",
+      "static": ["gui-generaterows-configure.cs#L116", "gui-generaterows-configure.cs#L197", "gui-field-size.cs", "gui-field-type.cs"]
+    },
+    {
+      "id": "multifield_gui_output_types",
+      "tool": "MultiFieldFormula",
+      "paths": ["Configuration/OutputFieldType/@type", "Configuration/OutputFieldType/@size", "Configuration/OutputFieldType/@scale"],
+      "confidence": "static_only",
+      "scope": "Managed output-field selector",
+      "values": ["Bool", "Byte", "Int16", "Int32", "Int64", "FixedDecimal", "Float", "Double", "String", "WString", "V_String", "V_WString", "Date", "Time", "DateTime", "SpatialObj"],
+      "behavior": "The selector initializes Double and excludes Blob from the shared 17-type registry. Fixed-layout types use the registry's size and a serialized scale of 1.",
+      "static": ["gui-multifield-configure.cs#L178", "gui-field-type-selector.cs#L183", "gui-field-type.cs#L110"]
+    },
+    {
+      "id": "jsonparse_mode_resolution",
+      "tool": "JSONParse",
+      "paths": ["Configuration/Mode", "Configuration/SingleField/@value"],
+      "confidence": "proven",
+      "scope": "Absent mode, legacy flag, and explicit tested mode values",
+      "behavior": "Both engines default to SingleField. AMP resolves explicit modes case insensitively before the legacy flag. Classic forces MultiField with its exact mode token and rejects Flatten and Unnest.",
+      "static": ["base-0x1800c2d70.txt", "core-0x1800250d0.txt"],
+      "native": ["canvas/json-xml-classic/dual-anchor-initial.json", "canvas/json-xml-amp/dual-anchor-initial.json"]
+    },
+    {
+      "id": "jsonparse_amp_array_and_object_modes",
+      "tool": "JSONParse",
+      "paths": ["Configuration/Mode", "Configuration/IncludeInOutput/@value"],
+      "confidence": "proven",
+      "scope": "Flatten on the captured array and non-array shapes, and Unnest on the captured object streams",
+      "behavior": "Flatten emits an indexed row for each array item or one null row for an empty array or non-array. Unnest emits typed columns from object properties and preserves source text when configured.",
+      "static": ["core-0x1800250d0.txt"],
+      "native": ["canvas/json-shapes-amp/dual-anchor-integrated.json"],
+      "boundary": "Mixed scalar types in the same Unnest column and heterogeneous root kinds require separate native diagnostics and conversion evidence."
+    },
+    {
+      "id": "xmlparse_child_values_default",
+      "tool": "XMLParse",
+      "paths": ["Configuration/ChildValues/@value", "Configuration/OuterXML/@value"],
+      "confidence": "proven",
+      "scope": "Root and named-element extraction on the supplemental inputs",
+      "behavior": "ChildValues defaults to true. OuterXML adds a separate field after each extracted child's value and attributes, and an outer field for the matched element.",
+      "static": ["base-0x180105af0.txt", "core-0x1800cb620.txt"],
+      "native": ["canvas/json-xml-classic/xml-anchor-integrated.json", "canvas/json-xml-amp/xml-anchor-integrated.json"]
+    },
+    {
+      "id": "rank_classic_requires_amp",
+      "tool": "Rank",
+      "paths": [],
+      "confidence": "proven",
+      "scope": "Classic entry point and the Rank Classic boundary canvas",
+      "behavior": "Classic rejects Rank. AMP executes the supported ranking modes.",
+      "static": ["rank-classic-boundary.json", "core-0x18010d0b0.txt"],
+      "native": ["canvas/classic-rank-boundary/designer-result.png", "canvas/classic-rank-boundary/target-rejections.json", "canvas/amp/dual-anchor-integrated.json"]
+    }
+  ]
+}

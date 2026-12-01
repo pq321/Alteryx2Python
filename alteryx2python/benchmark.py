@@ -249,7 +249,7 @@ def build_benchmark(destination, data_path):
     builder.connect(macro_id, transpose)
     crosstab = label(builder.add_crosstab('species', 'Name', 'Value', 'Sum'), 'reshape_measurements_wide')
     builder.connect(transpose, crosstab)
-    regex = label(builder._node('RegEx', '<Field>measurement_key</Field><RegExExpression value="\\|"/><Method>Replace</Method><Replace expression="_"/>', (500,700)), 'normalize_measurement_key')
+    regex = label(builder._node('RegEx', '<Field>measurement_key</Field><RegExExpression value="^([^|]+)\\|([0-9]+)$"/><Method>Replace</Method><Replace expression="$1_$2"/>', (500,700)), 'normalize_measurement_key')
     builder.connect(computed, regex)
     auto = label(builder._node('AutoField', '', (600,700)), 'infer_field_widths')
     builder.connect(regex, auto)
@@ -285,6 +285,7 @@ def build_benchmark(destination, data_path):
         nodes.remove(child)
         children.append(child)
     props = root.find('Properties')
+    ET.SubElement(props, 'RunWithE2', value='True')
     runtime = props.find('RuntimeProperties')
     if runtime is None:
         runtime = ET.SubElement(props,'RuntimeProperties')

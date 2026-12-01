@@ -281,6 +281,14 @@ class SourceLinker:
                                   'alteryx2python.yxdb_writer')) and not (
                                       module == 'alteryx2python.generator.native_io'
                                       and function.__name__ in {'csv_text_fields', 'read_json_table', 'read_xml_table'}
+                                  ) and not (
+                                      module == 'alteryx2python.generator.native_document'
+                                      and function.__name__ in {
+                                          'parse_json_field', 'json_source_fields', 'json_result_frame',
+                                          'json_compact', 'flatten_json_arrays', 'unnest_json_objects',
+                                          'parse_xml_field', 'xml_without_tail', 'xml_direct_text', 'xml_auto_element',
+                                          'xml_partial_root', 'xml_values',
+                                      }
                                   ):
             raise UnsupportedLowering(f'Helper outside audited source boundary: {module}.{function.__name__}')
         identity = (module, function.__qualname__, repr(sorted((bindings or {}).items())))

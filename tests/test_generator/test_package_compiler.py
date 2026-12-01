@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 import pandas as pd
 import pytest
@@ -964,7 +965,9 @@ def test_vectorized_string_math_conditional_and_relational_operators(tmp_path: P
     builder.connect(sampled, sink)
 
     wf_path = tmp_path / "operators.yxmd"
-    wf_path.write_text(builder.render(), encoding="utf-8")
+    root = ElementTree.fromstring(builder.render())
+    ElementTree.SubElement(root.find("Properties"), "RunWithE2", value="True")
+    ElementTree.ElementTree(root).write(wf_path, encoding="utf-8")
     workflow = XmlWorkflowParser().parse(wf_path)
     artifact = ModularPackageGenerator().generate(workflow)
     assert "np.select" in artifact.files["pipeline.py"]

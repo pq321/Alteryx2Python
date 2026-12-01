@@ -36,5 +36,6 @@ def parse_regex_config(raw_config: dict[str, Any]) -> ToolParserResult:
                 if attributes(field).get("field") and attributes(field).get("field") != "No Marked Groups Found"
             ],
             "match_field": text(child(match, "Field"), f"{text(raw_config.get('Field'))}_Matched"),
+            "match_error_unmatched": _bool_value(child(match, "ErrorUnmatched")),
         }
     )

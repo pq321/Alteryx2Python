@@ -152,7 +152,7 @@ class _SubgraphEmitter:
         helper_linker: SourceLinker | None = None,
         is_macro: bool = False,
         runtime_facts: dict[str, Any] | None = None,
-        amp_engine: bool = False,
+        amp_engine: bool | None = None,
         debug_trace: bool = False,
     ) -> None:
         self.opt = opt
@@ -742,6 +742,14 @@ class _SubgraphEmitter:
             lines.append("return out")
             return lines, imps, params_used, ["workflow_errors"] if defer_error else [], False, {}
 
+        if kind in {"JSONParse", "XMLParse"}:
+            from alteryx2python.generator.native_document import lower_document
+
+            return lower_document(self, kind, cfg, frame), imps, params_used, [], False, {}
+
+        if kind == "Rank" and self.amp_engine is False:
+            return ['raise ValueError("Rank requires AMP")'], imps, params_used, [], False, {}
+
         if kind in {"RunningTotal", "Rank", "TextToColumns"}:
             from alteryx2python.generator.native_tabular import lower_tabular
 
@@ -749,7 +757,7 @@ class _SubgraphEmitter:
             body = lower_tabular(dummy_compiler, kind, cfg, frame)
             return body, imps, params_used, [], False, {}
 
-        if kind in {"Transpose", "AutoField", "RegEx", "CrossTab"}:
+        if kind in {"Transpose", "AutoField", "RegEx", "CrossTab", "DateTime"}:
             from alteryx2python.generator.native_reshape import lower_reshape
 
             dummy_compiler = type("_C", (), {"linker": self.linker})()
@@ -974,6 +982,29 @@ class _SubgraphEmitter:
                 h_fn = self.linker.function(delivery_tools.report_layout)
                 return [f"return {h_fn}({frame}, {cfg.get('layout_fields', [])!r})"], imps, params_used, [], False, {}
 
+        if kind == "Tile" and cfg.get("method") == "UniqueValue" and not cfg.get("dont_sort"):
+            tile_fields = list(dict.fromkeys(cfg.get("unique_fields", [])))
+            group_fields = list(dict.fromkeys(cfg.get("group_fields", [])))
+            if not tile_fields:
+                raise UnsupportedLowering("Tile Unique Value requires at least one field")
+            keys = list(dict.fromkeys([*group_fields, *tile_fields]))
+            body = [
+                f"out = {frame}.sort_values({keys!r}, kind='stable', na_position='first').reset_index(drop=True)",
+                f"tiles = out.groupby({keys!r}, sort=False, dropna=False, observed=True)",
+                "sequence = tiles.cumcount().add(1)",
+            ]
+            if group_fields:
+                group_keys = ", ".join(f"out[{name!r}]" for name in group_fields)
+                body.append(
+                    f"tile_number = sequence.eq(1).groupby([{group_keys}], sort=False, dropna=False).cumsum()"
+                )
+            else:
+                body.append("tile_number = tiles.ngroup().add(1)")
+            body.append("return out.assign(Tile_Num=tile_number.astype('Int32'), Tile_SequenceNum=sequence.astype('Int32'))")
+            return body, imps, params_used, [], False, {
+                **in_kinds, "Tile_Num": "numeric", "Tile_SequenceNum": "numeric",
+            }
+
         if kind in {"GenerateRows", "MultiFieldFormula", "MultiRowFormula", "Message", "ControlContainer"}:
             return self._lower_special_stateful(node, cfg, arg_names, outputs, param_names, static_consts, in_kinds)
 
@@ -1133,6 +1164,8 @@ class _SubgraphEmitter:
                 params_used.add(variable)
                 select = self.linker.function(selected_batch_fields)
                 lines[1] = f"fields = {select}({variable}, {bypass!r}, {frame}.columns)"
+            if self.amp_engine and cfg.get("copy_output") and not cfg.get("field_order_changed"):
+                lines.append(f"fields = [column for column in {frame}.columns if column in fields]")
             apply_fields = "fields" if cfg.get("fields_configured") else f"fields or list({frame}.columns)"
             addon = str(cfg.get("new_field_add_on", ""))
             target = (
@@ -1188,6 +1221,9 @@ class _SubgraphEmitter:
             other_rows = other_rows_mode(cfg)
             nearest = other_rows == "Nearest"
             empty = other_rows == "Empty"
+            ordered_frame = (
+                f"{frame}.sort_values({groups!r}, kind='stable', na_position='first')" if groups else frame
+            )
             if not nearest and all(offset < 0 and fld.casefold() != target.casefold() for offset, fld in refs.values()):
                 aliases = {ref: f"lag_{i}" for i, ref in enumerate(refs, 1)}
                 lowered = try_lower_vectorized(
@@ -1200,7 +1236,7 @@ class _SubgraphEmitter:
                     },
                 )
                 if lowered is not None:
-                    lines = [f"out = {frame}.copy()"]
+                    lines = [f"out = {ordered_frame}.copy()"]
                     if groups and refs:
                         lines.append(f"grouped = out.groupby({groups!r}, sort=False, dropna=False)")
                     source = "grouped" if groups else "out"
@@ -1228,8 +1264,7 @@ class _SubgraphEmitter:
                     }
 
             expr_c = self._scalar_expression(p_ast, param_names, static_consts)
-            g_key = f"tuple(row.get(f) for f in {groups!r})" if groups else "()"
-            lines = [f"rows = {frame}.copy().to_dict('records')"]
+            lines = [f"ordered = {ordered_frame}", "rows = ordered.to_dict('records')"]
             if empty and refs:
                 lines.append(f"boundary = {self.linker.function(_empty_row_values)}({frame})")
             if not cfg.get("update_field"):
@@ -1237,11 +1272,10 @@ class _SubgraphEmitter:
                 lines.extend(["for row in rows:", f"    row[{target!r}] = {initial!r}"])
                 if empty and refs:
                     lines.append(f"boundary[{target!r}] = {initial!r}")
-            lines.extend([
-                "pos_by_group = {}",
-                "for idx, row in enumerate(rows):",
-                f"    pos_by_group.setdefault({g_key}, []).append(idx)",
-            ])
+            lines.append(
+                f"pos_by_group = ordered.groupby({groups!r}, sort=False, dropna=False, observed=True).indices"
+                if groups else "pos_by_group = {(): range(len(rows))}"
+            )
             loop = [
                 "    rec = rows[idx]",
                 "    row = dict(rec)",
@@ -2229,7 +2263,7 @@ class ModularPackageGenerator:
 
         from alteryx2python.runtime.executor import workflow_uses_amp
 
-        amp_engine = workflow_uses_amp(original.source_xml)
+        amp_engine = workflow_uses_amp(original.source_xml) if original.source_xml else None
         helper_linker = SourceLinker()
         emitter = _SubgraphEmitter(
             opt,

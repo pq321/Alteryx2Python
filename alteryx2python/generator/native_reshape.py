@@ -1,7 +1,26 @@
 """Static configurations for parsing and reshaping become explicit Python."""
 from pprint import pformat
+import re
 
 from alteryx2python.generator.source_linker import UnsupportedLowering
+
+
+def _datetime_tool_format(format_name):
+    from alteryx2python.tools.datetime import FORMAT_MAP
+
+    tokens = {
+        "yyyy": "%Y", "yy": "%y", "Month": "%B", "Mon": "%b", "MM": "%m",
+        "day": "%A", "dy": "%a", "dd": "%d", "HH": "%H", "hh": "%H",
+        "mm": "%M", "ss": "%S",
+    }
+    if format_name in FORMAT_MAP:
+        return FORMAT_MAP[format_name]
+    if format_name.startswith("%"):
+        return format_name
+    pattern = re.sub("|".join(tokens), lambda match: tokens[match[0]], format_name)
+    if not re.fullmatch(r"(?:%[a-zA-Z]|[^a-zA-Z%])+", pattern):
+        raise UnsupportedLowering(f"Unsupported DateTime format: {format_name}")
+    return pattern
 
 
 def lower_reshape(compiler, kind, config, frame):
@@ -32,22 +51,46 @@ def lower_reshape(compiler, kind, config, frame):
         if '*Unknown' in fields:
             lines += ['fields.extend(column for column in output.columns if column not in fields)']
         return lines + ['for field in fields or list(output.columns):', f'    output[field] = {function}(output[field])', 'return output']
+    if kind == 'DateTime':
+        from alteryx2python.expressions.functions import _datetime_format
+        from alteryx2python.expressions.verified_functions import datetime_parse
+
+        input_field = config.get('input_field_name')
+        output_field = config.get('output_field_name')
+        if not input_field or not output_field:
+            raise UnsupportedLowering('DateTime requires input and output fields')
+        if config.get('language', 'English').casefold() != 'english':
+            raise UnsupportedLowering('DateTime target currently supports the English locale')
+        pattern = _datetime_tool_format(config.get('format', ''))
+        convert = compiler.linker.function(_datetime_format if config.get('is_from') else datetime_parse)
+        return [f'output = {frame}.copy()',
+                f'output[{output_field!r}] = output[{input_field!r}].map(lambda value: {convert}(value, {pattern!r}))',
+                'return output']
     if kind == 'RegEx':
+        from alteryx2python.expressions.functions import normalize_regex_replacement
         from alteryx2python.tools.regex import (
-            _replacement, token_overflow_message, tokenize_columns, tokenize_rows, tokenize_settings,
+            token_overflow_message, tokenize_columns, tokenize_rows, tokenize_settings,
         )
         compiler.linker.imports.add('import re')
         field, method = config.get('field', ''), config.get('method', 'Match')
         flags = 're.IGNORECASE' if config.get('case_insensitive', True) else '0'
         lines = [f'output = {frame}.copy()', f'pattern = re.compile({config.get("regex_expression", "")!r}, flags={flags})']
         if method == 'Match':
-            lines += [f'output[{config.get("match_field", field + "_Matched")!r}] = [pattern.search("" if pd.isna(value) else str(value)) is not None for value in output[{field!r}]]']
+            if config.get('match_error_unmatched'):
+                raise UnsupportedLowering('RegEx Match with ErrorUnmatched requires native failure boundaries')
+            match_field = config.get('match_field', field + '_Matched')
+            lines += [f'matches = [None if pd.isna(value) else pattern.fullmatch(str(value)) is not None',
+                      f'           for value in output[{field!r}]]',
+                      f'output[{match_field!r}] = pd.array(matches, dtype="boolean")']
         elif method == 'Replace':
-            replacement = compiler.linker.function(_replacement)
-            fallback = 'text' if config.get('copy_unmatched', True) else '""'
-            lines += ['values = []', f'for value in output[{field!r}]:', '    text = "" if pd.isna(value) else str(value)',
-                      '    match = pattern.search(text)', f'    values.append({replacement}({config.get("replace_expression", "")!r}, match) if match else {fallback})',
-                      f'output[{field!r}] = values']
+            replacement = normalize_regex_replacement(config.get('replace_expression', ''))
+            if config.get('copy_unmatched', True):
+                result = f'pattern.sub({replacement!r}, str(value))'
+            else:
+                result = f'"".join(match.expand({replacement!r}) for match in pattern.finditer(str(value)))'
+            lines += [f'output[{field!r}] = output[{field!r}].map(',
+                      f'    lambda value: None if pd.isna(value) else {result}',
+                      ')']
         elif method == 'ParseComplex':
             names = [str(name) for name in config.get('parse_complex_fields', [])]
             for name in names:

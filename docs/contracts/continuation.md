@@ -119,3 +119,15 @@ leading-zero IDs and downstream numeric conversions. [Batch 1 report](core_tools
 
 The full regression passed with 1,857 tests and 82.59% coverage.
 [Regression log](../../reports/rea_evidence/m3_tools/batch1/pytest-final.log)
+
+## M3.3 Batch 2 preparation and parsing tools
+
+The grouped matrix covers 16 tools, with 109 exact native anchor comparisons
+at both target optimization levels. The calibration also records explicit
+Classic Rank and JSONParse mode rejections. The static binding supplement
+accounts for each of the 85 initially unresolved paths. Remaining field-size,
+locale, and option combinations retain their scoped evidence status.
+[Batch 2 report](core_tools_batch2.md)
+
+The full regression passed with 1,885 tests and 82.31% coverage.
+[Regression log](../../reports/rea_evidence/m3_tools/batch2/pytest-final.log)
