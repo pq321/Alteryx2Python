@@ -15,6 +15,7 @@ import re
 import textwrap
 import unicodedata
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import pandas as pd
 
@@ -2094,8 +2095,6 @@ class ModularPackageGenerator:
         runtime_facts: dict[str, Any] | None = None,
         portable_staged_inputs: bool = False,
     ) -> PackageArtifact:
-        from alteryx2python.runtime.variables import bind_workflow_variables
-
         log_event_ids = tuple(log_event_ids)
         original = deepcopy(workflow)
 
@@ -2103,15 +2102,22 @@ class ModularPackageGenerator:
             raise UnsupportedLowering("Phase 2 packages require dynamic parameter bindings")
         if workflow.metadata.get("configuration_applied"):
             raise UnsupportedLowering("Phase 2 requires workflow IR before app answers are applied")
+        if workflow.source_xml and any(node.tool_type == "ControlContainer" for node in workflow.nodes):
+            from alteryx2python.runtime.executor import workflow_uses_amp
+
+            properties = ET.fromstring(workflow.source_xml).find("Properties")
+            if properties is not None and (
+                properties.find("RunWithE2") is not None
+                or properties.find("RuntimeProperties/EnableEngine2") is not None
+            ) and not workflow_uses_amp(workflow.source_xml):
+                raise UnsupportedLowering("Control Containers require AMP")
         for node in workflow.nodes:
             cfg = node.config.get("normalized", node.config)
             if node.tool_type == "DynamicInput" and str(cfg.get("read_list_field", "")).startswith("__a2p_path_"):
                 raise UnsupportedLowering(
                     f"DynamicInput #{node.node_id} uses a replay-only path field. Compile the original workflow."
                 )
-        prepared, param_exprs, param_specs = prepare_parameters(workflow, answers, constants)
-
-        prepared = bind_workflow_variables(prepared, constants)
+        prepared, param_exprs, param_specs = prepare_parameters(workflow, answers, constants, bind_for_package=True)
         if portable_staged_inputs:
             from alteryx2python.input_bindings import portable_staging_bindings
 

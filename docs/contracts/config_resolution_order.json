@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "designer_version": "2025.1.2.165",
+  "milestone_status": "blocked",
+  "evidence_root": "../../reports/rea_evidence/m1_frontend/",
+  "binaries": {
+    "AlteryxEngine.dll": "042b9ca868d947f6fd9dc80e35fbfd6084455a637e090400340d5384a42c63ee",
+    "AlteryxE2.dll": "781a7d02bb71335fed674a48cd4aa50723120342b8e7721f591c453106c170b7",
+    "e2Cdf.dll": "9717ff696213150af1de58ca40f47aac102952e78e5bc71663237fae949286ce"
+  },
+  "rules": [
+    {
+      "id": "numeric_question_binding",
+      "confidence": "proven",
+      "scope": "Classic and AMP NumericUpDown in the tested Analytic App",
+      "behavior": "The default is used until supplied answers override it. Action application uses the bound answer.",
+      "static": ["classic/README.md#questions-actions-and-substitutions", "amp/amp-aux-decompile.json#0x180232670"],
+      "native": ["native/question-parity.json"]
+    },
+    {
+      "id": "normalized_value_action_order",
+      "confidence": "proven",
+      "scope": "Value, formula-value and same-attribute overwrites in the tested unconditional branch",
+      "behavior": "Actions run in saved order. A subsequent Action reads or overwrites the value left by its predecessor.",
+      "static": ["classic/1800b20d5-pseudo.txt", "amp/apply-actions.json#0x18024b970"],
+      "native": ["native/normalized-actions-order-run.json", "native/target-normalized-actions.json"]
+    },
+    {
+      "id": "missing_wired_question_constant",
+      "confidence": "proven",
+      "scope": "Numbered wire to UpdateValueFormula with a missing Question constant declaration in the tested App",
+      "behavior": "Classic accepts the fixture. AMP raises the missing-constant diagnostic. Adding the declaration resolves it, while changing the Action mode alone preserves the error.",
+      "static": ["amp/question-constant-diagnostic-decompile.json#0x18023e450", "amp/question-constant-diagnostic-decompile.json#0x18023e840"],
+      "native": ["native/mixed-literal-retry.json", "native/normalized-actions-metadata-key.json"]
+    },
+    {
+      "id": "value_xpath_first_match",
+      "confidence": "proven",
+      "scope": "UpdateValue on an XPath selecting multiple FormulaField expression attributes",
+      "behavior": "The first matching field is updated. This includes the case where a later field also contains the replacement token.",
+      "static": ["classic/value-action-apply.txt", "classic/action-path-write.txt", "amp/apply-actions.json"],
+      "native": ["native/xpath-actions-run.json", "native/target-normalized-actions.json"]
+    },
+    {
+      "id": "conditional_raw_xml",
+      "confidence": "proven",
+      "scope": "Tested numeric threshold with an inner XML replacement in the True branch",
+      "behavior": "The unconditional value Action runs first. The True branch replaces the FormulaFields children and the False branch leaves them intact.",
+      "static": ["classic/1800b20d5-pseudo.txt", "classic/README.md#questions-actions-and-substitutions", "amp/apply-actions.json"],
+      "native": ["native/condition-rawxml-run.json"],
+      "target_status": "structural_lowering_pending"
+    },
+    {
+      "id": "update_select",
+      "confidence": "static_only",
+      "scope": "UpdateSelect bound to the Designer-saved single-choice ListBox fixture",
+      "behavior": "Classic dispatches UpdateSelect through the Select Action handler. The engine-specific selection rule for this fixture remains unresolved.",
+      "static": ["classic/README.md#questions-actions-and-substitutions"],
+      "native": ["native/update-select-saved-run.json", "native/update-select/saved-engine-divergence.json"],
+      "status": "native_outputs_diverge"
+    },
+    {
+      "id": "classic_constant_substitution_order",
+      "confidence": "static_only",
+      "scope": "Classic workflow compilation stages",
+      "behavior": "The wizard invokes Action dispatch before the live graph substitutes percent tokens in node properties.",
+      "static": ["classic/1800869b0-pseudo.txt#0x1800869b0", "classic/scoped-constants-helper.txt#0x1800cd650"]
+    },
+    {
+      "id": "quoted_user_token",
+      "confidence": "proven",
+      "scope": "Declared and undefined User tokens occupying a complete quoted Formula literal",
+      "behavior": "The defined token is replaced. The undefined token is retained as literal text.",
+      "static": ["classic/scoped-constants-helper.txt#0x1800cd650", "amp/replace-consts.json#0x180237880"],
+      "native": ["native/classic-constant/constant.csv", "native/amp-constant/constant.csv"]
+    },
+    {
+      "id": "macro_scope",
+      "confidence": "proven",
+      "scope": "Caller and one child defining the same User constant in the Standard, Batch and Iterative fixtures",
+      "behavior": "The two scopes retain their own values. In the saved Batch fixture the control stream supplies each iteration's Action answer.",
+      "static": ["classic/README.md#disabled-containers-and-nested-macros", "amp/build-macro.json#0x180156680", "amp/amp-aux-decompile.json#0x180232670"],
+      "native": ["native/macro-scope-target-retry.json", "native/amp-batch-scope/designer-modern-save-retry.json"],
+      "byte_identical_native_and_target_csv_sha256": {
+        "amp_standard": "34bb26f4ef1fd90e0f67974131e3e8d39725535d2cd48b0c5098481161b84a50",
+        "amp_batch": "8888194d7a77606468afa9bd3c938ce655fe41fb4ff6b1685c3d02800ababb7d"
+      }
+    },
+    {
+      "id": "tool_container_disabled",
+      "confidence": "proven",
+      "scope": "Tested static ToolContainer member output in Classic and AMP",
+      "behavior": "Enabled members execute. Disabled members do not produce the child output.",
+      "static": ["classic/1800a530b-pseudo.txt", "amp/build-nodes.json#0x180155570"],
+      "native": ["native/container-target-parity.json"]
+    },
+    {
+      "id": "control_container_activation",
+      "confidence": "proven",
+      "scope": "Registered ControlContainer with the tested populated, empty and disabled control cases",
+      "behavior": "Classic rejects the node type. AMP uses the control stream to activate the virtual context when enabled and populated. The gated child produces no output for the empty and disabled cases.",
+      "static": ["classic/control-container-diagnostic-instructions.json#0x1800a8b12", "amp/build-nodes.json#0x180155570", "amp/build-connections.json#0x1801580f0"],
+      "native": ["native/container-target-parity.json", "native/containers/classic-control-verified/designer-messages.png"]
+    },
+    {
+      "id": "cdf_dispatch",
+      "confidence": "static_only",
+      "scope": "Installed desktop bridge and the inspected CDF entry points",
+      "behavior": "The normal XML route invokes e2Run. The explicit CDF routes invoke RunCdfInternal.",
+      "static": ["cdf/findings.md", "cdf/receipts.json"]
+    }
+  ]
+}

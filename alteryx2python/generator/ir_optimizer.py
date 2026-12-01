@@ -385,7 +385,7 @@ class _IROptimizer:
 
         base = deepcopy(workflow)
         if base.source_xml and not base.metadata.get("configuration_applied"):
-            base = bind_workflow_variables(prepare_workflow(base))
+            base = bind_workflow_variables(prepare_workflow(base, native_value_targets=True))
         elif "workflow_constants" not in base.metadata and base.source_xml:
             base = bind_workflow_variables(base)
         self.workflow = base
@@ -754,7 +754,9 @@ class _IROptimizer:
                         limit_node = iter_el.find("IterationLimit")
                         limit = int(limit_node.get("value", "100")) if limit_node is not None else 100
                         limit_behavior = iter_el.findtext("LimitBehavior", "Error")
-                        prepared_child = bind_workflow_variables(prepare_workflow(parsed_child, caller_answers))
+                        prepared_child = bind_workflow_variables(
+                            prepare_workflow(parsed_child, caller_answers, native_value_targets=True)
+                        )
                         opt_child = _IROptimizer(
                             prepared_child,
                             macro_stack=(*self._macro_stack, str(path)),
@@ -800,7 +802,9 @@ class _IROptimizer:
                         if question_manifest(root):
                             prepared_child, param_exprs, param_specs = prepare_parameters(parsed_child, caller_answers)
                         else:
-                            prepared_child = bind_workflow_variables(prepare_workflow(parsed_child, caller_answers))
+                            prepared_child = bind_workflow_variables(
+                                prepare_workflow(parsed_child, caller_answers, native_value_targets=True)
+                            )
                             param_exprs, param_specs = {}, []
                         opt_child = _IROptimizer(
                             prepared_child,
@@ -841,7 +845,9 @@ class _IROptimizer:
             # Case 1c: Single-call (or structurally specialized) Standard Macro -> inline & strip boundaries
             parsed_child = XmlWorkflowParser().parse_xml(xml, path)
             parsed_child.metadata["embedded_macros"] = embedded
-            prepared_child = bind_workflow_variables(prepare_workflow(parsed_child, caller_answers))
+            prepared_child = bind_workflow_variables(
+                prepare_workflow(parsed_child, caller_answers, native_value_targets=True)
+            )
             opt_child = _IROptimizer(
                 prepared_child,
                 macro_stack=(*self._macro_stack, str(path)),

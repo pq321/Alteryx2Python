@@ -4,11 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass, replace
 from xml.etree import ElementTree as ET
 
-from alteryx2python.expressions.ast import ExpressionNode, LiteralExpression
+from alteryx2python.expressions.ast import (
+    BinaryExpression, ExpressionNode, FieldReference, FunctionExpression, LiteralExpression,
+)
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
-from alteryx2python.runtime.app_config import _serialize, prepare_workflow, question_manifest
+from alteryx2python.runtime.app_config import _serialize, _wired_questions, prepare_workflow, question_manifest
 
 
 @dataclass(frozen=True)
@@ -81,11 +83,73 @@ def _merge(current, base, changed, name, original_value, alternate_value):
     raise UnsupportedLowering(f'Unsupported question action: {name}')
 
 
-def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=None):
-    prepared = prepare_workflow(workflow, answers)
+def _is_formula_value_template(root, action, questions):
+    """Accept fixed expression text and templates containing one numeric answer."""
+    if action.findtext("Mode") != "Expression" or not action.findtext("Destination", "").endswith("/@expression"):
+        return False
+    template = parse_expression(action.findtext("Expression", ""))
+    if isinstance(template, LiteralExpression):
+        return isinstance(template.value, str)
+    if not (isinstance(template, BinaryExpression) and template.operator == "+"
+            and isinstance(template.left, LiteralExpression) and isinstance(template.left.value, str)
+            and isinstance(template.right, FunctionExpression) and template.right.name.casefold() == "tostring"
+            and len(template.right.args) == 1 and isinstance(template.right.args[0], FieldReference)):
+        return False
+    name = dict(_wired_questions(root, action)).get(template.right.args[0].name)
+    return any(question.name == name and question.kind == "NumericUpDown" for question in questions)
+
+
+def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=None, bind_for_package=False):
+    root = ET.fromstring(workflow.source_xml) if workflow.source_xml else None
+    questions = question_manifest(root) if root is not None else []
+    actions = root.find("Properties/RuntimeProperties/Actions") if root is not None else None
+    answers = dict(answers or {})
+    if actions is not None and dynamic_questions is not None:
+        for question in questions:
+            if (question.kind == "ControlParam" and question.name in dynamic_questions
+                    and question.default in (None, "") and question.name not in answers
+                    and question.node_id not in answers and any(
+                        action.findtext("Type") == "UpdateValue"
+                        and action.findtext("Destination", "").endswith("/@expression")
+                        and question.name in {action.findtext("Variable"), *(name for _, name in _wired_questions(root, action))}
+                        for action in actions.iter("Action")
+                    )):
+                # Batch actions receive their real value from a control row.
+                answers[question.name] = 0
+    prepared = prepare_workflow(workflow, answers, native_value_targets=True)
     from alteryx2python.runtime.variables import bind_workflow_variables
-    bound = bind_workflow_variables(prepared, constants)
-    questions = question_manifest(ET.fromstring(workflow.source_xml)) if workflow.source_xml else []
+    bound = bind_workflow_variables(prepared, constants, preserve_formula_user_literals=bind_for_package)
+    has_formula_value_template = False
+    if actions is not None and questions:
+        from alteryx2python.runtime.executor import workflow_uses_amp
+
+        amp = workflow_uses_amp(workflow.source_xml)
+        declared_questions = {
+            item.findtext("Name", "").casefold()
+            for item in root.findall("Properties/Constants/Constant")
+            if item.findtext("Namespace", "").casefold() == "question"
+        }
+        for item in actions.iter():
+            if item.tag == "Condition":
+                raise UnsupportedLowering("Conditional Actions require a structural parameter template")
+            if item.tag != "Action":
+                continue
+            mode = item.findtext("Type")
+            if mode == "UpdateValueFormula" and _is_formula_value_template(root, item, questions):
+                missing_questions = {
+                    name for alias, name in _wired_questions(root, item)
+                    if alias.startswith("#") and name.casefold() not in declared_questions
+                }
+                if amp and missing_questions:
+                    missing = ", ".join(sorted(missing_questions))
+                    raise UnsupportedLowering(f"AMP Action is missing Question constant declarations: {missing}")
+                has_formula_value_template = True
+                continue
+            if mode not in {"UpdateValue", "UpdateValueReplace", "UpdateInput", "UpdateOutput", "Dynamic"} or (
+                mode == "Dynamic" and "{{INPUT}}" in item.findtext("Expression", "")
+                and item.findtext("Expression", "").strip() != "{{INPUT}}"
+            ):
+                raise UnsupportedLowering("Conditional/formula/raw-XML Actions require a structural parameter template")
     expressions, specs, bindings = {}, [], []
     actual = prepared.metadata.get('answers', {})
     for question in questions:
@@ -105,17 +169,10 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
         minimum = float(question.minimum) if question.minimum else None
         maximum = float(question.maximum) if question.maximum else None
         alternate = _alternate(question, value)
-        actions = ET.fromstring(workflow.source_xml).find('Properties/RuntimeProperties/Actions')
-        if actions is not None and any(
-            item.tag == 'Condition' or item.tag == 'Action' and (
-                item.findtext('Type') not in {'UpdateValue', 'UpdateValueReplace', 'UpdateInput', 'UpdateOutput', 'Dynamic'}
-                or item.findtext('Type') == 'Dynamic' and '{{INPUT}}' in (item.findtext('Expression') or '')
-                and item.findtext('Expression', '').strip() != '{{INPUT}}'
-            )
-            for item in actions.iter()
-        ):
-            raise UnsupportedLowering('Conditional/formula/raw-XML Actions require a structural parameter template')
-        variant = bind_workflow_variables(prepare_workflow(workflow, {**actual,question.name:alternate}), constants)
+        variant = bind_workflow_variables(
+            prepare_workflow(workflow, {**actual, question.name: alternate}, native_value_targets=True), constants,
+            preserve_formula_user_literals=bind_for_package,
+        )
         before,after = {n.node_id:n for n in bound.nodes},{n.node_id:n for n in variant.nodes}
         if before.keys() != after.keys() or prepared.edges != variant.edges:
             raise UnsupportedLowering(f'Question changes graph topology: {question.name}')
@@ -177,7 +234,13 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
         from alteryx2python.workflow_events import workflow_events
         if f'%Question.{question.name}%' in str(workflow_events(workflow.source_xml)):
             changed_count += 1
-        if not changed_count and question.kind != "ControlParam":
+        if not changed_count and question.kind != "ControlParam" and not (
+            has_formula_value_template and any(
+                name == question.name
+                for item in actions.iter("Action")
+                for _, name in _wired_questions(root, item)
+            )
+        ):
             raise UnsupportedLowering(f'Question has no recognized editable action: {question.name}')
         specs.append({'name':question.name, 'kind':question.kind, 'default':value,'minimum':minimum,'maximum':maximum,
                       'required':question.required,'choices':list(question.choices), 'source_node_id':question.node_id,
@@ -189,6 +252,8 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
         if key in seen:
             raise UnsupportedLowering('Multiple questions overwrite the same configuration cell')
         seen.add(key)
+    if bind_for_package:
+        prepared = bound
     prepared.metadata['parameter_bindings'] = bindings
     for binding in bindings:
         if binding['kind'] == 'disabled':

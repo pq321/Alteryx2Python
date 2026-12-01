@@ -1,0 +1,13 @@
+{
+  "designer_version": "2025.1.2.165",
+  "user_constants": {"Known": "from-native"},
+  "input": [["x"], ["2"]],
+  "formula_fields": {
+    "Known": "\"%User.Known%\"",
+    "Missing": "\"%User.Missing%\""
+  },
+  "native_outputs": {
+    "classic": [["x", "Known", "Missing"], ["2", "from-native", "%User.Missing%"]],
+    "amp": [["x", "Known", "Missing"], ["2", "from-native", "%User.Missing%"]]
+  }
+}

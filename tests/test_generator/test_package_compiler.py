@@ -27,6 +27,42 @@ def _read_csv(path: Path) -> list[list[str]]:
         return list(csv.reader(f))
 
 
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+def test_package_matches_native_formula_constant_substitution(tmp_path, engine):
+    from xml.etree import ElementTree as ET
+
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/native_contracts/frontend_constants_2025_1.json"
+    gold = json.loads(fixture.read_text(encoding="utf-8"))
+    fields, *rows = gold["input"]
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(fields, rows)
+    formula = builder.add_formula([
+        (name, "V_WString", "64", expr) for name, expr in gold["formula_fields"].items()
+    ])
+    sink = builder._node("DbFileOutput", '<File FileFormat="0">constant.csv</File>', (600, 186))
+    builder.connect(source, formula)
+    builder.connect(formula, sink)
+    root = ET.fromstring(builder.render())
+    properties = root.find("Properties")
+    ET.SubElement(properties, "RunWithE2", value=str(engine == "amp"))
+    constants = ET.SubElement(properties, "Constants")
+    for name, value in gold["user_constants"].items():
+        declaration = ET.SubElement(constants, "Constant")
+        ET.SubElement(declaration, "Namespace").text = "User"
+        ET.SubElement(declaration, "Name").text = name
+        ET.SubElement(declaration, "Value").text = value
+        ET.SubElement(declaration, "IsNumeric", value="False")
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), tmp_path / "constant.yxmd")
+    ModularPackageGenerator().generate(workflow).write(tmp_path / "package")
+
+    process = subprocess.run(
+        [sys.executable, "-m", "package", "--output-dir", "python"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    assert process.returncode == 0, process.stderr
+    assert _read_csv(tmp_path / "python/constant.csv") == gold["native_outputs"][engine]
+
+
 def test_ubs_packages_keep_host_metadata_out_of_generated_python():
     root = Path(__file__).resolve().parents[2] / "examples" / "ubs_trading_benchmarks"
     for case in sorted(root.glob("0*")):

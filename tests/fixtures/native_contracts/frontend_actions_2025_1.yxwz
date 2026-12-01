@@ -1,0 +1,215 @@
+<?xml version='1.0' encoding='utf-8'?>
+<AlteryxDocument yxmdVer="2025.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput">
+        <Position x="100" y="100" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Fields>
+            <Field name="x" />
+          </Fields>
+          <Data>
+            <r>
+              <c>2</c>
+            </r>
+            <r>
+              <c>5</c>
+            </r>
+          </Data>
+          <NumRows value="2" />
+        </Configuration>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxTextInput" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula">
+        <Position x="260" y="100" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField field="result" expression="[x] * (2)" type="Int64" size="8" />
+          </FormulaFields>
+        </Configuration>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFormula" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxGuiToolkit.Questions.NumericUpDown.NumericUpDown">
+        <Position x="410" y="180" />
+      </GuiSettings>
+      <Properties>
+        <Configuration />
+      </Properties>
+    </Node>
+    <Node ToolID="4">
+      <GuiSettings Plugin="AlteryxGuiToolkit.Action.Action">
+        <Position x="520" y="180" />
+      </GuiSettings>
+      <Properties>
+        <Configuration />
+      </Properties>
+    </Node>
+    <Node ToolID="5">
+      <GuiSettings Plugin="AlteryxGuiToolkit.Questions.Tab.Tab">
+        <Position x="320" y="180" />
+      </GuiSettings>
+      <Properties>
+        <Configuration />
+      </Properties>
+    </Node>
+    <Node ToolID="6">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.AlteryxSelect.AlteryxSelect">
+        <Position x="430" y="100" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <OrderChanged value="False" />
+          <CommaDecimal value="False" />
+          <SelectFields>
+            <SelectField field="x" selected="True" type="Byte" size="1" />
+            <SelectField field="result" selected="True" type="Int64" size="8" />
+            <SelectField field="*Unknown" selected="True" />
+          </SelectFields>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxSelect" />
+    </Node>
+    <Node ToolID="7">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="600" y="186" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">result.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>28591</CodePage>
+            <WriteBOM>True</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="8">
+      <GuiSettings Plugin="AlteryxGuiToolkit.Action.Action">
+        <Position x="224" y="142" />
+      </GuiSettings>
+      <Properties>
+        <Configuration />
+      </Properties>
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="2" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="Question" />
+      <Destination ToolID="4" Connection="Question" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="4" Connection="Action" />
+      <Destination ToolID="2" Connection="Action" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="6" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="6" Connection="Output" />
+      <Destination ToolID="7" Connection="Input" />
+    </Connection>
+    <Connection name="#1">
+      <Origin ToolID="3" Connection="Question" />
+      <Destination ToolID="8" Connection="Question" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="8" Connection="Action" />
+      <Destination ToolID="2" Connection="Action" />
+    </Connection>
+  </Connections>
+  <Properties>
+    <RuntimeProperties>
+      <ModuleType>Wizard</ModuleType>
+      <Questions>
+        <Question>
+          <Type>Tab</Type>
+          <Name>Tab</Name>
+          <Questions>
+            <Question>
+              <Type>NumericUpDown</Type>
+              <Name>factor</Name>
+              <ToolId value="3" />
+              <Default value="2" />
+              <Minimum value="1" />
+              <Maximum value="10" />
+              <Description>Multiplier</Description>
+              <Increment value="1" />
+              <Decimals value="0" />
+            </Question>
+          </Questions>
+          <Description>Parameters</Description>
+          <ToolId value="5" />
+        </Question>
+      </Questions>
+      <Actions>
+        <NoCondition>
+          <Type>NoCondition</Type>
+          <True>
+            <Action>
+              <Type>UpdateValue</Type>
+              <Variable>factor</Variable>
+              <Replace value="True" />
+              <ReplaceText>(2)</ReplaceText>
+              <Destination>2/FormulaFields/FormulaField/@expression</Destination>
+              <ToolId value="4" />
+              <Mode>Simple</Mode>
+              <Description>Apply the multiplier</Description>
+            </Action>
+            <Action>
+              <Type>UpdateValueFormula</Type>
+              <ToolId value="8" />
+              <Mode>Expression</Mode>
+              <Replace value="False" />
+              <Expression>"[x] + 10"</Expression>
+              <Destination>2/FormulaFields/FormulaField/@expression</Destination>
+            </Action>
+          </True>
+          <Description>(Always Run)</Description>
+        </NoCondition>
+      </Actions>
+      <Wiz_OpenOutputTools>
+        <Tool ToolId="7" Selected="True" />
+      </Wiz_OpenOutputTools>
+      <EnableEngine2 value="False" />
+    </RuntimeProperties>
+    <RunWithE2 value="False" />
+    <Constants>
+      <Constant>
+        <Namespace>Question</Namespace>
+        <Name>factor</Name>
+        <Value />
+        <IsNumeric value="True" />
+      </Constant>
+    </Constants>
+  </Properties>
+</AlteryxDocument>

@@ -415,7 +415,7 @@ def _apply_dynamic_action(root, action, values):
         targets[0].text = replacement
 
 
-def apply_actions(root, values):
+def apply_actions(root, values, *, native_value_targets=False):
     out = deepcopy(root)
     actions = out.find("./Properties/RuntimeProperties/Actions")
     if actions is None:
@@ -548,6 +548,8 @@ def apply_actions(root, values):
         else:
             value = _action_answer(root, action, _action_values(root, action, values))
         targets, attribute = _destination(out, _action_destination(root, action))
+        if native_value_targets and mode in {"UpdateValue", "UpdateValueReplace", "UpdateValueFormula"}:
+            targets = targets[:1]
         replacement = _serialize(value)
         for target in targets:
             if mode == "UpdateRawXml":
@@ -568,7 +570,7 @@ def apply_actions(root, values):
                     or str(_value(action, "Replace", "False")).lower() == "true"
                 ):
                     token = _value(action, "ReplaceText")
-                    if not token or token not in old:
+                    if not token or (not native_value_targets and token not in old):
                         raise ValueError("Action replacement token is empty or absent")
                     replacement = old.replace(token, _serialize(value))
                 if attribute:
@@ -596,9 +598,9 @@ def apply_actions(root, values):
     return out
 
 
-def configure_workflow(source, answers=None, *, apply=True):
+def configure_workflow(source, answers=None, *, apply=True, native_value_targets=False):
     bound, values = bind_answers(_root(source), answers)
-    configured = apply_actions(bound, values) if apply else bound
+    configured = apply_actions(bound, values, native_value_targets=native_value_targets) if apply else bound
     questions = {question.name: question for question in question_manifest(bound)}
     for q in configured.findall("./Properties/RuntimeProperties/Questions//Question"):
         name = _value(q, "Name")
@@ -656,14 +658,14 @@ def compile_workflow(source, answers=None):
     return configured, values
 
 
-def prepare_workflow(workflow, answers=None):
+def prepare_workflow(workflow, answers=None, *, native_value_targets=False):
     """Reparse only affected tool configs; keep caller runtime overrides on others."""
     if not workflow.source_xml or workflow.metadata.get("configuration_applied"):
         return workflow
     from alteryx2python.parser.xml_parser import XmlWorkflowParser
 
     original = _root(workflow.source_xml)
-    configured, values = configure_workflow(original, answers)
+    configured, values = configure_workflow(original, answers, native_value_targets=native_value_targets)
     result = XmlWorkflowParser().parse_xml(
         ET.tostring(configured, encoding="unicode"), Path(workflow.source_file)
     )

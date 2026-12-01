@@ -68,36 +68,52 @@ def workflow_variables(workflow, overrides=None):
     return values
 
 
-def resolve_variable_tokens(value, variables, *, preserve_quoted_question=False):
+def resolve_variable_tokens(value, variables, *, preserve_quoted_question=False, preserve_quoted_user=False):
     if isinstance(value, str):
         def replace(match):
             name = match.group(1).title() + '.' + match.group(2)
             if name not in variables:
                 before = value[match.start() - 1:match.start()]
                 after = value[match.end():match.end() + 1]
-                if preserve_quoted_question and name.startswith("Question.") and before in {"'", '"'} and before == after:
+                preserve = (
+                    preserve_quoted_question and name.startswith("Question.")
+                    or preserve_quoted_user and name.startswith("User.")
+                )
+                if preserve and before in {"'", '"'} and before == after:
                     return match.group(0)
                 raise ValueError(f'Unresolved workflow variable: {name}')
             return str(variables[name])
         value = TOKEN.sub(replace, value)
         return TEMP_TOKEN.sub(lambda match: str(variables['Engine.TempFilePath']), value)
     if isinstance(value, list):
-        return [resolve_variable_tokens(item, variables, preserve_quoted_question=preserve_quoted_question) for item in value]
+        return [
+            resolve_variable_tokens(
+                item, variables,
+                preserve_quoted_question=preserve_quoted_question,
+                preserve_quoted_user=preserve_quoted_user,
+            )
+            for item in value
+        ]
     if isinstance(value, dict):
         return {
             key: resolve_variable_tokens(
-                item, variables, preserve_quoted_question=preserve_quoted_question or key in EXPRESSION_KEYS
+                item, variables,
+                preserve_quoted_question=preserve_quoted_question or key in EXPRESSION_KEYS,
+                preserve_quoted_user=preserve_quoted_user and (not isinstance(item, str) or key == "expression"),
             )
             for key, item in value.items()
         }
     return value
 
 
-def bind_workflow_variables(workflow, overrides=None):
+def bind_workflow_variables(workflow, overrides=None, *, preserve_formula_user_literals=False):
     result = deepcopy(workflow)
     values = workflow_variables(result, overrides)
     for node in result.nodes:
-        node.config = resolve_variable_tokens(node.config, values)
+        node.config = resolve_variable_tokens(
+            node.config, values,
+            preserve_quoted_user=preserve_formula_user_literals and node.tool_type == "Formula",
+        )
         node.metadata['workflow_constants'] = values
     result.metadata['workflow_constants'] = values
     return result
