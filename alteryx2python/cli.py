@@ -1062,7 +1062,7 @@ def _configure_workflow_command(args):
         if args.defaults_only:
             configured, values = configure_workflow(temporary, _read_answers(args.answers), apply=False)
         else:
-            configured, values = compile_workflow(temporary, _read_answers(args.answers))
+            configured, values = compile_workflow(temporary, _read_answers(args.answers), native_value_targets=True)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     ET.ElementTree(configured).write(output, encoding="utf-8", xml_declaration=True)

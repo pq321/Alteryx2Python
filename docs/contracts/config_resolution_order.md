@@ -12,7 +12,9 @@ The tested `UpdateValue` selector matched two `FormulaField` elements at the XML
 
 For the tested `Condition` with an `UpdateRawXml` true branch, both engines kept the unconditional Action's result at answer 2 and replaced the Formula field definition at answer 7. Dynamic structural Action lowering remains open in the target compiler. [Native runs](../../reports/rea_evidence/m1_frontend/native/condition-rawxml-run.json)
 
-The Designer-saved `UpdateSelect` App shows `result` on both engines. Classic writes `x,result` and AMP writes `x`. The saved XML differs in engine flags, output path, workflow name, and telemetry identifiers. The underlying engine-specific selection rule retains its static evidence grade pending a resolved AMP handler trace. [XML comparison](../../reports/rea_evidence/m1_frontend/native/update-select/saved-xml.diff) · [Native receipts](../../reports/rea_evidence/m1_frontend/native/update-select-saved-run.json)
+The supported `UpdateSelect` fixture follows the installed FileBrowse-backed multi-select ListBox schema. With `x` unchecked and `result` checked, Classic, AMP, and the standalone Python package produce only `result`, containing 4 and 10. The target run explicitly binds the same field states before compiling the data graph. [Native runs](../../reports/rea_evidence/m1_frontend/native/update-select-official-max.json) · [Target comparison](../../reports/rea_evidence/m1_frontend/native/update-select-official/parity.json)
+
+The earlier Designer-saved single-choice fixture supplies a bare value. It produces `x,result` in Classic and `x` in AMP. The target frontend rejects this binding with an explicit multi-select requirement. [Single-choice comparison](../../reports/rea_evidence/m1_frontend/native/update-select/saved-engine-divergence.json)
 
 ## Constants, Macro scope, and containers
 
@@ -36,4 +38,4 @@ Apply IR folding, including inlining and Detour pruning, only when the transform
 
 ## Acceptance status
 
-The M1 gate remains open at the Designer-saved `UpdateSelect` divergence. Dynamic structural Action parity and the wider configuration and scope ordering matrix also remain open. [M1 gate](../contract_driven_refactor_execution_plan.md)
+M1 accepted the supported frontend calibration matrix. Dynamic structural Action code generation remains outside the verified target cases. [Full regression](../../reports/rea_evidence/m1_frontend/m1-pytest-update-select.log)

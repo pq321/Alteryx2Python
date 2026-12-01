@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "designer_version": "2025.1.2.165",
-  "milestone_status": "blocked",
+  "milestone_status": "accepted",
   "evidence_root": "../../reports/rea_evidence/m1_frontend/",
   "binaries": {
     "AlteryxEngine.dll": "042b9ca868d947f6fd9dc80e35fbfd6084455a637e090400340d5384a42c63ee",
@@ -52,12 +52,20 @@
     },
     {
       "id": "update_select",
+      "confidence": "proven",
+      "scope": "UpdateSelect using the installed FileBrowse-based multi-select ListBox pattern and explicit field state pairs",
+      "behavior": "Classic and AMP both apply the field state pairs. For x=False,result=True, both engines and the answer-bound target package output only result with rows 4 and 10.",
+      "static": ["classic/select-action-apply.txt#0x180079760", "amp/update-select-handler-diagnostic-decompile.json#0x1802533d0"],
+      "native": ["native/update-select-official-max.json", "native/update-select-official/parity.json"]
+    },
+    {
+      "id": "update_select_single_choice_exception",
       "confidence": "static_only",
       "scope": "UpdateSelect bound to the Designer-saved single-choice ListBox fixture",
-      "behavior": "Classic dispatches UpdateSelect through the Select Action handler. The engine-specific selection rule for this fixture remains unresolved.",
-      "static": ["classic/README.md#questions-actions-and-substitutions"],
+      "behavior": "The single-choice answer omits field state pairs. The original fixture produced x,result in Classic and x in AMP. The target frontend requires a multi-select ListBox with field state pairs.",
+      "static": ["classic/select-action-apply.txt#0x180079760", "amp/update-select-handler-diagnostic-decompile.json#0x1802533d0"],
       "native": ["native/update-select-saved-run.json", "native/update-select/saved-engine-divergence.json"],
-      "status": "native_outputs_diverge"
+      "status": "unsupported_question_configuration"
     },
     {
       "id": "classic_constant_substitution_order",

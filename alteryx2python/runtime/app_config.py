@@ -224,15 +224,42 @@ def _field_list(value):
     return [item.strip() for item in next(csv.reader([text], delimiter=delimiter)) if item.strip()]
 
 
-def bind_answers(root, answers=None):
+def _select_action_answers(root, questions, answers):
+    """Validate the state pairs sent by a ListBox wired to UpdateSelect."""
+    bound = {}
+    by_name = {question.name: question for question in questions}
+    for action in root.findall("./Properties/RuntimeProperties/Actions//Action"):
+        if _value(action, "Type") != "UpdateSelect":
+            continue
+        name = _value(action, "Variable") or _wired_question(root, action)
+        question = by_name.get(name)
+        if question is None or question.kind != "ListBox" or question.list_format is not None:
+            raise ToolUnavailableError("UpdateSelect requires a multi-select ListBox that sends field state pairs")
+        value = answers.get(name, answers.get(question.node_id, question.default))
+        states = {}
+        entries = _field_list(value)
+        for entry in entries:
+            field, separator, state = entry.rpartition("=")
+            if not separator or not field or state.casefold() not in {"true", "false"} or field in states:
+                raise ValueError(f"Invalid UpdateSelect field state: {entry!r}")
+            states[field] = state
+        if question.choices and set(states) != set(question.choices):
+            raise ValueError(f"UpdateSelect requires a state for every ListBox field: {name}")
+        bound[name] = entries
+    return bound
+
+
+def bind_answers(root, answers=None, *, native_value_targets=False):
     answers = answers or {}
     questions = question_manifest(root)
     names = {q.name for q in questions} | {q.node_id for q in questions if q.node_id}
     unknown = set(answers) - names
     if unknown:
         raise ValueError(f"Unknown question answers: {sorted(unknown)}")
+    select_answers = _select_action_answers(root, questions, answers) if native_value_targets else {}
     values = {
-        q.name: _typed(q, answers.get(q.name, answers.get(q.node_id, q.default)))
+        q.name: select_answers[q.name] if q.name in select_answers
+        else _typed(q, answers.get(q.name, answers.get(q.node_id, q.default)))
         for q in questions
     }
     return deepcopy(root), values
@@ -599,7 +626,7 @@ def apply_actions(root, values, *, native_value_targets=False):
 
 
 def configure_workflow(source, answers=None, *, apply=True, native_value_targets=False):
-    bound, values = bind_answers(_root(source), answers)
+    bound, values = bind_answers(_root(source), answers, native_value_targets=native_value_targets)
     configured = apply_actions(bound, values, native_value_targets=native_value_targets) if apply else bound
     questions = {question.name: question for question in question_manifest(bound)}
     for q in configured.findall("./Properties/RuntimeProperties/Questions//Question"):
@@ -616,11 +643,11 @@ def configure_workflow(source, answers=None, *, apply=True, native_value_targets
     return configured, values
 
 
-def compile_workflow(source, answers=None):
+def compile_workflow(source, answers=None, *, native_value_targets=False):
     """Emit a configured data workflow; do not leave Actions to execute twice."""
     from alteryx2python.parser.xml_parser import XmlWorkflowParser
 
-    configured, values = configure_workflow(source, answers)
+    configured, values = configure_workflow(source, answers, native_value_targets=native_value_targets)
     parsed = XmlWorkflowParser().parse_xml(
         ET.tostring(configured, encoding="unicode"), Path("configured.yxmd")
     )
