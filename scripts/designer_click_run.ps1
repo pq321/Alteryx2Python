@@ -872,7 +872,7 @@ function Resolve-DesignerExecutable {
 }
 
 function Get-PreparedCase($Entry) {
-    $folder = (Resolve-Path -LiteralPath $Entry.run_dir).Path
+    $folder = (Resolve-Path -LiteralPath $Entry.run_dir).ProviderPath
     $manifest = Get-Content -LiteralPath (Join-Path $folder 'manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     $filename = $manifest.instrumented_file
     if (-not $filename) { $filename = 'instrumented.yxmd' }
@@ -1743,7 +1743,7 @@ function Invoke-DesignerBatch {
                 if ($PSCmdlet.ParameterSetName -eq 'Plan') {
                     $prepared = Get-PreparedCase $entry
                 } else {
-                    $path = (Resolve-Path -LiteralPath $Workflow).Path
+                    $path = (Resolve-Path -LiteralPath $Workflow).ProviderPath
                     $artifacts = @($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WatchFile))
                     $prepared = @{ path = $path; artifacts = $artifacts; app = $path.EndsWith('.yxwz')
                         folder = Split-Path -Parent $reportPath }
