@@ -135,6 +135,7 @@ Markdown 的节点表按输出、文件、执行或独立输入差异定位问�
 ### 彩排选项
 
 - designer --prepare-only 只生成隔离案例和 Designer 副本。随后用 designer --case '<案例路径>' 启动。已有答案时，用 designer --answers '<answers.json>'。已确认的日志 Event 可用 --log-event ID。需要执行其他 Event 时，沿用 --allow-event-command。
+- 本地运行 Designer 案例或 Phase 2 包时，按 workflow 配置执行启用的 Run Command 节点。Designer 案例记录解析后的程序路径和哈希供后续验证。`--allow-command` 可用于主动限制可执行程序。
 - Designer 会优先复用可用的 2025.1 窗口，现有 Workflow 标签页可以保留。多个候选窗口无法自动确定时，用 `designer --designer-pid <PID>`。界面阻塞时命令以非零状态退出，终端和 `designer-run.json` 会显示停在哪一步。每个案例的自动化总时限为 180 秒。
 - 魔法棒查找超时或控件不可用时，auto 会通过 Options 打开 App。若上次停在启动阶段且尚无输出，可用 `designer --case '<案例路径>' --app-launch options` 复用已暂存的输入和答案。
 - compare 和 deliver 可用 --case '<案例路径>' 打开指定的历史案例。报告包括输入快照、暂存后的审计、Designer 状态、逐节点对照和独立运行结果。

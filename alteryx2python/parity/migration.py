@@ -314,7 +314,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
 
 
 def prepare_migration(source, directory, *, supplied=None, interactive=False, allow_missing=False, event_commands=(),
-                      instrumented_filename=None, log_event_ids=(), include_probes=True, tool_commands=()):
+                      instrumented_filename=None, log_event_ids=(), include_probes=True, tool_commands=None):
     log_event_ids = tuple(log_event_ids)
     source, directory = source.resolve(), directory.resolve()
     workflow = XmlWorkflowParser().parse(source)
@@ -440,7 +440,7 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
                        as_of=as_of if dynamic_inputs or has_render else None,
-                       include_probes=include_probes, tool_commands=tool_commands)
+                       include_probes=include_probes, tool_commands=tool_commands, command_base=source.parent)
     if answers is not None:
         instrumented = native / manifest["instrumented_file"]
         configured, _ = configure_workflow(instrumented, answers)

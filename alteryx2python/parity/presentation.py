@@ -34,8 +34,8 @@ def add_parser(subparsers, handler):
     designer.add_argument("--answers", type=Path)
     designer.add_argument("--log-event", action="append", default=[], metavar="ID")
     designer.add_argument("--allow-event-command", action="append", default=[], metavar="PATH")
-    designer.add_argument("--allow-command", action="append", default=[], metavar="PATH",
-                          help="Allow an executable used by a Run Command tool")
+    designer.add_argument("--allow-command", action="append", metavar="PATH",
+                          help="Optionally restrict Run Command tools to listed executables")
     designer.add_argument("--designer-pid", type=int)
     designer.add_argument("--designer-launcher", type=Path)
     designer.add_argument("--app-launch", choices=["auto", "wand", "options"], default="auto")
@@ -183,7 +183,7 @@ def _designer(args, state_file, state):
                 source, case, supplied=supplied_answers,
                 interactive=interactive_answers,
                 event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
-                include_probes=include_probes, tool_commands=tuple(getattr(args, "allow_command", ())),
+                include_probes=include_probes, tool_commands=args.allow_command,
             )
         except (OSError, ValueError) as error:
             # Preserve any App answers the user just entered so they never have to retype them,
@@ -932,7 +932,9 @@ def _deliver(args, case):
             "--command-working-dir", _powershell_arg(command_dir),
             "--event-working-dir", _powershell_arg(replay_output),
         ]
-        executables = replay_manifest.get("event_commands_sha256", {}) | replay_manifest.get("tool_commands_sha256", {})
+        executables = replay_manifest.get("event_commands_sha256", {})
+        if executables:
+            executables = executables | replay_manifest.get("tool_commands_sha256", {})
         for executable in executables:
             command.extend(["--allow-command", _powershell_arg(executable)])
         if result.get("as_of"):

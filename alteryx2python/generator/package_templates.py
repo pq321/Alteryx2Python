@@ -75,7 +75,7 @@ def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers:
                 write_options = (kind, None if limit == -1 else limit, entry["write_source_arguments"]) if kind else None
                 return {operation_helpers['command']}(
                     program, entry["arguments"], work_dir, frame, entry["input_file"],
-                    entry["output_file"], runtime.get("allowed_commands", ()),
+                    entry["output_file"], runtime.get("allowed_commands"),
                     write_source_options=write_options, isolate_write_source=bool(runtime.get("command_working_dir")),
                 )
         """).strip())

@@ -351,16 +351,18 @@ def command_source_options(filename, options):
 
 def run_checked_command(program, arguments, working_dir, input_frame, input_file, output_file, allowed_programs,
                         timeout=30, *, write_source_options=None, isolate_write_source=False):
+    """Apply the subprocess timeout to external programs; pure delays use their configured duration."""
     candidate = Path(working_dir) / program
     if not Path(program).is_absolute() and candidate.is_file():
         program = str(candidate.resolve())
-    seconds = command_delay_seconds(program, arguments)
+    seconds = command_delay_seconds(program, arguments) if not output_file else None
     if seconds is None:
         executable = shutil.which(program) or program
         resolved = Path(executable).resolve()
-        allowed = {Path(shutil.which(value) or value).resolve() for value in allowed_programs}
-        if resolved not in allowed:
-            raise PermissionError(f'Command is not explicitly allowed: {program}')
+        if allowed_programs is not None:
+            allowed = {Path(shutil.which(value) or value).resolve() for value in allowed_programs}
+            if resolved not in allowed:
+                raise PermissionError(f'Command is not explicitly allowed: {program}')
     directory = Path(working_dir)
     directory.mkdir(parents=True, exist_ok=True)
     if input_file:
@@ -383,18 +385,22 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
             ensure_output_directory(destination.parent)
             input_frame.to_csv(destination, index=False)
     if seconds is not None:
-        if timeout is not None and seconds > timeout:
-            raise subprocess.TimeoutExpired([program, arguments], timeout)
         if seconds:
             time.sleep(seconds)
     else:
-        argv = command_arguments(arguments)
-        command = [str(resolved), *argv]
+        executable = None
         if os.name == 'nt' and resolved.suffix.lower() in {'.bat', '.cmd'}:
+            argv = command_arguments(arguments)
             if any(any(char in value for char in '&|<>^%\r\n') for value in [str(resolved), *argv]):
                 raise ValueError('Batch command arguments contain unsupported shell metacharacters')
             command = subprocess.list2cmdline([os.environ.get('COMSPEC', 'cmd.exe'), '/d', '/s', '/c']) + ' "' + subprocess.list2cmdline([str(resolved), *argv]) + '"'
-        subprocess.run(command, cwd=directory, check=True, timeout=timeout,
+        elif os.name == 'nt' and isinstance(arguments, str):
+            # CMD and other Windows programs can parse their full command line.
+            executable = str(resolved)
+            command = f'{subprocess.list2cmdline([executable])} {arguments}'
+        else:
+            command = [str(resolved), *command_arguments(arguments)]
+        subprocess.run(command, executable=executable, cwd=directory, check=True, timeout=timeout,
                        capture_output=True, text=True,
                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     if output_file:

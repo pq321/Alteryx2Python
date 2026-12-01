@@ -263,11 +263,11 @@ def test_blob_and_run_command_migration_reaches_standalone(tmp_path):
     workflow = tmp_path / "blob_command.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
     assert audit_workflow(XmlWorkflowParser().parse(workflow))["phase_two"]["status"] == "compiled"
-    with pytest.raises(ValueError, match=rf"Run Command {command} .*not explicitly allowed.*--allow-command"):
-        prepare_migration(workflow, tmp_path / "unapproved")
+    with pytest.raises(ValueError, match=rf"Run Command {command} .*outside the configured list"):
+        prepare_migration(workflow, tmp_path / "restricted", tool_commands=())
 
     case = tmp_path / "case"
-    prepare_migration(workflow, case, tool_commands=(sys.executable,))
+    prepare_migration(workflow, case)
     manifest = verify_manifest(case / "native")
     assert manifest["sink_files"][str(binary_sink)].endswith(".bin")
     assert manifest["tool_commands"][str(command)].lower() == sys.executable.lower()
@@ -346,7 +346,7 @@ def test_run_command_windows_scripts_reach_standalone(tmp_path, extension):
             b'@echo off\r\nif not "%~3"=="desk A" exit /b 9\r\n'
             b'copy /b "%~1" "%~2" >nul\r\nexit /b %errorlevel%\r\n'
         )
-        executable = str(script)
+        executable = str(script.relative_to(tmp_path))
         arguments = '"source.csv" "result.csv" "desk A"'
     else:
         executable = shutil.which("powershell.exe")
@@ -375,10 +375,63 @@ def test_run_command_windows_scripts_reach_standalone(tmp_path, extension):
     workflow = tmp_path / "windows_command.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
     case = tmp_path / "case"
-    prepare_migration(workflow, case, tool_commands=(executable,))
+    prepare_migration(workflow, case)
     result = resume_migration(case)
     assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result
     assert pd.read_csv(case / "delivery/delivery-output/final.csv")["Trade"].tolist() == ["T1", "T2"]
+
+
+@pytest.mark.parametrize(("arguments", "result_file"), [
+    ('/d /c type "source.csv" > "result&ready.csv"', "result&ready.csv"),
+    ('/d /s /c "type "source.csv" > "result file.csv" && echo complete>nul"', "result file.csv"),
+    ('/d /c type "source.csv" | findstr . > "result.csv"', "result.csv"),
+], ids=["quoted-metacharacter", "nested-quotes-and-chain", "pipe"])
+def test_run_command_preserves_windows_shell_syntax_in_standalone(tmp_path, monkeypatch, arguments, result_file):
+    import os
+    import subprocess
+    import sys
+    from xml.sax.saxutils import escape
+
+    from alteryx2python.cli import main
+
+    if os.name != "nt":
+        pytest.skip("requires Windows CMD")
+    executable = str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe")
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Trade"], [["T1"], ["T2"]])
+    command = builder._node(
+        "RunCommand",
+        f"<ProgramName>cmd</ProgramName><Arguments>{escape(arguments)}</Arguments>"
+        '<OutputConfiguration><Configuration><File FileFormat="0">source.csv</File></Configuration></OutputConfiguration>'
+        f'<InputConfiguration><Configuration><File FileFormat="0">{escape(result_file)}</File>'
+        "</Configuration></InputConfiguration>", (170, 100),
+    )
+    builder.connect(source, command)
+    builder.connect(command, builder.add_csv_output("final.csv"))
+    workflow = tmp_path / "shell_command.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    assert main(["demo", "inspect", str(workflow)]) == 0
+    assert main(["demo", "designer", "--prepare-only"]) == 0
+    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    case = Path(state["case"])
+    manifest = verify_manifest(case / "native")
+    assert Path(manifest["tool_commands"][str(command)]) == Path(executable)
+    assert not (case / "native/commands" / result_file).exists()
+
+    result = resume_migration(case)
+    assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result
+    delivery = case / "delivery"
+    expected = pd.read_csv(delivery / "delivery-output/final.csv")
+    assert expected["Trade"].tolist() == ["T1", "T2"]
+    replay = tmp_path / "replay"
+    subprocess.run(
+        [sys.executable, "-I", str(delivery / "package"), "--config", str(delivery / "case_config.json"),
+         "--input-dir", str(case), "--output-dir", str(replay), "--command-working-dir", str(replay / "commands")],
+        check=True, capture_output=True,
+    )
+    pd.testing.assert_frame_equal(pd.read_csv(replay / "final.csv"), expected)
 
 
 @pytest.mark.parametrize("program", ["cmd", r"C:\Windows\System32\cmd.exe"])
@@ -390,6 +443,52 @@ def test_command_delay_classification(program, monkeypatch):
     assert command_delay_seconds(program, "/c timeout /t 20 /nobreak & echo extra") is None
     assert command_delay_seconds(program, "/c timeout /t 20 /nobreak\n") is None
     assert command_delay_seconds(r"C:\Other\cmd.exe", "/c timeout /t 20 /nobreak") is None
+
+
+def test_run_command_long_delay_isolates_absolute_write_source(tmp_path, monkeypatch):
+    import os
+    from xml.sax.saxutils import escape
+
+    from alteryx2python.tools import delivery
+
+    if os.name != "nt":
+        pytest.skip("Designer timeout command preparation requires Windows")
+    original = tmp_path / "Static" / "test.txt"
+    original.parent.mkdir()
+    original.write_text("original", encoding="utf-8")
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Trade"], [["T1"]])
+    command = builder._node(
+        "RunCommand", "<ProgramName>cmd</ProgramName><Arguments>/c timeout /t 40 /nobreak</Arguments>"
+        f'<OutputConfiguration><Configuration><File FileFormat="0">{escape(str(original))}</File>'
+        "</Configuration></OutputConfiguration>", (250, 120),
+    )
+    builder.connect(source, command)
+    workflow = tmp_path / "delay.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    case = tmp_path / "case"
+
+    prepare_migration(workflow, case)
+
+    native = case / "native"
+    manifest = verify_manifest(native)
+    binding = manifest["command_bindings"][str(command)]
+    assert binding["input_file"] == f"node-{command}/test.txt"
+    staged = ET.parse(native / manifest["instrumented_file"])
+    config = staged.find(f"./Nodes/Node[@ToolID='{command}']/Properties/Configuration")
+    assert config.findtext("Arguments") == "/c timeout /t 40 /nobreak"
+    assert Path(config.findtext("OutputConfiguration/Configuration/File")) == native / "commands" / binding["input_file"]
+
+    waits = []
+    monkeypatch.setattr(delivery.time, "sleep", waits.append)
+    output = tmp_path / "python-commands"
+    frame = pd.DataFrame({"Trade": ["T1"]})
+    delivery.run_checked_command(
+        binding["program_name"], binding["arguments"], output, frame, binding["input_file"], "", (),
+    )
+    assert waits == [40]
+    pd.testing.assert_frame_equal(pd.read_csv(output / binding["input_file"]), frame)
+    assert original.read_text(encoding="utf-8") == "original"
 
 
 def test_xlsm_preserve_format_and_delay_with_user_path(tmp_path):

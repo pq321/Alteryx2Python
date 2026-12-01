@@ -357,7 +357,7 @@ def prepare(
     capture_reference: bool = True, allow_missing_inputs: bool = False,
     instrumented_filename: str | None = None, log_event_ids=(),
     dynamic_inputs: dict | None = None, isolate_xlsx_render: bool = False, as_of=None, best_effort=False,
-    tool_commands=(),
+    tool_commands=(), command_base: Path | None = None,
     include_probes: bool = True,
 ) -> dict:
     workflow_path = workflow_path.resolve()
@@ -427,7 +427,7 @@ def prepare(
     local_files = {}
     command_paths = {}
     command_bindings = {}
-    allowed_tools = {Path(path).resolve(strict=True) for path in tool_commands}
+    allowed_tools = None if tool_commands is None else {Path(path).resolve(strict=True) for path in tool_commands}
     prepared_nodes = {node.node_id: node for node in (guard_workflow or workflow).nodes}
     for node_id, node in prepared_nodes.items():
         if node_id in static_skips:
@@ -444,7 +444,7 @@ def prepare(
             cfg = resolve_variable_tokens(cfg, workflow_variables(workflow))
             saved_program = cfg.get("program_name", "")
             delay = command_delay_seconds(saved_program, cfg.get("arguments", ""))
-            if delay is not None and 0 <= delay <= 30 and not cfg.get("output_file"):
+            if delay is not None and not cfg.get("output_file"):
                 system_root = os.environ.get("SystemRoot")
                 program = Path(system_root) / "System32" / "cmd.exe" if system_root else None
                 if program is None or not program.is_file():
@@ -453,14 +453,13 @@ def prepare(
             else:
                 from shutil import which
 
-                local_program = workflow_path.parent / saved_program
+                local_program = (command_base or workflow_path.parent) / saved_program
                 program = (local_program if local_program.is_file()
                            else Path(which(saved_program) or local_program)).resolve()
-                if program not in allowed_tools or not program.is_file():
-                    raise ValueError(
-                        f"Run Command {node_id} executable is not explicitly allowed: {program}. "
-                        "To authorize a trusted executable for demo designer, pass --allow-command with its full path."
-                    )
+                if not program.is_file():
+                    raise ValueError(f"Run Command {node_id} executable was not found: {program}")
+                if allowed_tools is not None and program not in allowed_tools:
+                    raise ValueError(f"Run Command {node_id} executable is outside the configured list: {program}")
                 binding = {"program_name": str(program), "arguments": cfg.get("arguments", "")}
                 delay = None
             for key in ("input_file", "output_file"):
