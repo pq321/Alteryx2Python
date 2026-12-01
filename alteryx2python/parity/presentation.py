@@ -30,6 +30,8 @@ def add_parser(subparsers, handler):
     steps = demo.add_subparsers(dest="step", required=True)
     inspect = steps.add_parser("inspect", help="Choose or inspect a workflow and start a presentation case")
     inspect.add_argument("workflow", nargs="?")
+    inspect.add_argument("--output-dir", type=Path, metavar="PATH",
+                         help="Parent directory for this inspection and its migration case")
     designer = steps.add_parser("designer", help="Stage the inspected workflow and run it in Designer")
     designer.add_argument("--answers", type=Path)
     designer.add_argument("--log-event", action="append", default=[], metavar="ID")
@@ -83,7 +85,8 @@ def run(args, inspect_workflow, format_inspect):
     root = (Path.home() / "Downloads" / "Alteryx2Python" if os.name == "nt" else Path("reports")).resolve()
     state_file = root / "demo" / "latest.json"
     if args.step == "inspect":
-        inspection_dir = root / "demo-inspect" / f"inspect-{uuid4().hex[:12]}"
+        inspection_parent = args.output_dir or root / "demo-inspect"
+        inspection_dir = inspection_parent / f"inspect-{uuid4().hex[:12]}"
         report, status = inspect_workflow(argparse.Namespace(
             workflow=args.workflow, summary=True, compact=False, output_dir=inspection_dir, answers=None,
         ))
@@ -1002,8 +1005,11 @@ class WorkflowSession:
 
         return main(["demo", *argv])
 
-    def inspect(self) -> int:
-        return self._run_cli(["inspect", str(self.workflow)])
+    def inspect(self, *, output_dir: str | Path | None = None) -> int:
+        argv = ["inspect", str(self.workflow)]
+        if output_dir is not None:
+            argv.extend(["--output-dir", str(output_dir)])
+        return self._run_cli(argv)
 
     def designer(
         self,

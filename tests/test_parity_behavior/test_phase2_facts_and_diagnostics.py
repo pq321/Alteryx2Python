@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -227,7 +228,10 @@ def test_workbook_1e6_roundoff_classified_as_coarse_match_with_summary(tmp_path)
     assert findings_mat[0]["status"] == "different"
 
 
-def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, monkeypatch, capsys, demo_reports_dir):
+@pytest.mark.parametrize("location", ["default", "local", "unc"])
+def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(
+    tmp_path, monkeypatch, capsys, demo_reports_dir, location,
+):
     """`demo designer --fast` prepares zero intermediate probes and compares final outputs cleanly."""
     monkeypatch.chdir(tmp_path)
     builder = WorkflowBuilder()
@@ -237,13 +241,27 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, mon
     workflow = tmp_path / "fast.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
 
-    assert main(["demo", "inspect", str(workflow)]) == 0
+    inspect = ["demo", "inspect", str(workflow)]
+    expected_parent = demo_reports_dir / "demo-inspect"
+    if location == "local":
+        inspect.extend(["--output-dir", "Migration Cases"])
+        expected_parent = tmp_path / "Migration Cases"
+    elif location == "unc":
+        if os.name != "nt" or not tmp_path.drive.endswith(":"):
+            pytest.skip("requires Windows loopback SMB")
+        share = Path(f"//localhost/{tmp_path.drive[0]}$/", *tmp_path.parts[1:])
+        if not share.is_dir():
+            pytest.skip("Windows loopback SMB share is unavailable")
+        expected_parent = share / "Migration Cases"
+        inspect.extend(["--output-dir", str(expected_parent)])
+    assert main(inspect) == 0
     capsys.readouterr()
     assert main(["demo", "designer", "--prepare-only", "--fast"]) == 0
     capsys.readouterr()
 
     state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     case = Path(state["case"])
+    assert case.parent.parent == expected_parent.resolve()
     manifest = verify_manifest(case / "native")
     assert manifest["probe_mode"] == "outputs_only"
     assert manifest["probes"] == []
@@ -255,7 +273,7 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, mon
         {"status": "outputs_ready", "workflow": str(case / "native" / manifest["instrumented_file"])},
     ])
 
-    assert main(["demo", "compare", "--case", str(case)]) == 0
+    assert main(["demo", "compare"]) == 0
     summary = capsys.readouterr().out
     assert len(summary.strip().splitlines()) == 3
     acceptance = json.loads((case / "delivery/acceptance.json").read_text(encoding="utf-8"))
@@ -266,6 +284,8 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, mon
     assert (case / "delivery/observed-facts.json").is_file()
     brief = (case / "delivery/diagnostic-brief.md").read_text(encoding="utf-8")
     assert "`verified_match`" in brief
+    assert main(["demo", "deliver", "--paths-only"]) == 0
+    assert (case / "delivery/side-by-side").is_dir()
 
 
 def test_skip_amp_probes_and_amp_batch_preserves_valid_files_on_not_idle(tmp_path, monkeypatch, capsys):

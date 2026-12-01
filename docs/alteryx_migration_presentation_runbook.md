@@ -98,6 +98,12 @@ Phase 2 预检按第 2 步将绝对输入路径暂存到案例目录的方式检
 
 在 Windows 上，四步流程的报告、输入快照和 Phase 2 包默认保存在 `%USERPROFILE%\Downloads\Alteryx2Python`。更新后重新运行 `inspect` 即可在 Downloads 开始新案例。
 
+可在第一步指定本地目录、映射盘或 UNC 共享路径。每次检查会在该目录内创建一个独立的 `inspect-*` 子目录，后续三步自动使用其中的案例。
+
+```powershell
+.\scripts\presentation.ps1 inspect 'C:\Work\example.yxmd' --output-dir '\\server\share\Migration Cases'
+```
+
 ### 第 2 步 · Designer
 
 ```powershell
