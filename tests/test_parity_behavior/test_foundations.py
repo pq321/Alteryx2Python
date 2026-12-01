@@ -89,15 +89,13 @@ def test_recursive_user_wildcard_snapshots_membership(tmp_path):
         verify_manifest(native)
 
 
-@pytest.mark.parametrize("suffix, code", [(".tsv", 0), (".json", 54), (".parquet", 59)])
+@pytest.mark.parametrize("suffix, code", [(".tsv", 0), (".parquet", 79)])
 def test_file_family_round_trip_standalone(tmp_path, suffix, code):
     if suffix == ".parquet":
         pytest.importorskip("pyarrow")
     source = tmp_path / f"source{suffix}"
     data = pd.DataFrame({"Trade": ["T1", "T2"], "Amount": [10, 20]})
-    if suffix == ".json":
-        data.to_json(source, orient="records")
-    elif suffix == ".parquet":
+    if suffix == ".parquet":
         data.to_parquet(source, index=False)
     else:
         data.to_csv(source, sep="\t", index=False)

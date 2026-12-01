@@ -22,9 +22,72 @@ from alteryx2python.tools.dbfileinput import (
 )
 from alteryx2python.tools.dbfileoutput import write_delimited_table, delimited_output_options, _format_option, _line_ending, _max_records, delivery_output_path, ensure_output_directory, write_xlsx, xlsx_output_options
 from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection, excel_preserve_format, suppress_blank_output
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format
+from alteryx2python.tools.jsonparse import _flatten_json
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, SUFFIX_FORMATS
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 from alteryx2python.yxdb_file import read_yxdb_frame
+
+
+def target_table_format(code: str, suffix: str) -> str | None:
+    """Resolve supported FileFormat identifiers from the 2025.1 registry."""
+    families = {
+        "0": "csv", "csv": "csv",
+        "7": "excel", "xls95": "excel", "8": "excel", "xls97": "excel",
+        "25": "excel", "xlsx": "excel", "56": "excel", "xlsm": "excel",
+        "19": "yxdb", "yxdb": "yxdb",
+        "37": "xml", "xml": "xml", "54": "json", "json": "json",
+        "79": "parquet", "parquet": "parquet",
+    }
+    code = code.strip().casefold()
+    if code:
+        return families.get(code)
+    return "xml" if suffix == ".xml" else SUFFIX_FORMATS.get(suffix)
+
+
+def read_json_table(path, limit, *, encoding, structured, single_field):
+    import json
+
+    with path.open(encoding=encoding) as stream:
+        data = json.load(stream)
+    if structured:
+        if not isinstance(data, list) or any(not isinstance(record, dict) for record in data):
+            raise ValueError("Structured JSON input requires an array of objects")
+        return pd.DataFrame(data[:limit], dtype=object)
+
+    columns = ["JSON_Name", "JSON_ValueString"]
+    if not single_field:
+        columns.extend(["JSON_ValueInt", "JSON_ValueFloat", "JSON_ValueBool"])
+    rows = []
+    for name, scalar in _flatten_json(data)[:limit]:
+        if single_field:
+            text = str(int(scalar)) if isinstance(scalar, bool) else str(scalar) if scalar is not None else None
+            rows.append((name, text))
+            continue
+        cells = {str: 1, int: 2, float: 3, bool: 4}
+        row = [name, None, None, None, None]
+        if scalar is not None:
+            row[cells[type(scalar)]] = scalar
+        rows.append(row)
+    return pd.DataFrame(rows, columns=columns, dtype=object)
+
+
+def read_xml_table(path, limit, *, element, parse_root, child_values, outer):
+    from xml.etree import ElementTree as ET
+
+    root = ET.parse(path).getroot()
+    if not element and not parse_root:
+        raise ValueError("XML input requires an element name or ParseRoot")
+    nodes = [root] if parse_root else root.iter(element)
+    rows = []
+    for node in nodes:
+        values = {node.tag: ET.tostring(node, encoding="unicode") if outer else (node.text or "").strip()}
+        if child_values:
+            for child in node:
+                if child.tag in values or len(child) or child.attrib:
+                    raise NotImplementedError("XML input requires distinct scalar child elements")
+                values[child.tag] = child.text or ""
+        rows.append(values)
+    return pd.DataFrame(rows[:limit], dtype=object)
 
 
 def _path(value: str) -> PurePosixPath | PureWindowsPath:
@@ -92,13 +155,14 @@ def _text_input(config: dict, compiler=None) -> list[str]:
 def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     suffix = _path(raw).suffix.lower()
     file_format = _file_attribute(config, "FileFormat")
-    yxdb = suffix == ".yxdb" and file_format in {"", "19"}
-    if not yxdb and (suffix == ".yxdb" or file_format == "19"):
+    kind = target_table_format(file_format, suffix)
+    yxdb = kind == "yxdb"
+    if yxdb != (suffix == ".yxdb"):
         raise UnsupportedLowering("YXDB input requires the matching file extension and format")
     if yxdb and selector:
         raise UnsupportedLowering("YXDB input does not support a sheet or range selector")
-    csv = file_format == "0" or suffix == ".csv"
-    if not (csv or yxdb) and table_format(file_format, suffix) != "excel":
+    csv = kind == "csv"
+    if kind not in {"csv", "yxdb", "excel"}:
         raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_format or suffix}")
     reusable_parameter = config.get('_input_path_parameter')
     parameter = reusable_parameter or config.get('_file_parameter')
@@ -144,7 +208,8 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         resolve_output = compiler.linker.function(delivery_output_path) if compiler is not None else 'delivery_output_path'
         destination = f"{resolve_output}({raw!r}, output_dir, input_dir, use_workflow_output_paths)"
     file_format = _file_attribute(config, "FileFormat")
-    if path.suffix.lower() in EXCEL_SUFFIXES and table_format(file_format, path.suffix) == "excel":
+    kind = target_table_format(file_format, path.suffix.lower())
+    if path.suffix.lower() in EXCEL_SUFFIXES and kind == "excel":
         if config.get('_file_parameter'):
             raise UnsupportedLowering("Parameterized Excel output needs a verified binding")
         sheet, header = xlsx_output_options(config, selector)
@@ -161,7 +226,7 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
             f"cell_range={bounds!r}, preserve_format={excel_preserve_format(config)!r})",
             "return None",
         ]
-    if not (file_format == "0" or path.suffix.lower() in {".csv", ".eml", ".txt"}):
+    if kind != "csv":
         if file_format == "25" or path.suffix.lower() in {".xlsx", ".xls"}:
             raise UnsupportedLowering("Excel output is not supported by DbFileOutput yet")
         raise UnsupportedLowering(f"Unsupported DbFileOutput FileFormat: {file_format or path.suffix}")

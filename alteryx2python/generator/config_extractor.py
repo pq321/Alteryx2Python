@@ -15,6 +15,7 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.generator.ir_optimizer import OptimizationResult
+from alteryx2python.generator.native_io import target_table_format
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import NodeIR, WorkflowIR
 from alteryx2python.tools.dbfileinput import (
@@ -24,6 +25,7 @@ from alteryx2python.tools.dbfileinput import (
     _header_row,
     _import_line,
     _record_limit,
+    _option as input_option,
     _split_alteryx_file_reference,
     excel_selection_options,
     input_file_options,
@@ -39,7 +41,7 @@ from alteryx2python.tools.dbfileoutput import (
     excel_output_selection,
     suppress_blank_output,
 )
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
 
@@ -264,6 +266,7 @@ def extract_config(
 ) -> ConfigSpec:
     """Extract ConfigSpec and reference CSV files from an optimized WorkflowIR."""
     from alteryx2python.tools import delivery as delivery_tools
+    from alteryx2python.runtime.executor import workflow_uses_amp
     from alteryx2python.workflow_events import (
         attachment_bindings,
         attachment_output,
@@ -273,6 +276,9 @@ def extract_config(
 
     workflow = opt.workflow
     source_wf = original_workflow or workflow
+    amp = workflow_uses_amp(source_wf.source_xml)
+    text_inputs = {node.node_id for node in source_wf.nodes if node.tool_type == "TextInput"}
+    text_input_sinks = {edge.target_node_id for edge in source_wf.edges if edge.source_node_id in text_inputs}
     spec = ConfigSpec()
     alteryx_csv_outputs = alteryx_csv_outputs or set()
     sink_bindings = attachment_bindings(workflow, redirect_sinks=True)
@@ -378,7 +384,7 @@ def extract_config(
             raw, selector = _split_alteryx_file_reference(file_val)
             suffix = _pure_path(raw).suffix.lower()
             file_fmt = _file_attribute(cfg, "FileFormat")
-            format_name = table_format(file_fmt, suffix)
+            format_name = target_table_format(file_fmt, suffix)
             if format_name == "yxdb" and selector:
                 raise UnsupportedLowering("YXDB input does not support a sheet or range selector")
             is_csv = format_name == "csv"
@@ -414,6 +420,8 @@ def extract_config(
                 entry["filename_mode"] = name_mode
             if recursive:
                 entry["search_subdirs"] = True
+                if amp:
+                    entry["directory_order"] = True
             if limit is not None:
                 entry["max_rows"] = int(limit)
             if node.node_id in file_param_by_node:
@@ -426,6 +434,21 @@ def extract_config(
                 enc = input_encoding(cfg)
                 if enc:
                     entry["encoding"] = enc
+            elif format_name == "json":
+                entry["encoding"] = input_encoding(cfg) or "utf-8-sig"
+                entry["json_single_field"] = input_option(cfg, "SingleField", "False").casefold() == "true"
+                entry["json_structured"] = input_option(cfg, "ReadStructured", "False").casefold() == "true"
+                if entry["json_structured"] and not amp:
+                    raise UnsupportedLowering("JSON ReadStructured requires AMP")
+                if not amp and not input_option(cfg, "CodePage"):
+                    raise UnsupportedLowering("Classic JSON input requires an explicit CodePage")
+            elif format_name == "xml":
+                entry["xml_element"] = input_option(cfg, "XmlElement")
+                entry["xml_parse_root"] = input_option(cfg, "ParseRoot", "False").casefold() == "true"
+                entry["xml_child_values"] = input_option(cfg, "ChildValues", "True").casefold() == "true"
+                entry["xml_outer"] = input_option(cfg, "OuterXML", "False").casefold() == "true"
+                if input_option(cfg, "IgnoreErrors", "False").casefold() == "true":
+                    raise UnsupportedLowering("XML IgnoreErrors has no verified target implementation")
             elif is_excel:
                 excel_opts = excel_selection_options(
                     selector,
@@ -562,7 +585,7 @@ def extract_config(
             spec.output_key_by_node[node.node_id] = key
 
             limit = _max_records(cfg)
-            format_name = table_format(file_fmt, suffix)
+            format_name = target_table_format(file_fmt, suffix)
             if suffix in EXCEL_SUFFIXES and format_name == "excel":
                 if node.node_id in file_param_by_node:
                     raise UnsupportedLowering("Parameterized Excel output needs a verified binding")
@@ -576,6 +599,7 @@ def extract_config(
                     "replace_sheet": excel_output_mode(cfg) == "overwrite_sheet",
                     "excel_mode": excel_output_mode(cfg),
                     "preserve_format": excel_preserve_format(cfg),
+                    "native_integer_style": True,
                 }
                 if bounds := excel_output_selection(selector)[1]:
                     out_entry["cell_range"] = bounds
@@ -583,6 +607,12 @@ def extract_config(
                 if not p.name:
                     raise UnsupportedLowering("DbFileOutput requires a filename")
                 has_header, delim, ending, encoding, quote_mode = delimited_output_options(cfg)
+                code_page = _format_option(cfg, "CodePage")
+                write_bom = _format_option(cfg, "WriteBOM")
+                if code_page == "65001" and not write_bom:
+                    encoding = "utf-8" if amp else "utf-8-sig"
+                elif amp and not code_page and "FormatSpecificOptions" in node.config.get("raw", {}):
+                    encoding = "utf-16-le"
                 out_entry = {
                     "path": p.as_posix(),
                     "filename": p.name,
@@ -596,8 +626,17 @@ def extract_config(
                     out_entry["quote_mode"] = quote_mode
                 if node.node_id in alteryx_csv_outputs:
                     out_entry["alteryx_Compat_format"] = True
-            elif format_name in {"json", "parquet"}:
+            elif format_name in {"json", "parquet", "yxdb"}:
                 out_entry = {"path": p.as_posix(), "filename": p.name, "format": format_name}
+                if format_name == "yxdb":
+                    if selector:
+                        raise UnsupportedLowering("YXDB output does not support a sheet or range selector")
+                    out_entry["amp"] = amp
+                    out_entry["compatible"] = _format_option(cfg, "WriteCompatibleVersion", "False").casefold() == "true"
+                    out_entry["save_source"] = _format_option(cfg, "SaveSource", "True").casefold() == "true"
+                    out_entry["text_input"] = node.node_id in text_input_sinks
+            elif format_name == "xml":
+                raise UnsupportedLowering("Alteryx FileFormat 37 does not support XML output")
             else:
                 if file_fmt == "25" or suffix in {".xlsx", ".xlsm", ".xls"}:
                     raise UnsupportedLowering("Excel output is not supported by DbFileOutput for this FileFormat")

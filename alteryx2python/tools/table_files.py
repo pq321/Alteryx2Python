@@ -19,17 +19,21 @@ def table_format(code, suffix):
     return FILE_FORMATS.get(code) or SUFFIX_FORMATS.get(suffix.lower())
 
 
-def wildcard_files(path, recursive=False):
+def wildcard_files(path, recursive=False, *, directory_order=False):
     """Expand a filename pattern using deterministic filename and path order."""
     if not any(char in path.name for char in "*?"):
         return [path]
     if any(char in str(path.parent) for char in "*?"):
         raise ValueError(f"Wildcards must be in the input filename: {path}")
     matches = path.parent.rglob(path.name) if recursive else path.parent.glob(path.name)
-    files = sorted(
-        (item for item in matches if item.is_file()),
-        key=lambda item: (item.name.casefold(), str(item).casefold(), str(item)),
-    )
+    files = [item for item in matches if item.is_file()]
+    if directory_order:
+        files.sort(key=lambda item: (
+            tuple(part.casefold() for part in item.relative_to(path.parent).parent.parts),
+            item.name.casefold(), str(item),
+        ))
+    else:
+        files.sort(key=lambda item: (item.name.casefold(), str(item).casefold(), str(item)))
     if not files:
         raise FileNotFoundError(f"No input files match {path}")
     return files

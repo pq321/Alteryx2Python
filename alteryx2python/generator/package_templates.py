@@ -706,7 +706,9 @@ def render_io_utils_py(
     has_yxdb_in = any(entry.get("format") == "yxdb" for entry in spec.inputs.values())
     has_excel_in = needs_excel_in or any(entry.get("format") == "excel" for entry in spec.inputs.values())
     has_csv_in = any(entry.get("format", "csv") == "csv" for entry in spec.inputs.values())
-    has_structured_in = any(entry.get("format") in {"json", "parquet"} for entry in spec.inputs.values())
+    has_parquet_in = any(entry.get("format") == "parquet" for entry in spec.inputs.values())
+    has_json_in = any(entry.get("format") == "json" for entry in spec.inputs.values())
+    has_xml_in = any(entry.get("format") == "xml" for entry in spec.inputs.values())
     has_structured_out = any(entry.get("format") in {"json", "parquet"} for entry in spec.outputs.values())
     has_excel_out = needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
     has_csv_out = any(
@@ -719,16 +721,23 @@ def render_io_utils_py(
         add_input_filename, read_structured_file, wildcard_files, write_structured_file,
     )
     from alteryx2python.tools.union import stack_union_rows
+    from alteryx2python.generator.native_io import read_json_table, read_xml_table
 
     from alteryx2python.tools.bloboutput import write_blob_rows
+    from alteryx2python.yxdb_writer import write_yxdb_table
 
     write_blob = io_linker.function(write_blob_rows) if any(
         entry.get("format") == "blob" for entry in spec.outputs.values()
     ) else None
+    yxdb_writer = io_linker.function(write_yxdb_table) if any(
+        entry.get("format") == "yxdb" for entry in spec.outputs.values()
+    ) else None
     expand_files = io_linker.function(wildcard_files)
     filename_field = io_linker.function(add_input_filename)
     combine_files = io_linker.function(stack_union_rows)
-    structured_reader = io_linker.function(read_structured_file) if has_structured_in else None
+    structured_reader = io_linker.function(read_structured_file) if has_parquet_in else None
+    json_reader = io_linker.function(read_json_table) if has_json_in else None
+    xml_reader = io_linker.function(read_xml_table) if has_xml_in else None
     structured_writer = io_linker.function(write_structured_file) if has_structured_out else None
     csv_reader = excel_reader = yxdb_reader = csv_writer = excel_writer = None
     if has_csv_in:
@@ -759,11 +768,31 @@ def render_io_utils_py(
     if has_yxdb_in:
         read_branches.append(
             'if fmt == "yxdb":\n'
-            '    df = _read_yxdb(path, limit=nrows)'
+            '    from ._yxdb_amp import is_amp_yxdb, read_amp_yxdb\n'
+            '    if is_amp_yxdb(path):\n'
+            '        schema, rows = read_amp_yxdb(path)\n'
+            '        df = pd.DataFrame(rows[:nrows], columns=[field["name"] for field in schema], dtype=object)\n'
+            '        df.attrs["alteryx_schema"] = schema\n'
+            '    else:\n'
+            '        df = _read_yxdb(path, limit=nrows)'
         )
-    if has_structured_in:
+    if json_reader:
         keyword = "elif" if read_branches else "if"
-        read_branches.append(f'{keyword} fmt in {{"json", "parquet"}}:\n'
+        read_branches.append(
+            f'{keyword} fmt == "json":\n'
+            f'    df = {json_reader}(path, nrows, encoding=entry["encoding"],\n'
+            '        structured=entry["json_structured"], single_field=entry["json_single_field"])'
+        )
+    if xml_reader:
+        keyword = "elif" if read_branches else "if"
+        read_branches.append(
+            f'{keyword} fmt == "xml":\n'
+            f'    df = {xml_reader}(path, nrows, element=entry["xml_element"], parse_root=entry["xml_parse_root"],\n'
+            '        child_values=entry["xml_child_values"], outer=entry["xml_outer"])'
+        )
+    if has_parquet_in:
+        keyword = "elif" if read_branches else "if"
+        read_branches.append(f'{keyword} fmt == "parquet":\n'
                              f'    df = {structured_reader}(path, fmt, nrows)')
     if has_excel_in:
         keyword = "elif" if read_branches else "if"
@@ -814,7 +843,8 @@ def render_io_utils_py(
 
                 csv_options = {"dtype": str} if fmt == "csv" and any(char in path.name for char in "*?") else {}
                 frames = []
-                for path in __EXPAND_FILES__(path, entry.get("search_subdirs", False)):
+                for path in __EXPAND_FILES__(path, entry.get("search_subdirs", False),
+                                            directory_order=entry.get("directory_order", False)):
             __READ_DISPATCH__
                     if not has_header and fmt in {"csv", "excel"} and not entry.get("sheet_list"):
                         df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
@@ -921,6 +951,7 @@ def render_io_utils_py(
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
                         mode=entry.get("excel_mode"), cell_range=entry.get("cell_range"), initial_workbook=seed,
                         preserve_format=bool(entry.get("preserve_format", True)),
+                        native_integer_style=entry.get("native_integer_style", False),
                     )
                     return path
                 '''
@@ -992,6 +1023,14 @@ def render_io_utils_py(
             f'        {structured_writer}(path, out_df, fmt)\n'
             '        return path'
         )
+    if yxdb_writer:
+        writer_code += (
+            '\n\n    if fmt == "yxdb":\n'
+            '        path = resolve_output_path(config, entry)\n'
+            f'        {yxdb_writer}(path, out_df, amp=entry["amp"], compatible=entry["compatible"],\n'
+            '            save_source=entry["save_source"], text_input=entry["text_input"])\n'
+            '        return path'
+        )
     if has_csv_out:
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
@@ -1004,7 +1043,8 @@ def render_io_utils_py(
                 line_terminator = str(entry.get("line_terminator", "\\n"))
                 _write_csv(path, out_df, header=has_header, delimiter=delimiter,
                            line_ending=line_terminator, encoding=encoding,
-                           quote_mode=entry.get("quote_mode", "false"), midnight_as_date=True)
+                           quote_mode=entry.get("quote_mode", "false"), midnight_as_date=True,
+                           native_rendering=True)
                 return path
                 '''
             ).strip(),

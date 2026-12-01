@@ -2276,6 +2276,13 @@ class ModularPackageGenerator:
         if helper_linker.definitions:
             files["helpers.py"] = '"""Specialized pure helper routines."""\n\n' + helper_linker.render() + "\n"
 
+        if any(entry.get("format") == "yxdb" for entry in config_spec.inputs.values()):
+            from alteryx2python import yxdb_amp
+
+            decoder = Path(yxdb_amp.__file__).read_text(encoding="utf-8")
+            _, _, implementation = decoder.split('"""', 2)
+            files["_yxdb_amp.py"] = '"""Decode AMP YXDB data."""\n' + implementation
+
         files.update(macro_files)
         files.update(config_spec.reference_files)
 

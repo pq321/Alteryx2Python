@@ -277,7 +277,11 @@ class SourceLinker:
                                   'alteryx2python.expressions.standard_functions',
                                   'alteryx2python.expressions.finance_functions',
                                   'alteryx2python.expressions.errors', 'alteryx2python.comparison.schema_diff',
-                                  'alteryx2python.workflow_logging', 'alteryx2python.yxdb_file')):
+                                  'alteryx2python.workflow_logging', 'alteryx2python.yxdb_file',
+                                  'alteryx2python.yxdb_writer')) and not (
+                                      module == 'alteryx2python.generator.native_io'
+                                      and function.__name__ in {'read_json_table', 'read_xml_table'}
+                                  ):
             raise UnsupportedLowering(f'Helper outside audited source boundary: {module}.{function.__name__}')
         identity = (module, function.__qualname__, repr(sorted((bindings or {}).items())))
         if identity not in self._names:

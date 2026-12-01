@@ -112,12 +112,21 @@ def delimited_output_options(config):
 
 
 def write_delimited_table(path, frame, *, header, delimiter, line_ending, encoding, quote_mode="false",
-                          midnight_as_date=False):
+                          midnight_as_date=False, native_rendering=False):
     date_columns = _date_columns(frame)
+    numeric_places = {
+        field["name"]: {"Float": 7, "Double": 15}[field["type"]]
+        for field in frame.attrs.get("alteryx_schema") or []
+        if native_rendering and field.get("type") in {"Float", "Double"}
+    }
     ensure_output_directory(path.parent)
 
     def format_value(value, column):
         date_only = column in date_columns
+        if native_rendering and date_only and hasattr(value, "date") and not pd.isna(value):
+            return value.date().isoformat()
+        if isinstance(value, float) and column in numeric_places and not pd.isna(value):
+            return format(value, f".{numeric_places[column]}g")
         if midnight_as_date and isinstance(value, pd.Timestamp) and value == value.normalize():
             date_only = True
         return _format_cell(value, date_only)
@@ -130,7 +139,8 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
                 raise ValueError("When Quote Mode is Never, field cannot contain a delimiter character")
             return value
         if (quote_mode == "true" or value == "" or value != value.strip(" \t")
-                or delimiter in value or any(mark in value for mark in '"\r\n')):
+                or delimiter in value or any(mark in value for mark in '"\r\n')
+                or native_rendering and "'" in value):
             return '"' + value.replace('"', '""') + '"'
         return value
 
@@ -156,7 +166,8 @@ def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[s
 
 
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
-               mode=None, cell_range=None, initial_workbook=None, preserve_format=True):
+               mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
+               native_integer_style=False):
     from tempfile import TemporaryDirectory
     from zipfile import ZipFile
 
@@ -212,7 +223,9 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
         values = frame.astype(object).where(frame.notna(), None)
         for row_index, row in enumerate(dataframe_to_rows(values, index=False, header=header), start_row):
             for col_index, value in enumerate(row, start_col):
-                page.cell(row_index, col_index, value)
+                cell = page.cell(row_index, col_index, value)
+                if native_integer_style and type(value) is int and cell.number_format == "General":
+                    cell.number_format = "0"
         with TemporaryDirectory(dir=path.parent) as temporary:
             scratch = path.__class__(temporary) / path.name
             book.save(scratch)

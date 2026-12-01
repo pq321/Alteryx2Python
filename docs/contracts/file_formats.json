@@ -1,0 +1,993 @@
+{
+  "version": "2025.1",
+  "milestone": "M3.2",
+  "gate_status": "closed",
+  "binary_evidence": {
+    "AyxData.dll": {
+      "sha256": "5c082256569f77a940407924a894b2bb1e98d778350a170c07573f06d07e7724",
+      "evidence": "reports/rea_evidence/m3_file_formats/AyxData-decompile.json",
+      "procedures": {
+        "0x18008c7c0": "SRC::FormatToLegacyInt",
+        "0x18008c9d0": "SRC::FileFormat::FileFormat",
+        "0x18008e270": "SRC::DataWrapGetFileFormatId"
+      },
+      "legacy_map_initialization": {
+        "evidence": "reports/rea_evidence/m3_file_formats/AyxData-map-init-decompile.json",
+        "addresses": [
+          "0x18008c5a0",
+          "0x18008c7d0"
+        ]
+      }
+    },
+    "SrcLib.dll": {
+      "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+      "evidence": "reports/rea_evidence/m3_file_formats/SrcLib-decompile.json",
+      "procedures": {
+        "0x1800320d0": "DWC_GetFFI3",
+        "0x180032630": "DWC_GetNamedFormatSpecificOptions",
+        "0x1800344b0": "DWC_LegacyFormatNumber",
+        "0x180034430": "DWC_NameOfLegacyFormat"
+      },
+      "file_browser": {
+        "evidence": "reports/rea_evidence/m3_file_formats/SrcLib-file-browser-decompile.json",
+        "procedures": {
+          "0x18008ff40": "SRC::WFileBrowser::FindFilesInFolder",
+          "0x18008ff80": "SRC::WFileBrowser::DoFindFilesInFolder",
+          "0x180090380": "SRC::WFileBrowser::FindFilesInSubFolder"
+        }
+      }
+    },
+    "SrcDataWrap2.dll": {
+      "sha256": "4e26ef79cdddd6c17124312a6b652dfec7f192d6595fdd7316ede84351c1597b",
+      "evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "procedures": {
+        "0x180430590": "SRC::DataWrap2_API::GetFormatSpecificOptions",
+        "0x18042c8a0": "SRC::DataWrap2_API::GetExtendedFormatSpecificOptions",
+        "0x18042ba70": "SRC::DataWrap2_API::NewDataWrap2",
+        "0x180430080": "SRC::DataWrap2::DoGetFormatSpecificOptions"
+      }
+    }
+  },
+  "legacy_registry": {
+    "confidence": "static_only",
+    "evidence": "reports/rea_evidence/m3_file_formats/native-registry-api.json",
+    "name_by_code": {
+      "0": "csv",
+      "1": "mdb",
+      "2": "dbf",
+      "3": "dbfIV",
+      "4": "dbf5",
+      "5": "db",
+      "6": "foxpro",
+      "7": "xls95",
+      "8": "xls97",
+      "9": "htm",
+      "10": "mif",
+      "11": "tabMFAL",
+      "12": "shp",
+      "13": "sdf",
+      "14": "tabMITAB",
+      "15": "geo",
+      "16": "sz",
+      "17": "oci",
+      "18": "odb",
+      "19": "yxdb",
+      "20": "mdbEsri",
+      "21": "flat",
+      "22": "kml",
+      "23": "odbc",
+      "24": "accdb",
+      "25": "xlsx",
+      "26": "sdbc",
+      "27": "gjsn",
+      "28": "sdb",
+      "29": "vlmn",
+      "30": "cydb",
+      "31": "gml",
+      "32": "accdb2010",
+      "33": "xlsx2010",
+      "34": "grd",
+      "35": "grc",
+      "36": "sqlite",
+      "37": "xml",
+      "38": "bit32",
+      "39": "gdb",
+      "40": "Undertow",
+      "41": "tdbl",
+      "42": "tde",
+      "43": "ocib",
+      "44": "ssvb",
+      "45": "sas7bdat",
+      "46": "sav",
+      "47": "qvx",
+      "48": "avro",
+      "49": "xlsxBeta",
+      "50": "legacyXlsx",
+      "51": "yxbe",
+      "52": "hdfsa",
+      "53": "hdfsc",
+      "54": "json",
+      "55": "rsbl",
+      "56": "xlsm",
+      "57": "zip",
+      "58": "dbbla",
+      "59": "dbblc",
+      "60": "hdfsp",
+      "61": "livy",
+      "62": "xlsb",
+      "63": "athbl",
+      "64": "hyperTableau",
+      "65": "snowbl",
+      "66": "gzip",
+      "67": "databricks",
+      "68": "dbfsa",
+      "69": "dbfsc",
+      "70": "yxbe2",
+      "71": "azurehdi",
+      "72": "yxdbBe",
+      "73": "gbqbl",
+      "74": "mrr",
+      "75": "pgbl",
+      "76": "dbdla",
+      "77": "gpbl",
+      "78": "dpbl",
+      "79": "parquet",
+      "80": "gcs",
+      "81": "dbucva",
+      "82": "jsonl",
+      "83": "trifacta"
+    }
+  },
+  "named_registry": {
+    "confidence": "static_only",
+    "evidence": "reports/rea_evidence/m3_file_formats/native-registry-api.json",
+    "raw": "Alteryx Database (*.yxdb)|*.yxdb~yxdb~Alteryx Database As Browse Everywhere(*.yxdb)|*.yxdb~yxdbBe~Alteryx Spatial Zip (*.sz)|*.sz~sz~Amazon Redshift Bulk Loader (rsbl:)|rsbl:~rsbl~Amazon Athena Bulk Loader (athbl:)|athbl:~athbl~Snowflake Bulk Loader (snowbl:)|snowbl:~snowbl~Avro (*.avro)|*.avro~avro~Comma Separated Value (*.csv)|*.csv~csv~Databricks Delta Lake Avro (dbdla:)|dbdla:~dbdla~Databricks Avro (dbbla:)|dbbla:~dbbla~Databricks UC Volumes Avro (dbucva:)|dbucva:~dbucva~Databricks CSV (dbblc:)|dbblc:~dbblc~Databricks DBFS Avro (dbfsa:)|dbfsa:~dbfsa~Databricks DBFS CSV (dbfsc:)|dbfsc:~dbfsc~dBase (*.dbf)|*.dbf~dbf~Denodo Platform Bulk Loader (dpbl:)|dpbl:~dpbl~ESRI GeoDatabase (gdb:)|gdb:~gdb~ESRI Personal GeoDatabase (*.mdb)|*.mdb~mdbEsri~ESRI Shapefile (*.shp)|*.shp~shp~Flat ASCII (*.flat)|*.flat~flat~Geography Markup Language (*.gml)|*.gml~gml~GeoJSON (gjsn:)|gjsn:~gjsn~Google Earth/Maps (*.kml)|*.kml~kml~GIS (*.grc)|*.grc~grc~GIS (*.grd)|*.grd~grd~Gzip (*.gz/*.tgz)|*.gz;*.tgz~gzip~Google BigQuery Bulk Loader (gbqbl:)|gbqbl:~gbqbl~Google Cloud Storage (gcs:)|gcs:~gcs~Greenplum Bulk Loader (gpbl:)|gpbl:~gpbl~HDFS Avro (hdfsa:)|hdfsa:~hdfsa~HDFS CSV (hdfsc:)|hdfsc:~hdfsc~JSON (*.json)|*.json~json~HyperText Markup Language (*.htm)|*.htm~htm~MapInfo Professional Interchange Format (*.mid/*.mif)|*.mif~mif~MapInfo Professional Table (*.tab)|*.tab~tabMITAB~Microsoft Access 2000-2003 (*.mdb)|*.mdb~mdb~Microsoft Access (*.accdb)|*.accdb~accdb~Microsoft Excel Binary (*.xlsb)|*.xlsb~xlsb~Microsoft Excel 1997-2003 (*.xls)|*.xls~xls97~Microsoft Excel (*.xlsx)|*.xlsx~xlsx~Microsoft Excel Macro-Enabled (*.xlsm)|*.xlsm~xlsm~ODBC Database (odbc:)|odbc:~odbc~OleDb Database (odb:)|odb:~odb~Oracle Database (oci:)|oci:~oci~Oracle Bulk Loader (ocib:)|ocib:~ocib~Parquet (*.parquet/*.pqt)|*.parquet;*.pqt~parquet~Pitney Bowes Multi-Resolution Raster (*.mrr)|*.mrr~mrr~PostgreSQL Bulk Loader (pgbl:)|pgbl:~pgbl~QlikView (*.qvx)|*.qvx~qvx~SAS (*.sas7bdat)|*.sas7bdat~sas7bdat~IBM SPSS (*.sav)|*.sav~sav~SQLite (*.sqlite)|*.sqlite~sqlite~SQL Server Bulk Loader (ssvb:)|ssvb:~ssvb~SRC Geography (*.geo)|*.geo~geo~Tableau Hyper Data Extract (*.hyper)|*.hyper~hyperTableau~Teradata Bulk Loader (tdbl:)|tdbl:~tdbl~Extensible Markup Language (*.xml)|*.xml~xml~Apache Spark Direct (livy:)|livy:~livy~Apache Spark on Databricks (databricks:)|databricks:~databricks~Apache Spark Direct on Azure HDInsight (azurehdi:)|azurehdi:~azurehdi~Zip (*.zip)|*.zip~zip"
+  },
+  "format_specific_options": {
+    "csv": {
+      "InputOptions": {
+        "Delimeter": {
+          "type": "String",
+          "default": ",",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "HeaderRow": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "FieldLen": {
+          "type": "String",
+          "default": "254",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "ImportLine": {
+          "type": "String",
+          "default": "1",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "IgnoreQuotes": {
+          "type": "List",
+          "default": "DoubleQuotes",
+          "declared": [
+            "DoubleQuotes",
+            "SingleQuotes",
+            "True",
+            "False"
+          ],
+          "confidence": "static_only"
+        },
+        "IgnoreErrors": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "CodePage": {
+          "type": "List",
+          "default": "28591",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "949",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        },
+        "AllowShareWrite": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "QuoteRecordBreak": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only",
+          "engine": "amp"
+        },
+        "SingleThreadRead": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only",
+          "engine": "amp"
+        }
+      },
+      "OutputOptions": {
+        "Delimeter": {
+          "type": "String",
+          "default": ",",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "HeaderRow": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "ForceQuotes": {
+          "type": "List",
+          "default": "False",
+          "declared": [
+            "Never",
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "CodePage": {
+          "type": "List",
+          "default": "28591",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "949",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        },
+        "LineEndStyle": {
+          "type": "List",
+          "default": "CRLF",
+          "declared": [
+            "CRLF",
+            "LF",
+            "CR"
+          ],
+          "confidence": "static_only"
+        },
+        "WriteBOM": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "SuppressBlankFile": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xlsx": {
+      "InputOptions": {
+        "FirstRowData": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "ImportLine": {
+          "type": "integer",
+          "default": "1",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      },
+      "OutputOptions": {
+        "OutputOption": {
+          "type": "List",
+          "default": "Create",
+          "declared": [
+            "Append",
+            "Overwrite",
+            "RemoveFile",
+            "Create"
+          ],
+          "confidence": "static_only"
+        },
+        "AppendMap": {
+          "type": "AppendMap",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "SkipFieldNames": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "PreserveFormat": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "UNCLocal": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "SuppressBlankFile": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "MipSensitivity": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "MipTenantId": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xlsm": {
+      "InputOptions": {
+        "FirstRowData": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "ImportLine": {
+          "type": "integer",
+          "default": "1",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      },
+      "OutputOptions": {
+        "OutputOption": {
+          "type": "List",
+          "default": "Create",
+          "declared": [
+            "Append",
+            "Overwrite",
+            "RemoveFile",
+            "Create"
+          ],
+          "confidence": "static_only"
+        },
+        "AppendMap": {
+          "type": "AppendMap",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "SkipFieldNames": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "PreserveFormat": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "UNCLocal": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "SuppressBlankFile": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "MipSensitivity": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "MipTenantId": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xls": {
+      "InputOptions": {
+        "FirstRowData": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "NoProgress": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      },
+      "OutputOptions": {
+        "OutputOption": {
+          "type": "List",
+          "default": "Overwrite",
+          "declared": [
+            "Append",
+            "Delete",
+            "Overwrite",
+            "Create"
+          ],
+          "confidence": "static_only"
+        },
+        "AppendMap": {
+          "type": "AppendMap",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "PreSQL": {
+          "type": "LongString",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "PostSQL": {
+          "type": "LongString",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "yxdb": {
+      "InputOptions": {},
+      "OutputOptions": {
+        "NoSpatialIndex": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "SaveSource": {
+          "type": "bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "WriteCompatibleVersion": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only",
+          "engine": "amp"
+        },
+        "SuppressBlankFile": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "json": {
+      "InputOptions": {
+        "ReadStructured": {
+          "type": "bool",
+          "default": "false",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only",
+          "engine": "amp"
+        },
+        "SingleField": {
+          "type": "bool",
+          "default": "true",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "CodePage": {
+          "type": "List",
+          "default": "65001",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        }
+      },
+      "OutputOptions": {
+        "CodePage": {
+          "type": "List",
+          "default": "65001",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xml": {
+      "InputOptions": {
+        "ParseRoot": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "XmlElement": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "ChildValues": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "OuterXML": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "IgnoreErrors": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      },
+      "OutputOptions": {}
+    }
+  },
+  "calibrated_rules": [
+    {
+      "id": "delimited_formats",
+      "confidence": "proven",
+      "rule": "FileFormat 0 with explicit CP1252 and a comma, literal tab escape or pipe reads and writes the calibrated delimited formats.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "read-csv",
+        "read-tsv",
+        "read-txt",
+        "write-csv",
+        "write-tsv",
+        "write-txt"
+      ]
+    },
+    {
+      "id": "delimited_bom",
+      "confidence": "proven",
+      "rule": "For explicit CodePage 65001, omitted WriteBOM includes a BOM in Classic and omits it in AMP. Explicit True and False are honored by both.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "read-csv",
+        "csv-bom-True",
+        "csv-bom-False"
+      ]
+    },
+    {
+      "id": "delimited_empty_options",
+      "confidence": "proven",
+      "rule": "The ASCII fixture with an empty FormatSpecificOptions element emits single-byte CSV in Classic and BOM-less UTF-16LE in AMP.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "csv-default"
+      ]
+    },
+    {
+      "id": "wildcard_order",
+      "confidence": "static_only",
+      "rule": "In the tested recursive directory tree Classic sorts by basename then path. AMP emits the parent directory before traversing subdirectories.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcLib-file-browser-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "top",
+        "recursive"
+      ],
+      "static_scope": "Wildcard enumeration and the subfolder traversal branch. The two ordering sequences are from the Designer matrix."
+    },
+    {
+      "id": "excel_input",
+      "confidence": "proven",
+      "rule": "The sampled Excel 97, XLSX and XLSM sheets are readable with their registered identifiers and explicit worksheet selectors.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/AyxData-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "read-xls",
+        "read-xlsx",
+        "read-xlsm"
+      ]
+    },
+    {
+      "id": "excel_output",
+      "confidence": "proven",
+      "rule": "The tested seeded output modes preserve, replace, append or remove the expected sheets and honor SkipFieldNames.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "Create",
+        "Overwrite",
+        "Append",
+        "RemoveFile"
+      ]
+    },
+    {
+      "id": "xlsm_preservation",
+      "confidence": "proven",
+      "rule": "Overwriting the tested XLSM worksheet preserves its VBA project byte-for-byte.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "write-xlsm"
+      ]
+    },
+    {
+      "id": "json_explicit_options",
+      "confidence": "proven",
+      "rule": "With an explicit UTF-8 code page, SingleField selects either string rendering or separate typed scalar columns.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "json-True",
+        "json-False",
+        "write-json"
+      ]
+    },
+    {
+      "id": "xml_scalar_input",
+      "confidence": "proven",
+      "rule": "The tested XmlElement row selector emits the selected element and its scalar children as text.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/SrcDataWrap2-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "read-xml"
+      ]
+    },
+    {
+      "id": "yxdb_containers",
+      "confidence": "proven",
+      "rule": "Default output uses the selected engine container. AMP WriteCompatibleVersion=True uses the Classic container with the AMP schema.",
+      "static_evidence": "reports/rea_evidence/m3_file_formats/AyxData-decompile.json",
+      "designer_evidence": "reports/rea_evidence/m3_file_formats/native-v2",
+      "replay_evidence": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+      "cases": [
+        "write-yxdb",
+        "yxdb-compatible"
+      ]
+    }
+  ],
+  "matrix": {
+    "report": "reports/rea_evidence/m3_file_formats/target-matrix.json",
+    "raw_outcomes_by_optimization_level_combined": {
+      "match": 126,
+      "native_output_missing": 4,
+      "target_compile_error": 6
+    },
+    "accepted_case_partition": {
+      "in_scope_exact_match": 61,
+      "expected_rejection": 2,
+      "explicit_safety_boundary": 1,
+      "legacy_out_of_scope": 4
+    }
+  },
+  "accepted_boundaries": [
+    {
+      "id": "xml_output",
+      "status": "expected_rejection",
+      "confidence": "proven",
+      "detail": "FileFormat 37 declares no output options. Classic and AMP reject the write. The target rejects the sink at compilation.",
+      "evidence": [
+        "reports/rea_evidence/m3_file_formats/xml-output-rejection-literals.json",
+        "reports/rea_evidence/m3_file_formats/native-v2/designer-ocr.json"
+      ]
+    },
+    {
+      "id": "classic_json_code_page",
+      "status": "explicit_safety_boundary",
+      "confidence": "observed_only",
+      "detail": "Classic JSON requires an explicit CodePage. An omitted CodePage produced a Classic conversion error and zero rows. Explicit UTF-8 passed in both engines.",
+      "evidence": [
+        "reports/rea_evidence/m3_file_formats/native-v2/designer-ocr.json",
+        "reports/rea_evidence/m3_file_formats/target-matrix.json"
+      ]
+    },
+    {
+      "id": "legacy_xls",
+      "status": "legacy_out_of_scope",
+      "confidence": "observed_only",
+      "detail": "Convert business migration inputs to XLSX. The rejected BIFF workbook and the installed Excel 97 fixture that both engines accepted remain as background evidence.",
+      "evidence": [
+        "reports/rea_evidence/m3_file_formats/native-v2/designer-ocr.json",
+        "reports/rea_evidence/m3_file_formats/target-matrix.json"
+      ]
+    }
+  ],
+  "remaining": [
+    {
+      "id": "wide_yxdb_writes",
+      "confidence": "static_only",
+      "detail": "Writer coverage excludes unqualified AMP scalar encodings, indirect payload writes and spatial indexing."
+    }
+  ],
+  "generated_yxdb_native_readback": {
+    "confidence": "proven",
+    "evidence": [
+      "reports/rea_evidence/m3_file_formats/writer-roundtrip/classic/designer-run.json",
+      "reports/rea_evidence/m3_file_formats/writer-roundtrip/amp/designer-amp-run.json"
+    ],
+    "physical_containers": [
+      "classic",
+      "amp",
+      "amp_compatible"
+    ],
+    "scope": "The text, integer and null rows in the calibration files."
+  },
+  "local_named_format_options": {
+    "confidence": "static_only",
+    "evidence": "reports/rea_evidence/m3_file_formats/local-named-format-options.json",
+    "declared": [
+      "accdb",
+      "avro",
+      "csv",
+      "dbf",
+      "flat",
+      "geo",
+      "grc",
+      "grd",
+      "htm",
+      "hyperTableau",
+      "json",
+      "mdb",
+      "mdbEsri",
+      "mif",
+      "mrr",
+      "qvx",
+      "sas7bdat",
+      "sav",
+      "shp",
+      "sqlite",
+      "sz",
+      "xls97",
+      "xlsb",
+      "xlsm",
+      "xlsx",
+      "xml",
+      "yxdb",
+      "yxdbBe"
+    ],
+    "unresolved": [
+      "gml",
+      "gzip",
+      "kml",
+      "parquet",
+      "tabMITAB",
+      "zip"
+    ]
+  }
+}

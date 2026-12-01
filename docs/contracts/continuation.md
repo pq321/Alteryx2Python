@@ -89,3 +89,20 @@ implementations. It also retains 246 Classic and 247 AMP cases without
 readable output anchors. [Gate report](../../reports/rea_evidence/m3_formula2/offline-gate.json)
 
 M3.1 was accepted with the 20 documented exceptions and a full regression of 1,834 passed tests at 83.28% coverage. The next milestone is M3.2 file format and I/O calibration.
+
+## M3.2 file format calibration
+
+REA evidence covers the AyxData legacy registry, SrcLib adapters and file browser,
+and SrcDataWrap2 option dispatch. The Classic and AMP fixtures were run in eight
+grouped workflows. The standalone report records 126 exact comparisons across
+`-O0` and `-O2`. Designer also read back the generated Classic, AMP and
+compatible YXDB files in both engines. [Contract](file_formats.md) ·
+[Matrix](../../reports/rea_evidence/m3_file_formats/target-matrix.json)
+
+The full regression passed with 1,850 tests and 82.57% coverage.
+[Regression log](../../reports/rea_evidence/m3_file_formats/pytest-final.log)
+
+M3.2 is accepted. XML output is an expected rejection in both engines and in
+the target. Classic JSON requires an explicit code page. Excel 97 `.xls` is
+legacy and out of scope for business migration, which uses `.xlsx`. The raw
+case outcomes are preserved. M3.3 begins with the 14 tools in the base contract.
