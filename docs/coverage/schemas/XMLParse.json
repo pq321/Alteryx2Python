@@ -5,50 +5,79 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChildValues": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChildValues/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/IgnoreErrors": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/IgnoreErrors/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/IncludeInOutput/@value": {
+      "observed": [],
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/OuterXML": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OuterXML/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ParseRoot": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseRoot/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/XMLElement": {
       "observed": [
@@ -60,7 +89,8 @@
         "transaction",
         "transactions"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/XMLField": {
       "observed": [
@@ -70,7 +100,8 @@
         "topping_OuterXML",
         "zzzLegendField"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -78,6 +109,7 @@
     "Samples/en/02 Learn_one_tool_at_a_time/04 Parse/XML_Parse.yxmd",
     "Samples/en/05 Advanced/03 Convert stock info from XML to a spreadsheet.yxmd",
     "Samples/en/05 Advanced/04 Normalize_an_Unstructured_XML_File.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Legend_Splitter.yxmc"
   ],
   "engine_bindings": {
@@ -90,6 +122,91 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "1 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/ChildValues/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.XMLParse"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/IgnoreErrors/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.XMLParse"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/IncludeInOutput/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.XMLParse"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/OuterXML/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.XMLParse"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ParseRoot/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.XMLParse"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/XMLField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.XMLParse"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/ChildValues",
+    "Configuration/IgnoreErrors",
+    "Configuration/OuterXML",
+    "Configuration/ParseRoot"
+  ],
+  "unresolved_paths": [
+    "Configuration/XMLElement"
+  ],
+  "format_domains": {}
 }

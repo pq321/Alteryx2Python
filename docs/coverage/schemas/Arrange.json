@@ -5,54 +5,65 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/KeyFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/KeyFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/KeyFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/KeyFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFields/Columns": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFields/Columns/Column": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFields/Columns/Column/@context": {
       "observed": [
         "Take from Descriptions"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFields/Columns/Column/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFields/Columns/Column/@type": {
       "observed": [
         "combobox",
         "text"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -69,6 +80,23 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "5 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/KeyFields",
+    "Configuration/KeyFields/Field",
+    "Configuration/OutputFields",
+    "Configuration/OutputFields/Columns",
+    "Configuration/OutputFields/Columns/Column"
+  ],
+  "unresolved_paths": [
+    "Configuration/KeyFields/@orderChanged",
+    "Configuration/KeyFields/Field/@name",
+    "Configuration/OutputFields/Columns/Column/@context",
+    "Configuration/OutputFields/Columns/Column/@name",
+    "Configuration/OutputFields/Columns/Column/@type"
+  ],
+  "format_domains": {}
 }

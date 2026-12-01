@@ -5,23 +5,28 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NumRows": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NumRows/@value": {
       "observed": [
@@ -70,7 +75,8 @@
         "90",
         "91"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -203,6 +209,18 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "2 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Fields",
+    "Configuration/Fields/Field",
+    "Configuration/NumRows"
+  ],
+  "unresolved_paths": [
+    "Configuration/Fields/Field/@name",
+    "Configuration/NumRows/@value"
+  ],
+  "format_domains": {}
 }

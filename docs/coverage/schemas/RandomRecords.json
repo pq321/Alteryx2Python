@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -21,47 +22,58 @@
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Deterministic": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/NNumber": {
       "observed": [
         "1000"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/NPercent": {
       "observed": [
         "10"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Number": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Percent": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Seed": {
       "observed": [
         "458676342"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -82,7 +94,8 @@
         "node_id": "25",
         "minimum": "",
         "maximum": "",
-        "description": "Random N Records"
+        "description": "Random N Records",
+        "list_format": null
       },
       {
         "name": "NNumber",
@@ -93,7 +106,8 @@
         "node_id": "24",
         "minimum": "1",
         "maximum": "1000000000",
-        "description": "Number of Records"
+        "description": "Number of Records",
+        "list_format": null
       },
       {
         "name": "Percent",
@@ -104,7 +118,8 @@
         "node_id": "27",
         "minimum": "",
         "maximum": "",
-        "description": "Random N% of Records"
+        "description": "Random N% of Records",
+        "list_format": null
       },
       {
         "name": "NPercent",
@@ -115,7 +130,8 @@
         "node_id": "26",
         "minimum": "1",
         "maximum": "99",
-        "description": "Percent of Records"
+        "description": "Percent of Records",
+        "list_format": null
       },
       {
         "name": "Deterministic",
@@ -126,7 +142,8 @@
         "node_id": "29",
         "minimum": "",
         "maximum": "",
-        "description": "Deterministic Output"
+        "description": "Deterministic Output",
+        "list_format": null
       },
       {
         "name": "Seed",
@@ -137,7 +154,8 @@
         "node_id": "28",
         "minimum": "1",
         "maximum": "1000000000",
-        "description": "Random Seed"
+        "description": "Random Seed",
+        "list_format": null
       }
     ]
   },
@@ -181,6 +199,32 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "7 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Questions/Deterministic": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/RandomRecords.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/NNumber",
+    "Questions/NPercent",
+    "Questions/Number",
+    "Questions/Percent",
+    "Questions/Seed"
+  ],
+  "format_domains": {}
 }

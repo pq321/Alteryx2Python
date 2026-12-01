@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CreateField_Name": {
       "observed": [
@@ -39,7 +40,8 @@
         "post",
         "profileStartEnd"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CreateField_Size": {
       "observed": [
@@ -53,7 +55,8 @@
         "64",
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CreateField_Type": {
       "observed": [
@@ -66,34 +69,41 @@
         "String",
         "V_String"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupByFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupByFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupByFields/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NumRows": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NumRows/@value": {
       "observed": [
         "1",
         "2"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OtherRows": {
       "observed": [
@@ -101,18 +111,28 @@
         "NULL",
         "Nearest"
       ],
-      "declared": []
+      "declared": [
+        "Empty",
+        "NULL",
+        "Nearest"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/UpdateField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UpdateField/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/UpdateField_Name": {
       "observed": [
@@ -132,13 +152,15 @@
         "kind",
         "order"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
   "sources": [
     "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Multi-Row_Formula.yxmd",
     "Samples/en/04 Basic/03 Normalize_an_Unstructured_TXT_File.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Base64_Encoder.yxmc",
     "bin/RuntimeData/Macros/PieWedgeTradeArea.yxmc",
     "bin/RuntimeData/Macros/Pipe_to_Table.yxmc",
@@ -160,6 +182,49 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "7 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/OtherRows": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MultiRowFormula"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/UpdateField/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MultiRowFormula"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/GroupByFields",
+    "Configuration/GroupByFields/Field",
+    "Configuration/NumRows",
+    "Configuration/UpdateField"
+  ],
+  "unresolved_paths": [
+    "Configuration/CreateField_Name",
+    "Configuration/CreateField_Size",
+    "Configuration/CreateField_Type",
+    "Configuration/Expression",
+    "Configuration/GroupByFields/Field/@field",
+    "Configuration/NumRows/@value",
+    "Configuration/UpdateField_Name"
+  ],
+  "format_domains": {}
 }

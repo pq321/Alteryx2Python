@@ -1,0 +1,2967 @@
+{
+ "meta": {
+  "generated_by": "reports/rea_evidence/contracts_base_work/build_contracts.py (concatenated build_contracts_part1..4.py)",
+  "alteryx_version_tested": "Alteryx Designer 2025.1.2 (D:\\Alteryx)",
+  "evidence_files": "Alteryx2Python/reports/rea_evidence/contracts_base_work/ (IL string/call extraction: il_<asm>.json + traces/trace_<ns>__<asm>.txt; managed .resources dump: resources_<asm>.json; native option-schema literals: ../contracts_base_srctdw2_option_literals.json; sample FileFormat table: sample_fileformats_en.json)",
+  "cross_cutting_rules": [
+   {
+    "id": "toolkit_bool_element",
+    "rule": "SrcUtils_DotNet.SrcNetXmlUtil.SaveAsXml(parent, name, bool) serializes as a child element <name value=\"True|False\"/> (seen: Select OrderChanged/CommaDecimal, Union SetOutputOrder, TextInput NumRows, FindReplace NoCase/MatchWholeWord/ReplaceMultipleFound, Tile DontSort/NumTiles, RegEx values).",
+    "evidence": [
+     "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 SrcNetXmlUtil::SaveAsXml token=0x06000363/0x06000365 ldstr 'value'",
+     "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json)"
+    ],
+    "confidence": "static_only"
+   },
+   {
+    "id": "toolkit_string_element",
+    "rule": "SaveAsXml(parent, name, string) serializes as <name>text</name>; values are written verbatim (no trimming).",
+    "evidence": [
+     "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 SrcNetXmlUtil::SaveAsXml",
+     "D:\\Alteryx\\Samples\\en sample workflows"
+    ],
+    "confidence": "static_only"
+   },
+   {
+    "id": "fso_pipeline",
+    "rule": "FormatSpecificOptions is produced by the AlteryxGuiToolkit.FormatSpecificOptions grid: Init() calls SrcUtils_DotNet.DataWrapC.DWC_GetFFI3 (SrcLib.Dll) to list formats ('~'-separated, '|'-separated fields); UpdateFormatSpecificOptions calls DWC_GetNamedFormatSpecificOptions(...) -> native SrcDataWrap2.dll DataWrap2_API::GetFormatSpecificOptions which returns <FormatSpecificOptions><InputOptions|OutputOptions><Option name= desc= type= defaultValue= LockIn= toolTip=>[<Value name= desc=/>|<Visible .../>]</Option>...</FormatSpecificOptions>; AddFormatSpecificOptions renders one grid row per Option; GetFormatSpecificOptions collects a Hashtable; FormatSpecificOptionsUtils.WriteOptions writes FileFormat/RecordLimit/MaxRecords/Table as attributes and every other option as <Name>value</Name> (OptionValue.WriteXml).",
+    "evidence": [
+     "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::Init 0x06001054, UpdateFormatSpecificOptions 0x06001064, AddFormatSpecificOptions 0x06001068, GetFormatSpecificOptions 0x06001078, SerializeOptions 0x0600107A",
+     "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 DataWrapC P/Invokes -> SrcLib.Dll (ImplMap module 'SrcLib.Dll'); FormatSpecificOptionsUtils::WriteOptions 0x060008C3, ReadFormatSpecificOptions 0x060008C2, OptionValue::WriteXml 0x060008C7",
+     "SrcLib.Dll (native) sha256=f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+     "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json)"
+    ],
+    "confidence": "static_only"
+   },
+   {
+    "id": "fileformat_encoding",
+    "rule": "File/@FileFormat and FormatSpecificOptions/@FileFormat hold FormatType.FormatForXml(name): the named format when feature toggle TCO-115-NamedFormatsInXML is enabled, otherwise DWC_LegacyFormatNumber(name); readers accept either (int.TryParse -> DWC_NameOfLegacyFormat). 'unknown' is the sentinel when the format cannot be derived from the path.",
+    "evidence": [
+     "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatType::FormatForXml 0x0600009B, FormatFromXml 0x0600009C",
+     "SrcLib.Dll (native) sha256=f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5 DWC_LegacyFormatNumber 0x344b0 -> AyxData.dll!FormatToLegacyInt (registry lookup, not a static table)",
+     "AyxData.dll (native exports FormatToLegacyInt rva 0x08c7c0, FileFormat::FileFormat(int) rva 0x08c9d0, DataWrapGetFileFormatId rva 0x08e270)"
+    ],
+    "confidence": "static_only"
+   },
+   {
+    "id": "html_plugin_json_to_xml",
+    "rule": "HTML/JS plugins (Filter, Formula, CrossTab, Transpose, Unique, Tile, RegEx, RecordID, Sample, TextToColumns, ...) post JSON {Configuration:{...}}; AlteryxGuiToolkit.JavaScriptPluginConfigure.SerializeJson converts it with Newtonsoft JsonConvert.DeserializeXmlNode(json,'Configuration'): object key -> element name, '@key' -> attribute, '#text' -> text, '#cdata-section' -> CDATA (Manager.GetNodeType emits CDATA when a value starts/ends with whitespace), arrays -> repeated elements. Macro (interface) mode writes <Value @name=\"dataName\">text</Value>.",
+    "evidence": [
+     "AlteryxGuiToolkit.dll JavaScriptPluginGui.JavaScriptPluginConfigure::SerializeJson token=0x060002A4 (Newtonsoft.Json.JsonConvert.DeserializeXmlNode(json, 'Configuration'))",
+     "D:\\Alteryx\\bin\\HtmlPlugins\\HtmlGuiSdk + RuntimeData\\HtmlAssets\\Shared\\1\\lib\\build\\designerDesktop.bundle.js.map source 404 lib/alteryx/gui/Manager.jsx (GetConfiguration/ToJson/FromJson)"
+    ],
+    "confidence": "static_only"
+   },
+   {
+    "id": "option_schema_not_in_resources",
+    "rule": "The hint that per-tool default XML lives in managed resources is FALSE for 2025.1.2: AlteryxBasePluginsGui.<Tool>.Configure.resources files are 180-byte empty .resources (WinForms designer state only); tool defaults are code constants and native option schemas.",
+    "evidence": [
+     "contracts_base_work/resources_AlteryxBasePluginsGui.json (55 .resources; MakeGroup/Union/Arrange/DynamicInput hold only images/form state)"
+    ],
+    "confidence": "static_only"
+   }
+  ],
+  "python_side_gaps": [
+   {
+    "item": "tools/table_files.py FILE_FORMATS maps '6','8','56'->excel, '54'->json, '59'->parquet",
+    "status": "unproven",
+    "detail": "Only 0,1,2,14,15,19,21,25,37,64 are observed in D:\\Alteryx\\Samples\\en (225 workflows); the name<->number table is runtime data in AyxData.dll and was not recovered statically."
+   },
+   {
+    "item": "tools/dbfileoutput.py & dbfileinput.py default delimiter '\\t' for .tsv",
+    "status": "guess (safe only when <Delimeter> is absent)",
+    "detail": "Declared CSV default delimiter is ',' (SrcDataWrap2.dll @5209124/@5212118); Designer writes Delimeter whenever the user changes it."
+   },
+   {
+    "item": "dbfileoutput.delimited_output_options treats a missing WriteBOM as False",
+    "status": "likely wrong",
+    "detail": "SrcDataWrap2.dll declares a True GUI default at file offset 5210916. Run a Designer fixture with WriteBOM omitted to establish the engine default."
+   },
+   {
+    "item": "dbfileoutput.excel_output_mode accepts 'overwritefile','overwritesheet','createsheet','' aliases",
+    "status": "unproven aliases",
+    "detail": "Declared OutputOption values are exactly Append, Overwrite, RemoveFile, Create (@5193286-@5193646). '' -> replace_file: the native default is Create for the xlsx block and RemoveFile for another Excel block."
+   },
+   {
+    "item": "tools/findreplace.py accepts find_mode 'FindEnd' and 'FindEntire'",
+    "status": "non-existent values",
+    "detail": "Declared FindMode: FindAny, FindBegin, FindWhole only (FindReplace.Configure 0x06000187/0x06000188)."
+   },
+   {
+    "item": "tools/filter.py only evaluates <Expression>; 'mode' is recorded but <Simple> (Operator/Operands) is not translated",
+    "status": "gap",
+    "detail": "Current Designer writes Mode=Simple with <Simple><Operator>..</Operator><Field>..</Field><Operands>..</Operands></Simple> and deletes Expression; such files need the operator->expression mapping (operator tokens proven above; DateRange/PeriodAfter/PeriodBefore semantics need native confirmation)."
+   },
+   {
+    "item": "tools/union.py reads mode/by_name_output_mode but not AutoResetMode, ByName_ErrorMode, OutputOrder, MultiMetaInfo",
+    "status": "gap",
+    "detail": "ByName_ErrorMode (Error/Warning/Ignore) and SetOutputOrder/OutputOrder/Connection '#N' are stored controls that change engine behaviour."
+   },
+   {
+    "item": "tools/sort.py _is_ascending(order)",
+    "status": "static_only",
+    "detail": "Declared order values: Ascending, Descending; legacy sample files also contain 'Asc' (40 fields) whose engine acceptance is unproven."
+   },
+   {
+    "item": "tools/crosstab.py method default 'First' and legacy 'method' key",
+    "status": "check",
+    "detail": "Stored key is Methods/Method@method (repeated); the method domain depends on the data field type (string -> Concat/First/Last; spatial -> First/Last; else 12 numeric methods incl. Avg, CountWithNulls, CountDistinct...). Separator default ',' and FieldSize default 2048 are only written for string/binary data fields."
+   },
+   {
+    "item": "tools/table_files.add_input_filename mode 'stem'",
+    "status": "unproven",
+    "detail": "Declared File/@OutputFileName domain is '' (No), 'FileName' (File Name Only), 'Path' (Full Path) (AlteryxGuiToolkit FormatSpecificOptions::AddOutputFileNameOption 0x0600106A)."
+   },
+   {
+    "item": "Formula @enabled handling",
+    "status": "proven OK",
+    "detail": "SDK writes '@enabled':'true' only when a row is explicitly enabled under a feature flag; treating absence as enabled matches FromJson."
+   },
+   {
+    "item": "DbFileOutput Excel 'Overwrite sheet' vs 'Create new sheet'",
+    "status": "static_only",
+    "detail": "Stored key is FormatSpecificOptions/OutputOption with values Create (Create New Sheet), Overwrite (Overwrite Sheet or Range), Append (Append To Existing Sheet), RemoveFile (Overwrite File (Remove)) (SrcDataWrap2.dll @5193110-@5193646). Which Excel variant defaults to RemoveFile is decided by native code not disassembled."
+   }
+  ],
+  "python_side_gaps_scope": "Historical findings recorded when the static contracts were extracted."
+ },
+ "tools": {
+  "DbFileOutput": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxDbFileOutput",
+   "gui": "AlteryxBasePluginsGui.DbFileOutput.DbFileOutput (+ AlteryxGuiToolkit.FormatSpecificOptions grid; CEF panel NodbcOutputTool for cloud/DCM connectors)",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileOutput::GetInputConnections token=0x0600037B ldstr 'Input'; GetOutputConnections token=0x0600037C (no strings); GetEngineEntryPoint token=0x06000378 ldstr 'AlteryxBasePluginsEngine.dll','AlteryxDbFileOutput'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "File": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "multiFileOutputHelper / DbFileOutput_File::CallBrowse",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'File' SrcNetXmlUtil.GetOrCreateChildNode+SetValue; DbFileOutput_File::SaveFileName token=0x06000383"
+     ],
+     "confidence": "static_only",
+     "notes": "Text = output path; '|||' separates sheet name / range selector for Excel (FormatSpecificOptions.UpdateFormatSpecificOptions regex '^([^:]+):(.+)$' and processInnerFormat)"
+    },
+    "File/@FileFormat": {
+     "kind": "attribute",
+     "type": "string",
+     "values": {
+      "encoding": "named format (e.g. csv, xlsx, xlsx2010, xlsm, yxdb) when feature TCO-115-NamedFormatsInXML is on, else legacy number",
+      "observed_numbers": {
+       "0": "csv",
+       "1": "mdb",
+       "2": "dbf",
+       "14": "tab",
+       "15": "geo",
+       "19": "yxdb",
+       "21": "flat",
+       "25": "xlsx",
+       "37": "xml",
+       "64": "hyper"
+      }
+     },
+     "default": "unknown",
+     "ui_control": "combobox_FileFormat",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileOutput_File::SaveFileName token=0x06000383: DWC_GetFileNamedFormat(path) -> 'unknown' guard -> SetAttribute('FileFormat', FormatType.FormatForXml(name))",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatType::FormatForXml token=0x0600009B: GetFeatureToggle('TCO-115-NamedFormatsInXML') ? name : DWC_LegacyFormatNumber(name); FormatFromXml token=0x0600009C: int.TryParse ? DWC_NameOfLegacyFormat(n) : name",
+      "SrcLib.Dll (native) sha256=f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5 exports DWC_LegacyFormatNumber rva=0x344b0, DWC_NameOfLegacyFormat rva=0x34430 -> AyxData.dll",
+      "AyxData.dll (native exports FormatToLegacyInt rva 0x08c7c0, FileFormat::FileFormat(int) rva 0x08c9d0, DataWrapGetFileFormatId rva 0x08e270)",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json)"
+     ],
+     "confidence": "static_only",
+     "notes": "AyxData.dll resolves name and number mappings through FormatToLegacyInt at runtime. The sample files confirm XML occurrences only. The initial sample scan lacks codes 6, 8, 22, 54, 56, and 59."
+    },
+    "File/@MaxRecords": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "",
+     "ui_control": "textbox_MaxRecords ('Max Records Per File')",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddMaxRecordsOption token=0x06001073 ldstr 'MaxRecords'; ReadOptions token=0x06001055",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::GetConfigurationControl token=0x0600036B ldstr 'MaxRecords'"
+     ],
+     "confidence": "static_only",
+     "notes": "Also mirrored as FormatSpecificOptions/@MaxRecords by WriteOptions"
+    },
+    "Passwords": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "combobox_Passwords (Hide (Default) / Encrypt for Machine / Encrypt for User)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'Passwords' SaveAsXml(Passwords.m_strEncryptedPasswords); DbFileOutput_File::SaveFileName token=0x06000383",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::CreateEncryptionComboBox token=0x0600106D"
+     ],
+     "confidence": "static_only",
+     "notes": "Obfuscated/encrypted by SrcUtils_DotNet.Passwords; value text is not plaintext"
+    },
+    "CachedCosmeticName": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "DCM connection selector (aka: aliases)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'aka:','CachedCosmeticName'"
+     ],
+     "confidence": "static_only",
+     "notes": "Only for DCM/converged-connector connections; cached display name"
+    },
+    "Disable": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "cb_EnableDisableOutputTool 'Disable Tool' (feature F4401_Enable_Disable_Single_Output_Tool)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'F4401_Enable_Disable_Single_Output_Tool','Disable','False','True'"
+     ],
+     "confidence": "static_only",
+     "notes": "Written only while the feature flag is enabled; text is 'True'/'False'"
+    },
+    "FormatSpecificOptions": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": "<FormatSpecificOptions/>",
+     "ui_control": "formatSpecificOptions (AlteryxGuiToolkit.FormatSpecificOptions grid)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::SerializeOptions token=0x0600107A ldstr 'FormatSpecificOptions'; UpdateFormatSpecificOptions token=0x06001064 ldstr '<FormatSpecificOptions/>'",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'FormatSpecificOptions'"
+     ],
+     "confidence": "static_only",
+     "notes": "Attributes FileFormat/RecordLimit/MaxRecords/Table (+Format, UseDcm in DCM mode); every other option is a child element <Name>value</Name>"
+    },
+    "FormatSpecificOptions/@UseDcm": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "true"
+     ],
+     "default": null,
+     "ui_control": "DcmInputOutputSelector",
+     "evidence": [
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::WriteOptions token=0x060008C3 ldstr 'UseDcm','true'"
+     ],
+     "confidence": "static_only",
+     "notes": "Set only when UseDcm"
+    },
+    "FormatSpecificOptions/@Format": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "DCM selector",
+     "evidence": [
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::WriteOptions token=0x060008C3 ldstr 'Format' FormatType.FormatForXml; ReadOptions (AlteryxGuiToolkit 0x06001055) ldstr 'Format'",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GcsOutputCefHandler::GetToolSchema token=0x0600034E '<FormatSpecificOptions UseDcm=\"true\" Format=\"80\" RecordLimit=\"\" ConfigOnly=\"true\">'"
+     ],
+     "confidence": "static_only",
+     "notes": "DCM mode uses Format (named or legacy number) instead of FileFormat"
+    },
+    "FormatSpecificOptions/@FileFormat": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "combobox_FileFormat",
+     "evidence": [
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::WriteOptions token=0x060008C3 ldstr 'FileFormat' -> SetAttribute(FormatForXml(value))",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::GetFormatSpecificOptions token=0x06001078 ldstr 'FileFormat','-1'"
+     ],
+     "confidence": "static_only",
+     "notes": "Same encoding as File/@FileFormat; '-1' when nothing selected"
+    },
+    "FormatSpecificOptions/@RecordLimit": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "",
+     "ui_control": "textbox_RecordLimit ('Record Limit'; input tools)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddRecordLimitOption token=0x06001074 ldstr 'RecordLimit'",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 WriteOptions token=0x060008C3 ldstr 'RecordLimit'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/@Table": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "AddTableOrQueryOption ('Table or Query' / 'Table')",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddTableOrQueryOption token=0x0600106C ldstr 'Table','SQLQuery'",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 WriteOptions token=0x060008C3 ldstr 'Table'"
+     ],
+     "confidence": "static_only",
+     "notes": "Excel sheet name / range or DB table"
+    },
+    "FormatSpecificOptions/OutputOption": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Append": "Append To Existing Sheet",
+      "Overwrite": "Overwrite Sheet or Range",
+      "RemoveFile": "Overwrite File (Remove)",
+      "Create": "Create New Sheet"
+     },
+     "default": "Create (xlsx block @5193110) / RemoveFile (second Excel block @5194390)",
+     "ui_control": "combobox_OutputOption (List)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5193110 '<Option name=\"OutputOption\" desc=\"Output Options\" type=\"List\" defaultValue=\"Create\">' + <Value> @5193286/@5193402/@5193524/@5193646; second block @5193846 defaultValue=\"RemoveFile\"; third @5194390",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::ShowKeyDialog token=0x06001087 ldstr 'OutputOption'"
+     ],
+     "confidence": "static_only",
+     "notes": "This is the stored key for 'Overwrite sheet' vs 'Create new sheet'. Which Excel variant (xlsx vs xlsm/xlsb) gets the RemoveFile-only block is decided by native code not disassembled; samples only show Create/Overwrite/Append/RemoveFile for xlsx. Also used by database formats (generic OutputOption lists)."
+    },
+    "FormatSpecificOptions/Delimeter": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": ",",
+     "ui_control": "String cell; tooltip 'Special delimiters: \\t \\s \\0'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5212118 '<Option name=\"Delimeter\" desc=\"Delimiters\" type=\"String\" defaultValue=\",\" toolTip=\"Special delimiters: \\t \\s \\0\" LockIn=\"False\" />' (output) and @5209124 (input, LockIn=True)"
+     ],
+     "confidence": "static_only",
+     "notes": "Misspelling 'Delimeter' is the real key"
+    },
+    "FormatSpecificOptions/HeaderRow": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Bool cell 'First Row Contains Field Names'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5212384 '<Option name=\"HeaderRow\" desc=\"First Row Contains Field Names\" type=\"Bool\" defaultValue=\"True\" LockIn=\"False\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/ForceQuotes": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Never": "Never",
+      "False": "Auto",
+      "True": "Always"
+     },
+     "default": "False",
+     "ui_control": "List cell 'Quote Output Fields'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5212614 '<Option name=\"ForceQuotes\" desc=\"Quote Output Fields\" type=\"List\" defaultValue=\"False\" LockIn=\"False\" >' + <Value> @5212828/@5212904/@5212978"
+     ],
+     "confidence": "static_only",
+     "notes": "Python side already treats 'False' as auto; 'Never' and 'True' are the other stored values"
+    },
+    "FormatSpecificOptions/LineEndStyle": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "CRLF": "Windows",
+      "LF": "Unix",
+      "CR": "Mac"
+     },
+     "default": "CRLF",
+     "ui_control": "List cell 'Line Ending Style'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5213108 '<Option name=\"LineEndStyle\" desc=\"Line Ending Style\" type=\"List\" defaultValue=\"CRLF\" LockIn=\"True\" >' + <Value> @5213316/@5213394/@5213462"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/WriteBOM": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Bool cell 'Write BOM'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5210916 '<Option name=\"WriteBOM\" desc=\"Write BOM\" type=\"Bool\" defaultValue=\"True\" LockIn=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": "Declared default True; Python side defaults to False when absent (guess)"
+    },
+    "FormatSpecificOptions/SuppressBlankFile": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'Suppress Output if No Records'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5211100 (csv) and @5192484 (xlsx) '<Option name=\"SuppressBlankFile\" desc=\"Suppress Output if No Records\" type=\"bool\" defaultValue=\"False\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/CodePage": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "list": "156 <Value name=\"NNNNN\"> entries from @5215648, e.g. 1250 ANSI - Central European, 1252 ANSI - Latin I, 28591 ISO 8859-1 Latin I, 65001 UTF-8"
+     },
+     "default": "28591",
+     "ui_control": "List cell 'Code Page' (ISO 8859-1 Latin I default)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5215648 '<Option name=\"CodePage\" desc=\"Code Page\" type=\"List\" defaultValue=\"28591\" LockIn=\"True\" >' + 156 <Value> entries",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddFormatSpecificOptions token=0x06001068 ldstr 'CodePage','0','ISO 8859-1 Latin I '"
+     ],
+     "confidence": "static_only",
+     "notes": "CodePage is an element text (e.g. <CodePage>28591</CodePage>)"
+    },
+    "FormatSpecificOptions/SkipFieldNames": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'Skip Field Names' (Excel)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5192052 and @5195264 '<Option name=\"SkipFieldNames\" desc=\"Skip Field Names\" type=\"bool\" defaultValue=\"False\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/PreserveFormat": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'Preserve Formatting on Overwrite (Range Required)'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5191588/@5192234 '<Option name=\"PreserveFormat\" desc=\"Preserve Formatting on Overwrite (Range Required)\" type=\"bool\" defaultValue=\"False\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/UNCLocal": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'Enable SQL Server FileTable Support'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5191836 '<Option name=\"UNCLocal\" desc=\"Enable SQL Server FileTable Support\" type=\"bool\" defaultValue=\"False\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/MipSensitivity": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "String cell 'Sensitivity Label ID' (Purview)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5192736 '<Option name=\"MipSensitivity\" desc=\"Sensitivity Label ID\" type=\"String\" ... defaultValue=\"\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/MipTenantId": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "String cell 'ID of the Purview Tenant'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5195968 '<Option name=\"MipTenantId\" desc=\"ID of the Purview Tenant\" type=\"String\" ... defaultValue=\"\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/AppendMap": {
+     "kind": "element",
+     "type": "xml_fragment",
+     "values": null,
+     "default": "",
+     "ui_control": "button_AppendMap -> AppendMapping dialog (mode ByName|Custom; Field Source/Destination/KeyCol)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5195460 '<Option name=\"AppendMap\" desc=\"Append Field Map\" type=\"AppendMap\" defaultValue=\"\"/>'",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddFormatSpecificOptions token=0x06001068 ldstr 'AppendMap','By Field Name','mode','Custom'; AppendMapping::button_OK_Click token=0x06001029 ldstr '<AppendMapping/>','ByName','Custom'",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::ReadFormatSpecificOptions token=0x060008C2 ldstr 'AppendMap','AppendMapping'"
+     ],
+     "confidence": "static_only",
+     "notes": "Element text is an inner XML fragment <AppendMapping mode=\"ByName|Custom\"><Field .../></AppendMapping>"
+    },
+    "FormatSpecificOptions/NoSpatialIndex": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'No Spatial Index' (yxdb)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5414536 '<Option name=\"NoSpatialIndex\" desc=\"No Spatial Index\" type=\"bool\" defaultValue=\"False\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/SaveSource": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Bool cell 'Save Source & Description' (yxdb)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5414718 '<Option name=\"SaveSource\" desc=\"Save Source &amp; Description\" type=\"bool\" defaultValue=\"True\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/WriteCompatibleVersion": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'AMP Only: Compatible with 18.1 and Earlier' (yxdb)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5414916 '<Option name=\"WriteCompatibleVersion\" desc=\"AMP Only: Compatible with 18.1 and Earlier\" type=\"Bool\" defaultValue=\"False\" LockIn=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   }
+  },
+  "DbFileInput": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxDbFileInput",
+   "gui": "AlteryxBasePluginsGui.DbFileInput.DbFileInput (+ AlteryxGuiToolkit.FormatSpecificOptions grid; CEF panel NodbcInputTool for cloud/DCM connectors)",
+   "anchors": {
+    "inputs": [],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileInput::GetInputConnections token=0x0600041E (no strings); GetOutputConnections token=0x0600041F ldstr 'Output'; GetEngineEntryPoint token=0x0600041B ldstr 'AlteryxBasePluginsEngine.dll','AlteryxDbFileInput'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "File": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "DbFileInput_BrowseControl / multiFileInputHelper",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileInput.Configure::SaveResultsToXml token=0x060003FD ldstr 'File'; DbFileInput_File::SaveFileName token=0x0600042D"
+     ],
+     "confidence": "static_only",
+     "notes": "Text = input path; '|||sheet|||range' selector for Excel; wildcards * ? allowed (UpdateFormatSpecificOptions ldstr '*','?')"
+    },
+    "File/@FileFormat": {
+     "kind": "attribute",
+     "type": "string",
+     "values": {
+      "encoding": "named format (e.g. csv, xlsx, xlsx2010, xlsm, yxdb) when feature TCO-115-NamedFormatsInXML is on, else legacy number",
+      "observed_numbers": {
+       "0": "csv",
+       "1": "mdb",
+       "2": "dbf",
+       "14": "tab",
+       "15": "geo",
+       "19": "yxdb",
+       "21": "flat",
+       "25": "xlsx",
+       "37": "xml",
+       "64": "hyper"
+      }
+     },
+     "default": "unknown",
+     "ui_control": "combobox_FileFormat",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileInput_File::SaveFileName token=0x0600042D SetAttribute('FileFormat', FormatType.FormatForXml(DWC_GetFileNamedFormat(path))); DbFileInput_File::GetFormatNum token=0x0600042C GetAttribute('FileFormat') -> 'unknown' guard -> DWC_NameOfLegacyFormat",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatType::FormatForXml token=0x0600009B / FormatFromXml token=0x0600009C",
+      "SrcLib.Dll (native) sha256=f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+      "AyxData.dll (native exports FormatToLegacyInt rva 0x08c7c0, FileFormat::FileFormat(int) rva 0x08c9d0, DataWrapGetFileFormatId rva 0x08e270)",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json)"
+     ],
+     "confidence": "static_only",
+     "notes": "AyxData.dll resolves name and number mappings through FormatToLegacyInt at runtime. The sample files confirm XML occurrences only. The initial sample scan lacks codes 6, 8, 22, 54, 56, and 59."
+    },
+    "File/@MaxRecords": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "",
+     "ui_control": "textbox_MaxRecords (redirected-IO tools such as Dynamic Input / Run Command)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddMaxRecordsOption token=0x06001073; UpdateFormatSpecificOptions token=0x06001064: if !m_bInput AddRecordLimitOption / if m_bRedirectedIO AddMaxRecordsOption",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileInput.Configure::UpdateSample token=0x06000406 ldstr 'RecordLimit','FileFormat'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Passwords": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "combobox_Passwords (Hide (Default) / Encrypt for Machine / Encrypt for User)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'Passwords' SaveAsXml(Passwords.m_strEncryptedPasswords); DbFileOutput_File::SaveFileName token=0x06000383",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::CreateEncryptionComboBox token=0x0600106D"
+     ],
+     "confidence": "static_only",
+     "notes": "Obfuscated/encrypted by SrcUtils_DotNet.Passwords; value text is not plaintext"
+    },
+    "CachedCosmeticName": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "DCM connection selector (aka: aliases)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'aka:','CachedCosmeticName'"
+     ],
+     "confidence": "static_only",
+     "notes": "Only for DCM/converged-connector connections; cached display name"
+    },
+    "FormatSpecificOptions": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": "<FormatSpecificOptions/>",
+     "ui_control": "formatSpecificOptions (AlteryxGuiToolkit.FormatSpecificOptions grid)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::SerializeOptions token=0x0600107A ldstr 'FormatSpecificOptions'; UpdateFormatSpecificOptions token=0x06001064 ldstr '<FormatSpecificOptions/>'",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Configure::SaveResultsToXml token=0x0600036A ldstr 'FormatSpecificOptions'"
+     ],
+     "confidence": "static_only",
+     "notes": "Attributes FileFormat/RecordLimit/MaxRecords/Table (+Format, UseDcm in DCM mode); every other option is a child element <Name>value</Name>"
+    },
+    "FormatSpecificOptions/@UseDcm": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "true"
+     ],
+     "default": null,
+     "ui_control": "DcmInputOutputSelector",
+     "evidence": [
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::WriteOptions token=0x060008C3 ldstr 'UseDcm','true'"
+     ],
+     "confidence": "static_only",
+     "notes": "Set only when UseDcm"
+    },
+    "FormatSpecificOptions/@Format": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "DCM selector",
+     "evidence": [
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::WriteOptions token=0x060008C3 ldstr 'Format' FormatType.FormatForXml; ReadOptions (AlteryxGuiToolkit 0x06001055) ldstr 'Format'",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GcsOutputCefHandler::GetToolSchema token=0x0600034E '<FormatSpecificOptions UseDcm=\"true\" Format=\"80\" RecordLimit=\"\" ConfigOnly=\"true\">'"
+     ],
+     "confidence": "static_only",
+     "notes": "DCM mode uses Format (named or legacy number) instead of FileFormat"
+    },
+    "FormatSpecificOptions/@FileFormat": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "combobox_FileFormat",
+     "evidence": [
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 FormatSpecificOptionsUtils::WriteOptions token=0x060008C3 ldstr 'FileFormat' -> SetAttribute(FormatForXml(value))",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::GetFormatSpecificOptions token=0x06001078 ldstr 'FileFormat','-1'"
+     ],
+     "confidence": "static_only",
+     "notes": "Same encoding as File/@FileFormat; '-1' when nothing selected"
+    },
+    "FormatSpecificOptions/@RecordLimit": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "",
+     "ui_control": "textbox_RecordLimit ('Record Limit'; input tools)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddRecordLimitOption token=0x06001074 ldstr 'RecordLimit'",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 WriteOptions token=0x060008C3 ldstr 'RecordLimit'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/@Table": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "Sheet1 (Excel) / ''",
+     "ui_control": "AddTableOrQueryOption ('Sheet Name' tooltip 'Sheet1$A1:A3')",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5188436 '<Option name=\"Table\" desc=\"Sheet Name\" type=\"SQLQuery\" defaultValue=\"Sheet1\" toolTip=\"Sheet1$A1:A3\"/>' (input) and @5195056 (output)",
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddTableOrQueryOption token=0x0600106C ldstr 'Table','SQLQuery'",
+      "SrcUtils_DotNet.dll sha256=f61da1f39c2aa062138f60ce0579e67ee1ab6c6168f0ae31f791669187eb96a9 WriteOptions token=0x060008C3 ldstr 'Table'"
+     ],
+     "confidence": "static_only",
+     "notes": "Written as attribute Table=\"Sheet1\" or Table=\"Sheet1$A1:C5\"; also encoded in File text after '|||'"
+    },
+    "FormatSpecificOptions/Delimeter": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": ",",
+     "ui_control": "String cell; tooltip 'Special delimiters: \\t \\s \\0'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5212118 '<Option name=\"Delimeter\" desc=\"Delimiters\" type=\"String\" defaultValue=\",\" toolTip=\"Special delimiters: \\t \\s \\0\" LockIn=\"False\" />' (output) and @5209124 (input, LockIn=True)"
+     ],
+     "confidence": "static_only",
+     "notes": "Input variant is LockIn=True (declared); output variant LockIn=False. Misspelling 'Delimeter' is the real key"
+    },
+    "FormatSpecificOptions/HeaderRow": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Bool cell 'First Row Contains Field Names'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5212384 '<Option name=\"HeaderRow\" desc=\"First Row Contains Field Names\" type=\"Bool\" defaultValue=\"True\" LockIn=\"False\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/CodePage": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "list": "156 <Value name=\"NNNNN\"> entries from @5215648 (shared CSV list); JSON format declares CodePage too (@5101438 default 65001)"
+     },
+     "default": "28591",
+     "ui_control": "List cell 'Code Page'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5215648 (csv) and @5101438 '<Option name=\"CodePage\" desc=\"Code Page\" type=\"List\" defaultValue=\"65001\">' (JSON/other input)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "File/@RecordLimit": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "",
+     "ui_control": "textbox_RecordLimit ('Record Limit')",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddRecordLimitOption token=0x06001074 ldstr 'RecordLimit'",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f DbFileInput.Configure::UpdateSample token=0x06000406"
+     ],
+     "confidence": "static_only",
+     "notes": "Observed as <File OutputFileName=\"Path\" FileFormat=\"19\" SearchSubDirs=\"False\" RecordLimit=\"\"> in RuntimeData\\Macros\\Supporting_Macros\\Caching_Input_*.yxmc"
+    },
+    "File/@OutputFileName": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": {
+      "": "No",
+      "FileName": "File Name Only",
+      "Path": "Full Path"
+     },
+     "default": "",
+     "ui_control": "combobox_OutputFileName (List 'Output File Name as Field')",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddOutputFileNameOption token=0x0600106A ldstr 'OutputFileName','No','','File Name Only','FileName','Full Path','Path'"
+     ],
+     "confidence": "static_only",
+     "notes": "Adds a FileName column to the output; Python table_files.add_input_filename maps name/path/stem (stem unproven)"
+    },
+    "File/@SearchSubDirs": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "bool cell 'Search SubDirs'",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 FormatSpecificOptions::AddSearchSubDirsOption token=0x0600106B ldstr 'SearchSubDirs','bool'"
+     ],
+     "confidence": "static_only",
+     "notes": "Attribute of <File> per RuntimeData\\Macros\\Supporting_Macros\\Caching_Input_*.yxmc: <File OutputFileName=\"Path\" FileFormat=\"19\" SearchSubDirs=\"False\" RecordLimit=\"\">"
+    },
+    "FormatSpecificOptions/FieldLen": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "254",
+     "ui_control": "String cell 'Field Length'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5209616 '<Option name=\"FieldLen\" desc=\"Field Length\" type=\"String\" defaultValue=\"254\" LockIn=\"True\" />' (csv input)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/ImportLine": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "1",
+     "ui_control": "String/integer cell 'Start Data Import on Line'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5209808 '<Option name=\"ImportLine\" desc=\"Start Data Import on Line\" type=\"String\" defaultValue=\"1\" LockIn=\"True\" />' (csv input); @5191268 '<Option name=\"ImportLine\" desc=\"Start Data Import on Line\" type=\"integer\" defaultValue=\"1\" LockIn=\"False\" />' (Excel input)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/IgnoreQuotes": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "DoubleQuotes": "Quotes",
+      "SingleQuotes": "Single Quotes",
+      "True": "Auto",
+      "False": "None"
+     },
+     "default": "DoubleQuotes",
+     "ui_control": "List cell 'Ignore Delimiters in Quotes'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5210026 '<Option name=\"IgnoreQuotes\" desc=\"Ignore Delimiters in \" type=\"List\" defaultValue=\"DoubleQuotes\" LockIn=\"True\" >' + <Value> @5210258/@5210350/@5210456/@5210528"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/IgnoreErrors": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'Treat Read Errors as Warnings'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5210624 '<Option name=\"IgnoreErrors\" desc=\"Treat Read Errors as Warnings\" type=\"Bool\" defaultValue=\"False\" LockIn=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/QuoteRecordBreak": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'AMP Only: Allow Newlines in Quoted Fields'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5211504 '<Option name=\"QuoteRecordBreak\" desc=\"AMP Only: Allow Newlines in Quoted Fields\" type=\"Bool\" defaultValue=\"False\" LockIn=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": "AMP-only option"
+    },
+    "FormatSpecificOptions/SingleThreadRead": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'AMP Only: Force Single-threaded Reading'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5211778 '<Option name=\"SingleThreadRead\" desc=\"AMP Only: Force Single-threaded Reading\" type=\"Bool\" defaultValue=\"False\" LockIn=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": "AMP-only option"
+    },
+    "FormatSpecificOptions/DataRange": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "PickSheetName": "Sheet Name",
+      "PickNamedRange": "Named Range",
+      "ListSheetNames": "Import only the list of sheet names"
+     },
+     "default": "PickSheetName",
+     "ui_control": "List cell 'Data Range' (Excel input)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5188724 '<Option name=\"DataRange\" desc=\"Data Range\" type=\"List\" defaultValue=\"PickSheetName\">' + <Value> @5188900/@5189698/@5189984; Visible children @5189004 Table, @5189158 SelectRange, @5189384 RangeFrom, @5189534 RangeTo"
+     ],
+     "confidence": "static_only",
+     "notes": "PickSheetName reveals Table/SelectRange/RangeFrom/RangeTo; PickNamedRange reveals Table only"
+    },
+    "FormatSpecificOptions/SelectRange": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'Select Range (Cells, Rows or Columns)'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5189158 (Visible) and @5190366 '<Option name=\"SelectRange\" desc=\"Select Range (Cells, Rows or Columns)\" type=\"Bool\" defaultValue=\"False\" conditionalComponent=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/RangeFrom": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "String cell 'From'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5189384 and @5190642 '<Option name=\"RangeFrom\" desc=\"From\" type=\"String\" defaultValue=\"\" conditionalComponent=\"True\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/RangeTo": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "String cell 'To'",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literals @5189534 and @5190840 '<Option name=\"RangeTo\" desc=\"To\" type=\"String\" defaultValue=\"\" conditionalComponent=\"True\" />'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormatSpecificOptions/FirstRowData": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "Bool cell 'First Row Contains Data' (Excel input)",
+     "evidence": [
+      "SrcDataWrap2.dll (native; UTF-16 option-schema literals, file offsets in contracts_base_srctdw2_option_literals.json) literal @5191076 '<Option name=\"FirstRowData\" desc=\"First Row Contains Data\" type=\"bool\" defaultValue=\"False\"/>'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   },
+   "runtime_rules": [
+    {
+     "xml_path": "FormatSpecificOptions/Delimeter",
+     "condition": "FileFormat 0 with no Delimeter element",
+     "value": ",",
+     "engine": "amp",
+     "confidence": "proven",
+     "static_evidence": "SrcDataWrap2.dll CSV declaration at file offset 5209124",
+     "native_evidence": [
+      "../../tests/test_yxdb_amp/NOTES.md",
+      "../../tests/test_yxdb_amp/fixtures/delim_csv_out.yxdb",
+      "../../tests/test_yxdb_amp/fixtures/delim_tsv_out.yxdb"
+     ]
+    }
+   ]
+  },
+  "Select": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxSelect",
+   "gui": "AlteryxBasePluginsGui.AlteryxSelect.AlteryxSelect -> AlteryxGuiToolkit.Select.SelectConfigureV2",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f AlteryxSelect::GetInputConnections token=0x0600052C ldstr 'Input'; GetOutputConnections token=0x0600052D ldstr 'Output'; GetEngineEntryPoint token=0x06000529 ldstr 'AlteryxBasePluginsEngine.dll','AlteryxSelect'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "OrderChanged": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "dataGridView1 row drag / toolStrip Up/Down",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Data::ToXml token=0x060013B7 ldstr 'OrderChanged' SrcNetXmlUtil.SaveAsXml(bool)"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as <OrderChanged value=\"True|False\"/> (SrcNetXmlUtil.SaveAsXml bool overload)"
+    },
+    "CommaDecimal": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "cbCommaDecimal 'Use commas as decimal separators (String/Numeric conversions only)'",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Data::ToXml token=0x060013B7 ldstr 'CommaDecimal'; SelectConfigureV2::commaDecimal_CheckedChanged token=0x06001383"
+     ],
+     "confidence": "static_only",
+     "notes": "Absent in older files; FromXml (0x060013B6) reads it"
+    },
+    "SelectFields/SelectField/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "dataGridView1 Col_FieldName",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'field'"
+     ],
+     "confidence": "static_only",
+     "notes": "Includes pseudo-field '*Unknown' for dynamic/unknown columns"
+    },
+    "SelectFields/SelectField/@selected": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Col_Selected checkbox",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'selected'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectFields/SelectField/@rename": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_Rename",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'rename' (written only when non-empty)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectFields/SelectField/@input": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_InputSource (Left_/Right_ prefixes in multi-input mode)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'input'; SelectConfigureV2 menu_SelectAllLeft_Click ldstr 'Left_'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectFields/SelectField/@type": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Bool",
+      "Byte",
+      "Int16",
+      "Int32",
+      "Int64",
+      "FixedDecimal",
+      "Float",
+      "Double",
+      "Date",
+      "Time",
+      "DateTime",
+      "Blob",
+      "String",
+      "WString",
+      "V_String",
+      "V_WString",
+      "SpatialObj"
+     ],
+     "default": null,
+     "ui_control": "Col_FieldType combo",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'type'; SelectV2Field::GetValidNewTypes token=0x060013C7"
+     ],
+     "confidence": "static_only",
+     "notes": "Written only when the type differs from the incoming type"
+    },
+    "SelectFields/SelectField/@forced": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True"
+     ],
+     "default": null,
+     "ui_control": "Type cell 'Forced' suffix",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'forced','True'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectFields/SelectField/@size": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "DW2FieldType.GetDefaultSize(type)",
+     "ui_control": "Col_FieldSize",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'size'; SrcUtils_DotNet.DW2FieldType::GetDefaultSize"
+     ],
+     "confidence": "static_only",
+     "notes": "Omitted for SpatialObj"
+    },
+    "SelectFields/SelectField/@description": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_Description",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'description'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   }
+  },
+  "Filter": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxFilter",
+   "gui": "HTML plugin AlteryxBasePluginsGui.Filter.Filter (FilterGUI.html + filter.bundle.js), JSON->XML via HtmlGuiSdk",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "True",
+     "False"
+    ],
+    "evidence": [
+     "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Filter.Filter\\AlteryxBasePluginsGui.Filter.FilterConfig.xml <OutputConnections><Connection Name=\"True\" Label=\"T\"/><Connection Name=\"False\" Label=\"F\"/>; EngineSettings EngineDllEntryPoint=\"AlteryxFilter\""
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "Mode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Simple": "Basic filter",
+      "Custom": "Custom filter"
+     },
+     "default": "Simple",
+     "ui_control": "RadioButton basicRadioButton/customRadioButton",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Filter.Filter\\FilterGUI.html lines 216,223,461; filter.bundle.js @190946 'Validate the mode so it is either Simple or Custom' else setMode('Simple')"
+     ],
+     "confidence": "static_only",
+     "notes": "Older files store Mode=Simple together with Expression (DE21608: Expression is now deleted when Simple); files without <Simple> and with a non-empty Expression are treated as Custom on load"
+    },
+    "Expression": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "ayx ExpressionEditor dataName=Expression",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Filter.Filter\\FilterGUI.html line 442 and BeforeGetConfiguration lines 758-769 (delete Expression when Mode=='Simple'; delete Simple when Mode=='Custom')"
+     ],
+     "confidence": "static_only",
+     "notes": "Text node; leading/trailing whitespace makes the SDK emit CDATA (Manager.jsx GetNodeType)"
+    },
+    "Simple/Operator": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "numerical": [
+       "=",
+       "!=",
+       "<",
+       "<=",
+       ">",
+       ">=",
+       "IsNull",
+       "IsNotNull"
+      ],
+      "string": [
+       "=",
+       "!=",
+       "<",
+       ">",
+       "Contains",
+       "NotContains",
+       "IsNull",
+       "IsNotNull",
+       "IsEmpty",
+       "IsNotEmpty"
+      ],
+      "boolean": [
+       "IsTrue",
+       "IsFalse",
+       "IsNull",
+       "IsNotNull"
+      ],
+      "date": [
+       "=",
+       "!=",
+       "<",
+       "<=",
+       ">",
+       ">=",
+       "IsNull",
+       "IsNotNull",
+       "DateRange",
+       "PeriodAfter",
+       "PeriodBefore"
+      ],
+      "dateTime": [
+       "=",
+       "!=",
+       "<",
+       "<=",
+       ">",
+       ">=",
+       "IsNull",
+       "IsNotNull",
+       "DateRange",
+       "PeriodAfter",
+       "PeriodBefore"
+      ],
+      "time": [
+       "IsNull",
+       "IsNotNull"
+      ],
+      "unknown": [
+       "IsNull",
+       "IsNotNull"
+      ]
+     },
+     "default": null,
+     "ui_control": "operatorDropDown (StringSelector 'Operator')",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Filter.Filter\\filter.bundle.js offsets 165700-170600: operator option lists keyed by field type (fieldTypeToOperatorList: Bool->boolean, Int16/Int32/Int64/FixedDecimal/Float/Double/Byte->numerical, V_String/V_WString/String/WString->string, Date->date, DateTime->dateTime, Time->time, Unknown->unknown)"
+     ],
+     "confidence": "static_only",
+     "notes": "Stored values are the operator tokens, not the labels (e.g. 'Comes before (<)' -> '<')"
+    },
+    "Simple/Field": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "pickField (FieldSelector fieldType 'NoBlob')",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html line 464 new AlteryxDataItems.FieldSelector('Field', {manager, fieldType: 'NoBlob'})"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Simple/Operands/Operand": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "textForOperand / date / dateTime operand widgets",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html lines 467,470-472,475",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Operand></Operand> when the operator takes no operand"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Simple/Operands/IgnoreTimeInDateTime": {
+     "kind": "element",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True (first config)",
+     "ui_control": "CheckBox ignoreTimeInDateTime",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html lines 468,568-574 (noIgnoreTimeInDateTimeNode / IsFirstConfig -> true)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Simple/Operands/DateType": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "fixed": "Fixed",
+      "today": "Today (dynamic)",
+      "tomorrow": "Tomorrow (dynamic)",
+      "yesterday": "Yesterday (dynamic)"
+     },
+     "default": "fixed",
+     "ui_control": "DropDown operandDateType",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\filter.bundle.js @169175 operandDateTypeOptionList; FilterGUI.html 552-554 default 'fixed'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Simple/Operands/StartDate": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "startDateRangeOperand / startDateTimeRangeOperand",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html lines 472,474"
+     ],
+     "confidence": "static_only",
+     "notes": "Date or DateTime text per field type; used with DateRange"
+    },
+    "Simple/Operands/EndDate": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "endDateRangeOperand / endDateTimeRangeOperand",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html lines 473,476"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Simple/Operands/PeriodDate": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "periodBeforeDateOperand / periodAfterDateOperand",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html lines 476-477"
+     ],
+     "confidence": "static_only",
+     "notes": "Used with PeriodAfter/PeriodBefore"
+    },
+    "Simple/Operands/PeriodType": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "days": "Days",
+      "weeks": "Weeks",
+      "months": "Months",
+      "quarters": "Quarters",
+      "years": "Years"
+     },
+     "default": "",
+     "ui_control": "DropDown periodBefore/AfterPeriodType",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\filter.bundle.js @169622 periodTypeOptionList",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <PeriodType></PeriodType>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Simple/Operands/PeriodCount": {
+     "kind": "element",
+     "type": "int",
+     "values": null,
+     "default": "0",
+     "ui_control": "NumericSpinner periodBefore/AfterPeriodCount (min 0)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FilterGUI.html lines 479-481; filter.bundle.js @182233 setValue(0)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   }
+  },
+  "Formula": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxFormula",
+   "gui": "HTML plugin AlteryxBasePluginsGui.Formula.Formula (FormulaGui.html + HtmlGuiSdk 'Formula' widget)",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Formula.Formula\\AlteryxBasePluginsGui.Formula.FormulaConfig.xml <InputConnections><Connection Name=\"Input\"/> <OutputConnections><Connection Name=\"Output\"/>"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "FormulaFields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "alteryx-pluginwidget type=Formula dataName=FormulaFields",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Formula.Formula\\FormulaGui.html line 18; designerDesktop.bundle.js.map source 118 FormulaData.jsx ToJson: DataName 'FormulaFields', DataItem {FormulaField: [...]}",
+      "AlteryxGuiToolkit.dll JavaScriptPluginGui.JavaScriptPluginConfigure::SerializeJson token=0x060002A4 (Newtonsoft.Json.JsonConvert.DeserializeXmlNode(json, 'Configuration'))"
+     ],
+     "confidence": "static_only",
+     "notes": "Rows with empty field AND empty/null expression are dropped before saving"
+    },
+    "FormulaFields/FormulaField/@expression": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "formula expression editor",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FormulaData.jsx ToJson: '@expression': val['@expression']",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <FormulaField expression=\"[First Name]+&quot; &quot;+[Last Name]\" field=\"Full Name\" size=\"35\" type=\"V_WString\" />"
+     ],
+     "confidence": "static_only",
+     "notes": "Attribute value: the CDATA whitespace rule does not apply (attributes are plain text); XML-escaped in the file"
+    },
+    "FormulaFields/FormulaField/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "field drop-down (existing or new field)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FormulaData.jsx ToJson '@field'; FromJson re-syncs @type/@size from upstream field info"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FormulaFields/FormulaField/@size": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "1073741823 (new V_WString field)",
+     "ui_control": "type/size selector",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FormulaData.jsx addFormula '@size': '1073741823', '@type': 'V_WString'"
+     ],
+     "confidence": "static_only",
+     "notes": "For FixedDecimal the size is 'precision.scale' (FromJson: nSize + '.' + nScale)"
+    },
+    "FormulaFields/FormulaField/@type": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Bool",
+      "Byte",
+      "Int16",
+      "Int32",
+      "Int64",
+      "FixedDecimal",
+      "Float",
+      "Double",
+      "Date",
+      "Time",
+      "DateTime",
+      "Blob",
+      "String",
+      "WString",
+      "V_String",
+      "V_WString",
+      "SpatialObj"
+     ],
+     "default": "V_WString (new field)",
+     "ui_control": "type selector",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FormulaData.jsx addFormula; SelectV2Field::GetValidNewTypes (AlteryxGuiToolkit 0x060013C7) lists the same type names"
+     ],
+     "confidence": "static_only",
+     "notes": "Type domain is the SDK FormulaData.DataTypes list (same vocabulary as Select)"
+    },
+    "FormulaFields/FormulaField/@enabled": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "true"
+     ],
+     "default": null,
+     "ui_control": "formula row enable toggle (feature-flagged)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\FormulaData.jsx addFormula ...(toggleButtonFeatureFlag && {'@enabled':'true'}); ToJson ...(val['@enabled'] && {'@enabled': val['@enabled']})"
+     ],
+     "confidence": "static_only",
+     "notes": "Present only when a row is explicitly enabled under the toggle; the Python side treats enabled=False as skip"
+    }
+   }
+  },
+  "Summarize": {
+   "engine": "AlteryxSpatialPluginsEngine.dll!AlteryxSummarize",
+   "gui": "AlteryxSpatialPluginsGui.Summarize.Configure",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Summarize::GetInputConnections token=0x060000A2 ldstr 'Input'; GetOutputConnections token=0x060000A3 ldstr 'Output'; GetEngineEntryPoint token=0x0600009F ldstr 'AlteryxSpatialPluginsEngine.dll','AlteryxSummarize'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "SummarizeFields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "dataGridView_Actions",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SaveResultsToXml token=0x0600008D ldstr 'SummarizeFields'; GetConfigurationControl token=0x0600008C ldstr 'SummarizeFields','SummarizeField'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "field selector",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SaveResultsToXml token=0x0600008D ldstr 'SummarizeField','field' SetAttribute"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/@action": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": {
+      "GroupBy": "Group By",
+      "Sum": "Sum",
+      "Count": "Count",
+      "CountNonNull": "Count Non Null",
+      "CountDistinct": "Count Distinct",
+      "CountDistinctNonNull": "Count Distinct Non Null",
+      "CountNull": "Count Null",
+      "Min": "Min",
+      "Max": "Max",
+      "NPV": "Net Present Value (NPV)",
+      "XNPV": "Net Present Value w/ Dates (XNPV)",
+      "IRR": "Internal Rate of Return (IRR)",
+      "XIRR": "Internal Rate of Return w/ Dates (XIRR)",
+      "MIRR": "Modified Internal Rate of Return (MIRR)",
+      "MXIRR": "Modified Internal Rate of Return w/ Dates (MXIRR)",
+      "Avg": "Average",
+      "Prod": "Summarize Plugins Mathematical Product",
+      "Percentile": "Percentile",
+      "Median": "Median",
+      "Mode": "Mode",
+      "StdDev": "Standard Deviation",
+      "Variance": "Variance",
+      "AvgNo0": "Average - Ignore 0's",
+      "PctlNo0": "Percentile - Ignore 0's",
+      "MedianNo0": "Median - Ignore 0's",
+      "ModeNo0": "Mode - Ignore 0's",
+      "StdDevNo0": "Standard Deviation - Ignore 0's",
+      "VarianceNo0": "Variance - Ignore 0's",
+      "First": "First",
+      "Last": "Last",
+      "CountBlank": "Count Blank",
+      "CountNonBlank": "Count Non Blank",
+      "Concat": "Concatenate",
+      "ConcatDistinct": "Concatenate Distinct",
+      "Longest": "Longest",
+      "Shortest": "Shortest",
+      "SpatialObjCombine": "Combine",
+      "SpatialObjIntersect": "Create Intersection",
+      "SpatialObjBR": "Create Bounding Rect",
+      "SpatialObjConvexHull": "Create Convex Hull",
+      "SpatialObjCentroid": "Create Centroid",
+      "RptHorizontal": "Combine Horizontal",
+      "RptVertical": "Combine Vertical"
+     },
+     "default": null,
+     "ui_control": "action combo (Method column)",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::.ctor token=0x06000075 label/value pairs (ldstr 'Group By','GroupBy' ... 'Combine Vertical','RptVertical'); SaveResultsToXml token=0x0600008D ldstr 'action'"
+     ],
+     "confidence": "static_only",
+     "notes": "45 stored values; the list is data-driven per field type category (Group By/Numeric/Finance/String/Spatial/Report)"
+    },
+    "SummarizeFields/SummarizeField/@rename": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "GetDefaultName: action_field (GroupBy -> field name)",
+     "ui_control": "rename cell",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SaveResultsToXml token=0x0600008D ldstr 'rename'; GetDefaultName token=0x06000088 ldstr 'Count','GroupBy','_'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <SummarizeField field=\"amt\" action=\"Sum\" rename=\"Sum_amt\" />"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/Concat_Start": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Concat properties",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr '<Properties />','Concat','Concat_Start'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/Separator": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": ",",
+     "ui_control": "Concat/ConcatDistinct separator",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'Separator'; .ctor ldstr ','; GetConfigurationControl token=0x0600008C ldstr 'Separator'"
+     ],
+     "confidence": "static_only",
+     "notes": "Samples: <Separator>\\n</Separator> and <Separator>&gt;,&lt;</Separator>"
+    },
+    "SummarizeFields/SummarizeField/Concat_End": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Concat properties",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'Concat_End'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/ConcatDistinct_Start": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "ConcatDistinct properties",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'ConcatDistinct','ConcatDistinct_Start'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/ConcatDistinct_End": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "ConcatDistinct properties",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'ConcatDistinct_End'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/DiscountRate": {
+     "kind": "element",
+     "type": "number",
+     "values": null,
+     "default": "",
+     "ui_control": "NPV/XNPV parameter",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'NPV','DiscountRate','XNPV'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/DateField": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "XIRR/MXIRR/XNPV date field",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'XIRR','DateField','MXIRR','XNPV'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/FinanceRate": {
+     "kind": "element",
+     "type": "number",
+     "values": null,
+     "default": "",
+     "ui_control": "MIRR/MXIRR parameter",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'MIRR','FinanceRate','ReinvestRate'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/ReinvestRate": {
+     "kind": "element",
+     "type": "number",
+     "values": null,
+     "default": "",
+     "ui_control": "MIRR/MXIRR parameter",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'ReinvestRate'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SummarizeFields/SummarizeField/Percentile": {
+     "kind": "element",
+     "type": "number",
+     "values": null,
+     "default": "",
+     "ui_control": "Percentile/PctlNo0 parameter",
+     "evidence": [
+      "AlteryxSpatialPluginsGui.dll sha256=9127380c1d13155d98734c20e19f83adc874b81ce0cf3489386f8add67fcef6e Configure::SavePropertiesForLastRow token=0x06000090 ldstr 'Percentile','PctlNo0','Percentile'"
+     ],
+     "confidence": "static_only",
+     "notes": "Element holds the percentile value (0-1 vs 0-100 unproven)"
+    }
+   }
+  },
+  "Join": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxJoin",
+   "gui": "AlteryxBasePluginsGui.Join.Configure (+ AlteryxGuiToolkit.Select.SelectConfigureV2 for the Join output)",
+   "anchors": {
+    "inputs": [
+     "Left",
+     "Right"
+    ],
+    "outputs": [
+     "Left",
+     "Join",
+     "Right"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Join::GetInputConnections token=0x06000113 ldstr 'Left','Left','Right','Right'; GetOutputConnections token=0x06000114 ldstr 'Left','Left','Join','Join','Right','Right'; GetEngineEntryPoint token=0x06000110 ldstr 'AlteryxBasePluginsEngine.dll','AlteryxJoin'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "@joinByRecordPos": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "radio_RecordPos 'Join by Record Position' / radio_SpecificFields 'Join by Specific Fields'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Join.Configure::SaveResultsToXml token=0x0600010B ldstr 'joinByRecordPos' radio_RecordPos.Checked.ToString() -> SetAttribute",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Configuration joinByRecordPos=\"False\">"
+     ],
+     "confidence": "static_only",
+     "notes": "Attribute of <Configuration>"
+    },
+    "JoinInfo": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "joinGrid1 (Fields)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Join.Configure::GetConfigurationControl token=0x0600010A ldstr 'JoinInfo','Left','Right'; SaveResultsToXml token=0x0600010B m_dataMgr.ToXml"
+     ],
+     "confidence": "static_only",
+     "notes": "One <JoinInfo> per input; empty element when joining by record position"
+    },
+    "JoinInfo/@connection": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Left",
+      "Right"
+     ],
+     "default": null,
+     "ui_control": "join grid",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Join.Configure::GetConfigurationControl token=0x0600010A ldstr 'Left','Right'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) e.g. 01 Tutorials\\03 Blend and Analyze Data\\32 Splitting a String Column.yxmd <JoinInfo connection=\"Left\">"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "JoinInfo/Field/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "joinGrid1 key fields",
+     "evidence": [
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <JoinInfo connection=\"Left\"><Field field=\"UserID\" /></JoinInfo>",
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GetConfigurationControl token=0x0600010A ldstr 'SelectConfiguration','Configuration','Left_','Right_'"
+     ],
+     "confidence": "static_only",
+     "notes": "Stored keys are the original field names; the nested Select renames Right keys with the 'Right_' prefix"
+    },
+    "SelectConfiguration/Configuration/@outputConnection": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Join",
+      "Left",
+      "Right",
+      "Output"
+     ],
+     "default": "Join",
+     "ui_control": "SelectConfigureV2 (AlteryxGuiToolkit)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Join.Configure::SaveResultsToXml token=0x0600010B ldstr 'outputConnection','Join'; AppendFields.Configure::SaveResultsToXml token=0x06000525 ldstr 'outputConnection','Output'"
+     ],
+     "confidence": "static_only",
+     "notes": "GUI writes exactly one nested Select configuration; Join only exposes the 'Join' output configuration"
+    },
+    "SelectConfiguration/Configuration/OrderChanged": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "dataGridView1 row drag / toolStrip Up/Down",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Data::ToXml token=0x060013B7 ldstr 'OrderChanged' SrcNetXmlUtil.SaveAsXml(bool)"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as <OrderChanged value=\"True|False\"/> (SrcNetXmlUtil.SaveAsXml bool overload)"
+    },
+    "SelectConfiguration/Configuration/CommaDecimal": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "cbCommaDecimal 'Use commas as decimal separators (String/Numeric conversions only)'",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Data::ToXml token=0x060013B7 ldstr 'CommaDecimal'; SelectConfigureV2::commaDecimal_CheckedChanged token=0x06001383"
+     ],
+     "confidence": "static_only",
+     "notes": "Absent in older files; FromXml (0x060013B6) reads it"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "dataGridView1 Col_FieldName",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'field'"
+     ],
+     "confidence": "static_only",
+     "notes": "Includes pseudo-field '*Unknown' for dynamic/unknown columns"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@selected": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Col_Selected checkbox",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'selected'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@rename": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_Rename",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'rename' (written only when non-empty)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@input": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_InputSource (Left_/Right_ prefixes in multi-input mode)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'input'; SelectConfigureV2 menu_SelectAllLeft_Click ldstr 'Left_'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@type": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Bool",
+      "Byte",
+      "Int16",
+      "Int32",
+      "Int64",
+      "FixedDecimal",
+      "Float",
+      "Double",
+      "Date",
+      "Time",
+      "DateTime",
+      "Blob",
+      "String",
+      "WString",
+      "V_String",
+      "V_WString",
+      "SpatialObj"
+     ],
+     "default": null,
+     "ui_control": "Col_FieldType combo",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'type'; SelectV2Field::GetValidNewTypes token=0x060013C7"
+     ],
+     "confidence": "static_only",
+     "notes": "Written only when the type differs from the incoming type"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@forced": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True"
+     ],
+     "default": null,
+     "ui_control": "Type cell 'Forced' suffix",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'forced','True'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@size": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "DW2FieldType.GetDefaultSize(type)",
+     "ui_control": "Col_FieldSize",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'size'; SrcUtils_DotNet.DW2FieldType::GetDefaultSize"
+     ],
+     "confidence": "static_only",
+     "notes": "Omitted for SpatialObj"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@description": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_Description",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'description'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   }
+  },
+  "Union": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxUnion",
+   "gui": "AlteryxBasePluginsGui.Union.Configure",
+   "anchors": {
+    "inputs": [
+     "Input (multiple)"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Union::GetInputConnections token=0x06000032 ldstr 'Input'; GetOutputConnections token=0x06000033 ldstr 'Output'; GetEngineEntryPoint token=0x0600002F ldstr 'AlteryxBasePluginsEngine.dll','AlteryxUnion'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "Mode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "ByName": "Auto Config by Name",
+      "ByPos": "Auto Config by Position",
+      "Custom": "Manually Configure Fields"
+     },
+     "default": "ByName",
+     "ui_control": "comboBox_Mode",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Union.Configure::SaveResultsToXml token=0x06000013 ldstr 'ByPos','ByName' ... 'Mode' SaveAsXml; GetConfigurationControl token=0x06000012 ldstr 'Auto Config by Name','Auto Config by Position','Manually Configure Fields','Mode','ByName','Manual','ManualDelayed','ByPos'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) observed <Mode>ByName</Mode>, <Mode>ByPos</Mode>, <Mode>ManualDelayed</Mode>"
+     ],
+     "confidence": "static_only",
+     "notes": "Observed stored values: ByName, ByPos, ManualDelayed. The exact index->value mapping (which combo index yields Manual vs ManualDelayed) is inferred from IL order, not decompiled"
+    },
+    "AutoResetMode": {
+     "kind": "element",
+     "type": "enum",
+     "values": [
+      "ByName",
+      "ByPos",
+      "Custom",
+      "Manual",
+      "ManualDelayed"
+     ],
+     "default": "ByName",
+     "ui_control": "comboBox_Mode + checkBox_Optimized 'Non Blocking - Metainfo Will Not Change'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Union.Configure::SaveResultsToXml token=0x06000013 ldstr 'Manual','ManualDelayed','AutoResetMode' m_eAutoResetMode.ToString() -> SaveAsXml; GetConfigurationControl token=0x06000012 ldstr 'AutoResetMode','ByName','ByPos','Custom','Manual','ManualDelayed'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) observed <AutoResetMode>Custom</AutoResetMode> together with <Mode>ManualDelayed</Mode>"
+     ],
+     "confidence": "static_only",
+     "notes": "'Manual' vs 'ManualDelayed' is selected by checkBox_Optimized"
+    },
+    "ByName_ErrorMode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Error": "Error - Stop Processing Records",
+      "Warning": "Warning - Continue Processing Records",
+      "Ignore": "Ignore - Continue Processing Records"
+     },
+     "default": "Warning",
+     "ui_control": "comboBox_ByName_Error",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Union.Configure::GetConfigurationControl token=0x06000012 ldstr 'Error - Stop Processing Records','Error','Warning - Continue Processing Records','Warning','Ignore - Continue Processing Records','Ignore','ByName_ErrorMode'; SaveResultsToXml token=0x06000013 ldstr 'ByName_ErrorMode'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "ByName_OutputMode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "All": "Output All Fields",
+      "Subset": "Output Common Subset of Fields"
+     },
+     "default": "All",
+     "ui_control": "comboBox_ByName_OutputMode",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GetConfigurationControl token=0x06000012 ldstr 'Output All Fields','All','Output Common Subset of Fields','Subset','ByName_OutputMode'; SaveResultsToXml token=0x06000013 ldstr 'ByName_OutputMode'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SetOutputOrder": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "checkBox_OutputOrder 'Set a Specific Output Order'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000013 ldstr 'SetOutputOrder' checkBox_OutputOrder.Checked -> SaveAsXml(bool)"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as <SetOutputOrder value=\"True\"/>"
+    },
+    "OutputOrder": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "listBox_OutputOrder + button_Up/Down",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000013 ldstr 'OutputOrder','Connection' listBox items -> SetValue; button_Right_Click ldstr 'Col'"
+     ],
+     "confidence": "static_only",
+     "notes": "Written only when SetOutputOrder is checked"
+    },
+    "OutputOrder/Connection": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "listBox_OutputOrder items '#N'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000013 ldstr 'Connection'; GetConfigurationControl token=0x06000012 ldstr 'OutputOrder','Connection'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <OutputOrder><Connection>#5</Connection><Connection>#1</Connection></OutputOrder>"
+     ],
+     "confidence": "static_only",
+     "notes": "Text is '#<input connection number>'"
+    },
+    "MultiMetaInfo": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "theGrid (manual field mapping)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000013 ldstr 'MultiMetaInfo','MetaInfo','name','RecordInfo','column' FieldInfoXml.GetOriginalXml -> SetAttribute('column')"
+     ],
+     "confidence": "static_only",
+     "notes": "Only in manual (Custom) mode; <MetaInfo name=\"#1\"><RecordInfo><Field ... column=\"N\"/></RecordInfo></MetaInfo>"
+    }
+   }
+  },
+  "Sort": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxSort",
+   "gui": "AlteryxBasePluginsGui.Sort.Configure",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Sort::GetInputConnections token=0x060001E7 ldstr 'Input'; GetOutputConnections token=0x060001E8 ldstr 'Output'; GetEngineEntryPoint token=0x060001E4 ldstr 'AlteryxBasePluginsEngine.dll','AlteryxSort'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "SortInfo": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": "<SortInfo locale=\"0\"/>",
+     "ui_control": "dataGridView_Fields",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Sort.Configure::SaveResultsToXml token=0x060001CD ldstr 'SortInfo' GetOrCreateChildNode; GetConfigurationControl token=0x060001CE ldstr 'SortInfo'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SortInfo/@locale": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "0",
+     "ui_control": "comboBox_Locale 'Sort Locale' (enabled by checkBox_Dictionary 'Use Dictionary Order')",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x060001CD: if checkBox_Dictionary.Visible -> comboBox_Locale.SelectedItem.Value(LocaleInfo).nId.ToString() -> SetAttribute('locale'); GetConfigurationControl token=0x060001CE ldstr 'locale'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) observed locale values: 0 (26 nodes), 1033 (1 node)"
+     ],
+     "confidence": "static_only",
+     "notes": "Windows LCID; 0 when dictionary order is not used"
+    },
+    "SortInfo/Field/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "dataGridView_Fields Column_FieldName",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x060001CD ldstr 'Field','field' SetAttribute(m_mapRenamedFields lookup)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SortInfo/Field/@order": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": {
+      "Ascending": "Ascending",
+      "Descending": "Descending"
+     },
+     "default": "Ascending",
+     "ui_control": "Column_Order combo (dictSortOptions)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x060001CD ldstr 'order' dictSortOptions[display] -> SetAttribute; LoadSortOptionsForCurrentLanguage token=0x060001CA dictSortOptions['Ascending']='Ascending', ['Descending']='Descending'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) observed: Ascending (13), Descending (18), Asc (40, legacy files)"
+     ],
+     "confidence": "static_only",
+     "notes": "Legacy 'Asc' appears in older sample files but is not produced by this GUI version; engine acceptance of 'Asc' unproven"
+    }
+   }
+  },
+  "AppendFields": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxAppendFields",
+   "gui": "AlteryxBasePluginsGui.AppendFields.Configure (+ AlteryxGuiToolkit.Select for the Output)",
+   "anchors": {
+    "inputs": [
+     "Targets",
+     "Source"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f AppendFields::GetInputConnections token=0x06000520 ldstr 'Targets','Targets' (ints 84='T', 83='S' -> 'Source'); GetOutputConnections token=0x06000521 ldstr 'Output'; GetEngineEntryPoint token=0x0600051D ldstr 'AlteryxBasePluginsEngine.dll','AlteryxAppendFields'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "CartesianMode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Allow": "Allow All Appends",
+      "Warn": "Warn on appends of more than 16 Records",
+      "Error": "Error on appends of more than 16 Records"
+     },
+     "default": "Error",
+     "ui_control": "DataItem 'CartesianMode' (radio buttons)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f AppendFields.Configure::GetConfigurationControl token=0x06000524 ldstr 'CartesianMode','Allow All Appends','Allow','Warn on appends of more than 16 Records','Warn','Error on appends of more than 16 Records','Error'; SaveResultsToXml token=0x06000525 DataItem.ToXml",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) all 11 AppendFields nodes <CartesianMode>Error</CartesianMode>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/@outputConnection": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Join",
+      "Left",
+      "Right",
+      "Output"
+     ],
+     "default": "Join",
+     "ui_control": "SelectConfigureV2 (AlteryxGuiToolkit)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f Join.Configure::SaveResultsToXml token=0x0600010B ldstr 'outputConnection','Join'; AppendFields.Configure::SaveResultsToXml token=0x06000525 ldstr 'outputConnection','Output'"
+     ],
+     "confidence": "static_only",
+     "notes": "GUI writes exactly one nested Select configuration; Join only exposes the 'Join' output configuration"
+    },
+    "SelectConfiguration/Configuration/OrderChanged": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "dataGridView1 row drag / toolStrip Up/Down",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Data::ToXml token=0x060013B7 ldstr 'OrderChanged' SrcNetXmlUtil.SaveAsXml(bool)"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as <OrderChanged value=\"True|False\"/> (SrcNetXmlUtil.SaveAsXml bool overload)"
+    },
+    "SelectConfiguration/Configuration/CommaDecimal": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "cbCommaDecimal 'Use commas as decimal separators (String/Numeric conversions only)'",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Data::ToXml token=0x060013B7 ldstr 'CommaDecimal'; SelectConfigureV2::commaDecimal_CheckedChanged token=0x06001383"
+     ],
+     "confidence": "static_only",
+     "notes": "Absent in older files; FromXml (0x060013B6) reads it"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "dataGridView1 Col_FieldName",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'field'"
+     ],
+     "confidence": "static_only",
+     "notes": "Includes pseudo-field '*Unknown' for dynamic/unknown columns"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@selected": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "Col_Selected checkbox",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'selected'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@rename": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_Rename",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'rename' (written only when non-empty)"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@input": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_InputSource (Left_/Right_ prefixes in multi-input mode)",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'input'; SelectConfigureV2 menu_SelectAllLeft_Click ldstr 'Left_'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@type": {
+     "kind": "attribute",
+     "type": "enum",
+     "values": [
+      "Bool",
+      "Byte",
+      "Int16",
+      "Int32",
+      "Int64",
+      "FixedDecimal",
+      "Float",
+      "Double",
+      "Date",
+      "Time",
+      "DateTime",
+      "Blob",
+      "String",
+      "WString",
+      "V_String",
+      "V_WString",
+      "SpatialObj"
+     ],
+     "default": null,
+     "ui_control": "Col_FieldType combo",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'type'; SelectV2Field::GetValidNewTypes token=0x060013C7"
+     ],
+     "confidence": "static_only",
+     "notes": "Written only when the type differs from the incoming type"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@forced": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True"
+     ],
+     "default": null,
+     "ui_control": "Type cell 'Forced' suffix",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'forced','True'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@size": {
+     "kind": "attribute",
+     "type": "int",
+     "values": null,
+     "default": "DW2FieldType.GetDefaultSize(type)",
+     "ui_control": "Col_FieldSize",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'size'; SrcUtils_DotNet.DW2FieldType::GetDefaultSize"
+     ],
+     "confidence": "static_only",
+     "notes": "Omitted for SpatialObj"
+    },
+    "SelectConfiguration/Configuration/SelectFields/SelectField/@description": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "Col_Description",
+     "evidence": [
+      "AlteryxGuiToolkit.dll sha256=a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3 SelectV2Field::ToXml token=0x060013D0 ldstr 'description'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   }
+  },
+  "TextInput": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxTextInput",
+   "gui": "AlteryxBasePluginsGui.TextInput.Configure (grid editor or embedded spreadsheet)",
+   "anchors": {
+    "inputs": [],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f TextInput::GetOutputConnections token=0x06000063 ldstr 'Output' (no GetInputConnections body); GetEngineEntryPoint token=0x0600005F ldstr 'AlteryxBasePluginsEngine.dll','AlteryxTextInput'"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "NumRows": {
+     "kind": "element_value_attr",
+     "type": "int",
+     "values": null,
+     "default": null,
+     "ui_control": "grid row count",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f TextInput.Configure::SaveResultsToXml token=0x06000048 ldstr 'NumRows' SaveAsXml(int)",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <NumRows value=\"5448\" />"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as <NumRows value=\"N\"/>"
+    },
+    "Fields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "grid columns",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000048 ldstr 'Fields' CreateElement"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Fields/Field/@name": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "grid header row",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000048 ldstr 'Field','name' SetAttribute"
+     ],
+     "confidence": "static_only",
+     "notes": "Field types/sizes are not stored; they are inferred by the engine"
+    },
+    "Data": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "grid cells",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000048 ldstr 'Data' CreateElement"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Data/r": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "grid row",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000048 ldstr 'r' CreateElement"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Data/r/c": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "grid cell",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000048 ldstr 'c' CreateElement SetValue",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Data><r><c>2022-01-01</c>...</r></Data>"
+     ],
+     "confidence": "static_only",
+     "notes": "Empty cells are empty elements; null vs empty-string distinction is not stored"
+    }
+   }
+  },
+  "FindReplace": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxFindReplace",
+   "gui": "AlteryxBasePluginsGui.FindReplace.Configure",
+   "anchors": {
+    "inputs": [
+     "Targets",
+     "Source"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "The versioned Classic FindReplace fixture uses Targets and Source as inputs and Output as the output. Native evidence is recorded in tests/fixtures/native_contracts/findreplace_classic_2025_1.json."
+    ],
+    "confidence": "observed_only"
+   },
+   "xml": {
+    "FieldFind": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "DataItem 'FieldFind' (field selector)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f FindReplace.Configure::GetConfigurationControl token=0x06000187 ldstr 'FieldFind'; SaveResultsToXml token=0x06000188 DataItem.ToXml"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FieldSearch": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "DataItem 'FieldSearch' (text)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GetConfigurationControl token=0x06000187 ldstr 'FieldSearch'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <FieldSearch>word</FieldSearch>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "ReplaceFoundField": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "",
+     "ui_control": "DataItem 'ReplaceFoundField'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GetConfigurationControl token=0x06000187 ldstr 'ReplaceFoundField'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "FindMode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "FindAny": "Find Any",
+      "FindBegin": "Find Begin",
+      "FindWhole": "Find Whole"
+     },
+     "default": "FindAny",
+     "ui_control": "DataItem 'FindMode' (StringSelector)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f GetConfigurationControl token=0x06000187 ldstr 'FindMode','FindAny','FindWhole','FindBegin'; SaveResultsToXml token=0x06000188 ldstr 'FindAny','FindBegin','FindWhole','FindMode'"
+     ],
+     "confidence": "static_only",
+     "notes": "Only these three values are declared; 'FindEnd'/'FindEntire' accepted by the Python side do not exist"
+    },
+    "NoCase": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "DataItem 'NoCase' (check box)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000188 ldstr 'NoCase' SaveAsXml(bool)",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <NoCase value=\"False\" />"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "MatchWholeWord": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False",
+     "ui_control": "DataItem 'MatchWholeWord'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000188 ldstr 'MatchWholeWord'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <MatchWholeWord value=\"False\" />"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "ReplaceMode": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Append": "Append",
+      "Replace": "Replace"
+     },
+     "default": "Replace",
+     "ui_control": "DataItem 'ReplaceMode' (radio)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000188 ldstr 'Append','Replace','ReplaceMode'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <ReplaceMode>Replace</ReplaceMode> / <ReplaceMode>Append</ReplaceMode>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "ReplaceMultipleFound": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "DataItem 'ReplaceMultipleFound'",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000188 ldstr 'ReplaceMultipleFound'",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <ReplaceMultipleFound value=\"True\" />"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "ReplaceAppendFields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": "<ReplaceAppendFields />",
+     "ui_control": "field multi-selector (Append mode)",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000188 ldstr 'ReplaceAppendFields','Field','field'"
+     ],
+     "confidence": "static_only",
+     "notes": "Only written in Append mode; <Field field=\"...\"/> children"
+    },
+    "ReplaceAppendFields/Field/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "field multi-selector",
+     "evidence": [
+      "AlteryxBasePluginsGui.dll sha256=a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56 MVID=567e1f31-7aa3-4755-abc8-d47f9ccd6d5f SaveResultsToXml token=0x06000188 ldstr 'Field','field' SetAttribute"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   },
+   "runtime_rules": [
+    {
+     "xml_path": "FindMode",
+     "condition": "Explicit option in the Classic calibration matrix",
+     "values": [
+      "FindAny",
+      "FindBegin",
+      "FindWhole"
+     ],
+     "engine": "original",
+     "confidence": "proven",
+     "static_evidence": "AlteryxBasePluginsGui.FindReplace.Configure::SaveResultsToXml token 0x06000188",
+     "native_evidence": [
+      "../../tests/fixtures/native_contracts/findreplace_classic_2025_1.json"
+     ]
+    },
+    {
+     "xml_path": "ReplaceMode",
+     "condition": "Explicit option in the Classic calibration matrix",
+     "values": [
+      "Append",
+      "Replace"
+     ],
+     "engine": "original",
+     "confidence": "proven",
+     "static_evidence": "AlteryxBasePluginsGui.FindReplace.Configure::SaveResultsToXml token 0x06000188",
+     "native_evidence": [
+      "../../tests/fixtures/native_contracts/findreplace_classic_2025_1.json"
+     ]
+    }
+   ]
+  },
+  "CrossTab": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxCrossTab",
+   "gui": "HTML plugin AlteryxBasePluginsGui.CrossTab.CrossTab (React app: _buildDist/static/js/8.de8210dc.chunk.js + main.d42e84d4.chunk.js module 367)",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.CrossTab.CrossTab\\AlteryxBasePluginsGui.CrossTab.CrossTabConfig.xml <InputConnections><Connection Name=\"Input\"/> <OutputConnections><Connection Name=\"Output\"/>"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "GroupFields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "list box 'group.data'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\_buildDist\\static\\js\\8.de8210dc.chunk.js types: Object(C.h)('group','GroupFields.Field'), C.j.fields({selected:{skipUnselected:!0}})",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <GroupFields><Field field=\"Product\" />...</GroupFields>"
+     ],
+     "confidence": "static_only",
+     "notes": "Only selected fields are serialized (skipUnselected)"
+    },
+    "GroupFields/Field/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "group list box",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js 'GroupFields.Field'"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "HeaderField": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "first incoming field name (Get(r,'0.name',''))",
+     "ui_control": "list 'new.headers' (Change Column Headers)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js Object(C.a)('headerField','HeaderField.field') default Get(r,'0.name','')",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <HeaderField field=\"Name\" />"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as attribute: <HeaderField field=\"X\"/>"
+    },
+    "DataField": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": "second incoming field name ('1.name')",
+     "ui_control": "list 'new.values' (Values for New Columns)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js Object(C.a)('dataField','DataField.field') default Get(r,'1.name','')",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <DataField field=\"Value\" />"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as attribute: <DataField field=\"X\"/>"
+    },
+    "Methods": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "methods multi-list 'method.values'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js Object(C.g)('Methods',[...])",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Methods><Method method=\"Sum\" /></Methods>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Methods/Method/@method": {
+     "kind": "repeated_element_attr",
+     "type": "enum",
+     "values": {
+      "string/binary data": [
+       "Concat",
+       "First",
+       "Last"
+      ],
+      "spatial data": [
+       "First",
+       "Last"
+      ],
+      "other (numeric/date/bool)": [
+       "Sum",
+       "Avg",
+       "Count",
+       "CountWithNulls",
+       "CountDistinct",
+       "CountDistinctWithNulls",
+       "XRow",
+       "XCol",
+       "TotCol",
+       "TotRow",
+       "First",
+       "Last"
+      ]
+     },
+     "default": [],
+     "ui_control": "methods multi-list (selected methods)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\main.d42e84d4.chunk.js module 367: c={First,Last,Sum,Avg,Count,CountDistinct,CountWithNulls,CountDistinctWithNulls,XRow,XCol,TotCol,TotRow,Concat}; b(e): isString/isWString -> [Concat,First,Last]; isSpatial -> [First,Last]; else [Sum,Avg,Count,CountWithNulls,CountDistinct,CountDistinctWithNulls,XRow,XCol,TotCol,TotRow,First,Last]; 8.de8210dc.chunk.js Object(C.h)('methods','Method') shape Object(C.a)('method')",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Method method=\"Sum\"/>, 'First', 'Concat'"
+     ],
+     "confidence": "static_only",
+     "notes": "Stored names differ from Summarize actions (e.g. CountWithNulls here vs CountNonNull in Summarize)"
+    },
+    "Methods/Separator": {
+     "kind": "element",
+     "type": "string",
+     "values": null,
+     "default": ",",
+     "ui_control": "text field 'separator'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js Object(C.h)('separator','Separator') default ','; beforeDenormalize deletes separator/fieldSize when the data field is not string/binary",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Separator>,</Separator>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "Methods/FieldSize": {
+     "kind": "element_value_attr",
+     "type": "int",
+     "values": null,
+     "default": "2048",
+     "ui_control": "NumericSpinner 'field.size' (min 1)",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js Object(C.b)('fieldSize','FieldSize') default 2048, C.j.number",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <FieldSize value=\"2048\" />"
+     ],
+     "confidence": "static_only",
+     "notes": "Serialized as <FieldSize value=\"2048\"/>"
+    },
+    "RetainSpecChars": {
+     "kind": "element_value_attr",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "False (omitted)",
+     "ui_control": "check box 'new.retainSpecialCharacter'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\8.de8210dc.chunk.js Object(C.b)('retainSpecialCharacter','RetainSpecChars') default e?'True':'False'; beforeDenormalize: if 'False' delete retainSpecialCharacter"
+     ],
+     "confidence": "static_only",
+     "notes": "Only present when True"
+    }
+   }
+  },
+  "Transpose": {
+   "engine": "AlteryxBasePluginsEngine.dll!AlteryxTranspose",
+   "gui": "HTML plugin AlteryxBasePluginsGui.Transpose.Transpose (React app: _buildDist/static/js/9.9b97cee7.chunk.js)",
+   "anchors": {
+    "inputs": [
+     "Input"
+    ],
+    "outputs": [
+     "Output"
+    ],
+    "evidence": [
+     "D:\\Alteryx\\bin\\HtmlPlugins\\AlteryxBasePluginsGui.Transpose.Transpose\\AlteryxBasePluginsGui.Transpose.TransposeConfig.xml <InputConnections><Connection Name=\"Input\"/> <OutputConnections><Connection Name=\"Output\"/>"
+    ],
+    "confidence": "static_only"
+   },
+   "xml": {
+    "ErrorWarn": {
+     "kind": "element",
+     "type": "enum",
+     "values": {
+      "Error": "error",
+      "Warn": "warn",
+      "Ignore": "ignore"
+     },
+     "default": "Warn",
+     "ui_control": "RadioGroup 'errorWarn'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js v=[{name:'error',value:'Error'},{name:'warn',value:'Warn'},{name:'ignore',value:'Ignore'}]; types Object(C.h)('errorWarn','ErrorWarn') default Object(C.e)('Warn')",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <ErrorWarn>Ignore</ErrorWarn>"
+     ],
+     "confidence": "static_only",
+     "notes": "Capitals matter: stored values are Error/Warn/Ignore"
+    },
+    "KeyFields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "list box 'keyColumns'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js Object(C.h)('keyColumns','KeyFields.Field') fields({selected:{skipUnselected:!0}})",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <KeyFields><Field field=\"Product\" />...</KeyFields>"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "KeyFields/Field/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "keyColumns list box",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "KeyFields/Field/@selected": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True"
+     ],
+     "default": null,
+     "ui_control": "legacy",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js beforeNormalize: KeyFields.Field '@selected' forced to 'True'"
+     ],
+     "confidence": "static_only",
+     "notes": "Legacy attribute; the current GUI omits it on KeyFields"
+    },
+    "DataFields": {
+     "kind": "element",
+     "type": "container",
+     "values": null,
+     "default": null,
+     "ui_control": "list box 'dataColumns'",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js Object(C.h)('dataColumns','DataFields.Field') fields({addUnknown:!0, unknown:{selected:!0}, useSelected:!0, selected:{likeUnknown:!0, defaultValue:!0}})",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <DataFields><Field field=\"January\" selected=\"True\" />...<Field field=\"*Unknown\" selected=\"False\" /></DataFields>"
+     ],
+     "confidence": "static_only",
+     "notes": "All incoming fields are listed with @selected; '*Unknown' is added"
+    },
+    "DataFields/Field/@field": {
+     "kind": "attribute",
+     "type": "string",
+     "values": null,
+     "default": null,
+     "ui_control": "dataColumns list box",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    },
+    "DataFields/Field/@selected": {
+     "kind": "attribute",
+     "type": "bool",
+     "values": [
+      "True",
+      "False"
+     ],
+     "default": "True",
+     "ui_control": "dataColumns checkboxes",
+     "evidence": [
+      "D:\\Alteryx\\bin\\HtmlPlugins\\9.9b97cee7.chunk.js useSelected/selected default True",
+      "D:\\Alteryx\\Samples\\en (225 workflows; see contracts_base_work/sample_fileformats_en.json) <Field field=\"January\" selected=\"True\" />"
+     ],
+     "confidence": "static_only",
+     "notes": ""
+    }
+   }
+  }
+ }
+}

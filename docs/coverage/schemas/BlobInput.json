@@ -5,57 +5,78 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BlobChunkSize": {
       "observed": [
         "10"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileName": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ModifyFilename_Field": {
       "observed": [
         "FullPath"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ModifyFilename_StopOnError": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ModifyFilename_StopOnError/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ModifyMethod": {
       "observed": [
         "Path"
       ],
-      "declared": []
+      "declared": [
+        "FileName",
+        "Path",
+        "Prefix",
+        "Suffix"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/SplitBlobs": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SplitBlobs/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
   "sources": [
     "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Blob_Convert.yxmd",
     "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Blob_Input.yxmd",
-    "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Blob_Output.yxmd"
+    "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Blob_Output.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll"
   ],
   "engine_bindings": {
     "AlteryxBasePluginsGui.BlobInput.BlobInput": {
@@ -67,6 +88,77 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "1 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/FileName": {
+      "kind": "file_path",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobInput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyFilename_Field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobInput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyFilename_StopOnError/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobInput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyMethod": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobInput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SplitBlobs/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobInput"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/ModifyFilename_StopOnError",
+    "Configuration/SplitBlobs"
+  ],
+  "unresolved_paths": [
+    "Configuration/BlobChunkSize"
+  ],
+  "format_domains": {}
 }

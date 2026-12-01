@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Caption": {
       "observed": [
@@ -172,43 +173,54 @@
         "Which rows to parse tab",
         "Workflow Description"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Disabled": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Disabled/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Folded": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Folded/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@BorderColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@FillColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@Margin": {
       "observed": [
@@ -216,11 +228,13 @@
         "25",
         "60"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@TextColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@Transparency": {
       "observed": [
@@ -232,7 +246,8 @@
         "66",
         "80"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -342,6 +357,7 @@
     "Samples/en/05 Advanced/07 Smooth_spatial_objects_on_a_map.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
     "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/AlteryxGuiToolkit.dll",
     "bin/RuntimeData/Macros/Base64_Encoder.yxmc",
     "bin/RuntimeData/Macros/Cleanse.yxmc",
     "bin/RuntimeData/Macros/CountRecords.yxmc",
@@ -385,6 +401,37 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "8 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/Disabled/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/AlteryxGuiToolkit.dll",
+          "sha256": "a0ac2d53ef392608c07c17be08a88ee4dac19afff1ace31184dedde1f0aff1d3",
+          "symbol": "AlteryxGuiToolkit.ToolContainer"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Disabled",
+    "Configuration/Folded",
+    "Configuration/Style"
+  ],
+  "unresolved_paths": [
+    "Configuration/Caption",
+    "Configuration/Folded",
+    "Configuration/Folded/@value",
+    "Configuration/Style/@BorderColor",
+    "Configuration/Style/@FillColor",
+    "Configuration/Style/@Margin",
+    "Configuration/Style/@TextColor",
+    "Configuration/Style/@Transparency"
+  ],
+  "format_domains": {}
 }

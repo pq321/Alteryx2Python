@@ -5,25 +5,30 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Mode": {
       "observed": [
@@ -34,7 +39,8 @@
         "Sample",
         "Skip"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/N": {
       "observed": [
@@ -49,7 +55,8 @@
         "6",
         "700"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -117,6 +124,19 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/GroupFields",
+    "Configuration/GroupFields/Field"
+  ],
+  "unresolved_paths": [
+    "Configuration/GroupFields/@orderChanged",
+    "Configuration/GroupFields/Field/@name",
+    "Configuration/Mode",
+    "Configuration/N"
+  ],
+  "format_domains": {}
 }

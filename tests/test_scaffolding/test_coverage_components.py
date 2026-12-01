@@ -6,7 +6,9 @@ import pytest
 
 from alteryx2python.parity.archetype_datasets import build_archetype, derive_universal_perturbations
 from alteryx2python.parity.canvas_packer import CanvasCase, pack_tool_configurations, pairwise_cases
-from alteryx2python.parity.schema_registry import extract_tool_schema
+from alteryx2python.parity.schema_formats import parse_format_options
+from alteryx2python.parity.schema_registry import ToolConfigSchema, extract_tool_schema
+from alteryx2python.parity.schema_sources import _managed_domains
 from alteryx2python.parity.sensitivity import NonDiscriminatingDatasetError, verify_config_sensitivity
 
 
@@ -23,8 +25,79 @@ def test_schema_does_not_treat_observed_values_as_an_enum(tmp_path):
     )
 
     schema = extract_tool_schema("RecordID", tmp_path).to_dict()
-    assert schema["axes"]["Configuration/StartValue"] == {"observed": ["7"], "declared": []}
+    assert schema["axes"]["Configuration/StartValue"] == {
+        "observed": ["7"], "declared": [], "confidence": "observed_only",
+    }
     assert schema["unresolved"]
+
+
+def test_managed_domains_use_serialized_values_and_types():
+    schema = ToolConfigSchema("Example", "Developer", "classic_primary")
+    schema.observe("Configuration/Enabled/@value", "False")
+    schema.observe("Configuration/Count", "12")
+    source = """
+        private ResetModes resetMode;
+        private enum ResetModes { ByName, ByPos, Custom }
+        SaveAsXml(eConfig, "Reset", resetMode.ToString());
+        SaveAsXml(eConfig, "Enabled", checkBox.Checked);
+        picker = new StringSelector(manager, "ModifyMethod");
+        picker.StringList.Add(Localize("First label"), "Prefix", false)
+            .Add(Localize("Second label"), "Suffix", true);
+        editor = new SimpleString(manager, "Count");
+        pickerField.BindToData(new FieldSelectorSingle(manager, "InputField", meta));
+        ((RadDropDownList)pickerBoundary).Items.AddRange((IEnumerable<RadListDataItem>)new List<RadListDataItem>
+        {
+            new RadListDataItem(Localize("Missing label"), (object)"NULL"),
+            new RadListDataItem(Localize("Zero label"), (object)"Empty"),
+            new RadListDataItem(Localize("Nearest label"), (object)"Nearest")
+        });
+        SaveAsXml(eConfig, "Boundary", ((RadDropDownList)pickerBoundary).SelectedValue.ToString());
+    """
+    _managed_domains(source, schema, lambda axis, kind, values=(): schema.define(
+        axis, kind, values, source="managed_serializer", path="bin/Example.dll",
+    ), typed_binders=True)
+    result = schema.to_dict()
+    assert result["axes"]["Configuration/Reset"]["declared"] == ["ByName", "ByPos", "Custom"]
+    assert result["axes"]["Configuration/Reset"]["confidence"] == "static_only"
+    assert result["axes"]["Configuration/ModifyMethod"]["declared"] == ["Prefix", "Suffix"]
+    assert result["axes"]["Configuration/Enabled/@value"]["declared"] == ["False", "True"]
+    assert result["axes"]["Configuration/Count"]["declared"] == []
+    assert result["axes"]["Configuration/Boundary"]["declared"] == ["Empty", "NULL", "Nearest"]
+    assert result["domains"]["Configuration/InputField"]["kind"] == "input_field"
+    assert result["domains"]["Configuration/InputField"]["confidence"] == "static_only"
+
+
+def test_schema_reads_actions_from_runtime_properties(tmp_path):
+    (tmp_path / "bin").mkdir()
+    sample = tmp_path / "Samples" / "action.yxwz"
+    sample.parent.mkdir()
+    sample.write_text(
+        "<AlteryxDocument><Properties><RuntimeProperties><Actions><NoCondition><True>"
+        "<Action><Type>Dynamic</Type><Mapping>Update Cell</Mapping>"
+        "</Action></True></NoCondition></Actions></RuntimeProperties></Properties></AlteryxDocument>",
+        encoding="utf-8",
+    )
+    schema = extract_tool_schema("Action", tmp_path).to_dict()
+    assert schema["axes"]["RuntimeProperties/Actions/Action/Type"] == {
+        "observed": ["Dynamic"], "declared": [], "confidence": "observed_only",
+    }
+    assert "RuntimeProperties/Actions/Action/Mapping" in schema["unresolved_paths"]
+
+
+def test_format_metadata_preserves_direction_defaults_and_engine_constraints():
+    xml = """<FormatSpecificOptions>
+      <InputOptions><Option name="SingleThreadRead" type="bool" defaultValue="False"
+        desc="AMP Only: Force Single-threaded Reading"/></InputOptions>
+      <OutputOptions><Option name="LineEndStyle" type="List" defaultValue="CRLF">
+        <Value name="CRLF"/><Value name="LF"/><Value name="CR"/>
+      </Option></OutputOptions>
+    </FormatSpecificOptions>"""
+    options = parse_format_options(xml)
+    assert options["InputOptions"]["SingleThreadRead"] == {
+        "type": "bool", "default": "False", "declared": ["False", "True"],
+        "confidence": "static_only", "engine": "amp",
+    }
+    assert options["OutputOptions"]["LineEndStyle"]["declared"] == ["CRLF", "LF", "CR"]
 
 
 def test_pairwise_covers_only_declared_domains():

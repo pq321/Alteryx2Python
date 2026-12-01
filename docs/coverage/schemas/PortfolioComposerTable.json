@@ -5,31 +5,59 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "Configuration/ApplyTo": {
+      "observed": [],
+      "declared": [
+        "Both",
+        "Data",
+        "Header"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/BarGraphField": {
       "observed": [
         "Total Sales"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/Field": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/GroupingFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "Configuration/HighPrecedence/@value": {
+      "observed": [],
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PivotMode": {
       "observed": [
@@ -38,80 +66,115 @@
         "PivotVar",
         "VarOverMethod"
       ],
-      "declared": []
+      "declared": [
+        "MethodOverVar",
+        "PivotMethod",
+        "PivotVar",
+        "VarOverMethod"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PivotTableFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PivotTableFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PivotTableFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PivotTableFields/Field/@Places": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PivotTableFields/Field/@Width": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PivotTableFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PivotTableFields/Field/@selected": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "Configuration/RowRule/@value": {
+      "observed": [],
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ShowBarGraph": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ShowBarGraph/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ShowHeader": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ShowHeader/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/StyleRules": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/@Name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/ApplyTo": {
       "observed": [
         "Data"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Field": {
       "observed": [
@@ -121,24 +184,28 @@
         "Value2",
         "ZIP"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Formula": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/HighPrecedence": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/HighPrecedence/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/PrettyName": {
       "observed": [
@@ -151,18 +218,21 @@
         "Value2 Rule 1",
         "ZIP Rule 1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/RowRule": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/RowRule/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/SimpleConst": {
       "observed": [
@@ -172,11 +242,13 @@
         "Douglas County",
         "TOTAL"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/SimpleOp": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/SimpleVar": {
       "observed": [
@@ -185,15 +257,18 @@
         "Location Type",
         "Total Sales"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Style/@BackColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Style/@Font": {
       "observed": [
@@ -201,22 +276,26 @@
         "-IArial",
         "B-Arial"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Style/@Prefix": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Style/@Size": {
       "observed": [
         "10",
         "11"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Style/@TextColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StyleRules/Rule/Test": {
       "observed": [
@@ -224,22 +303,26 @@
         "Formula",
         "Simple"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/@orderChanged": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Alias": {
       "observed": [
@@ -275,7 +358,8 @@
         "Value",
         "ZIP Name"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Alignment": {
       "observed": [
@@ -283,13 +367,15 @@
         "Left",
         "Right"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Borders": {
       "observed": [
         "None"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Places": {
       "observed": [
@@ -299,15 +385,18 @@
         "3",
         "6"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Postfix": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Prefix": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@Width": {
       "observed": [
@@ -318,69 +407,83 @@
         "76",
         "96"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableFields/Field/@selected": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableMode": {
       "observed": [
         "Basic",
         "Pivot"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@AltColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@AutoScale": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@BackColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@BarFormula": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@BarPalette": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@BaseValue": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@BasicColBorder": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@BorderColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@CellPadding": {
       "observed": [
@@ -388,30 +491,35 @@
         "1",
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@ColBorder": {
       "observed": [
         "None"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@ColorMode": {
       "observed": [
         "Single"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@ColumnPadding": {
       "observed": [
         "0",
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@DataColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Font": {
       "observed": [
@@ -426,62 +534,73 @@
         "BIArial Narrow",
         "Verdana"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@HeaderColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Height": {
       "observed": [
         "15"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@LabelBars": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Max": {
       "observed": [
         "100"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Min": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@OutlineBars": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@OutlineColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@RowBorder": {
       "observed": [
         "None",
         "Per Row"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@RowGroup": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Size": {
       "observed": [
@@ -491,18 +610,21 @@
         "8",
         "9"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@TableBorder": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@TextColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TableStyles/Style/@Width": {
       "observed": [
@@ -512,13 +634,24 @@
         "6",
         "9"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "Configuration/Test": {
+      "observed": [],
+      "declared": [
+        "Always",
+        "Formula",
+        "Simple"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Width": {
       "observed": [
         "432"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -537,6 +670,7 @@
     "Samples/en/05 Advanced/07 Create_summary_tables_for_a_report.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
     "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/Plugins/PortfolioPluginsGui.dll",
     "bin/RuntimeData/Macros/Predictive Tools/Field_Summary_Report.yxmc"
   ],
   "engine_bindings": {
@@ -549,6 +683,200 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "63 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/ApplyTo": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/BarGraphField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/HighPrecedence/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PivotMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RowRule/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ShowBarGraph/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ShowHeader/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Test": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerTable"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/GroupingFields",
+    "Configuration/GroupingFields/Field",
+    "Configuration/PivotTableFields",
+    "Configuration/PivotTableFields/Field",
+    "Configuration/ShowBarGraph",
+    "Configuration/ShowHeader",
+    "Configuration/StyleRules",
+    "Configuration/StyleRules/Rule",
+    "Configuration/StyleRules/Rule/HighPrecedence",
+    "Configuration/StyleRules/Rule/RowRule",
+    "Configuration/StyleRules/Rule/Style",
+    "Configuration/TableFields",
+    "Configuration/TableFields/Field",
+    "Configuration/TableStyles",
+    "Configuration/TableStyles/Style"
+  ],
+  "unresolved_paths": [
+    "Configuration/GroupingFields/@orderChanged",
+    "Configuration/GroupingFields/Field/@name",
+    "Configuration/PivotTableFields/@orderChanged",
+    "Configuration/PivotTableFields/Field/@Places",
+    "Configuration/PivotTableFields/Field/@Width",
+    "Configuration/PivotTableFields/Field/@name",
+    "Configuration/PivotTableFields/Field/@selected",
+    "Configuration/StyleRules/Rule/@Name",
+    "Configuration/StyleRules/Rule/ApplyTo",
+    "Configuration/StyleRules/Rule/Field",
+    "Configuration/StyleRules/Rule/Formula",
+    "Configuration/StyleRules/Rule/HighPrecedence/@value",
+    "Configuration/StyleRules/Rule/PrettyName",
+    "Configuration/StyleRules/Rule/RowRule/@value",
+    "Configuration/StyleRules/Rule/SimpleConst",
+    "Configuration/StyleRules/Rule/SimpleOp",
+    "Configuration/StyleRules/Rule/SimpleVar",
+    "Configuration/StyleRules/Rule/Style/@BackColor",
+    "Configuration/StyleRules/Rule/Style/@Font",
+    "Configuration/StyleRules/Rule/Style/@Prefix",
+    "Configuration/StyleRules/Rule/Style/@Size",
+    "Configuration/StyleRules/Rule/Style/@TextColor",
+    "Configuration/StyleRules/Rule/Test",
+    "Configuration/TableFields/@orderChanged",
+    "Configuration/TableFields/Field/@Alias",
+    "Configuration/TableFields/Field/@Alignment",
+    "Configuration/TableFields/Field/@Borders",
+    "Configuration/TableFields/Field/@Places",
+    "Configuration/TableFields/Field/@Postfix",
+    "Configuration/TableFields/Field/@Prefix",
+    "Configuration/TableFields/Field/@Width",
+    "Configuration/TableFields/Field/@name",
+    "Configuration/TableFields/Field/@selected",
+    "Configuration/TableMode",
+    "Configuration/TableStyles/Style/@AltColor",
+    "Configuration/TableStyles/Style/@AutoScale",
+    "Configuration/TableStyles/Style/@BackColor",
+    "Configuration/TableStyles/Style/@BarFormula",
+    "Configuration/TableStyles/Style/@BarPalette",
+    "Configuration/TableStyles/Style/@BaseValue",
+    "Configuration/TableStyles/Style/@BasicColBorder",
+    "Configuration/TableStyles/Style/@BorderColor",
+    "Configuration/TableStyles/Style/@CellPadding",
+    "Configuration/TableStyles/Style/@ColBorder",
+    "Configuration/TableStyles/Style/@ColorMode",
+    "Configuration/TableStyles/Style/@ColumnPadding",
+    "Configuration/TableStyles/Style/@DataColor",
+    "Configuration/TableStyles/Style/@Font",
+    "Configuration/TableStyles/Style/@HeaderColor",
+    "Configuration/TableStyles/Style/@Height",
+    "Configuration/TableStyles/Style/@LabelBars",
+    "Configuration/TableStyles/Style/@Max",
+    "Configuration/TableStyles/Style/@Min",
+    "Configuration/TableStyles/Style/@Name",
+    "Configuration/TableStyles/Style/@OutlineBars",
+    "Configuration/TableStyles/Style/@OutlineColor",
+    "Configuration/TableStyles/Style/@RowBorder",
+    "Configuration/TableStyles/Style/@RowGroup",
+    "Configuration/TableStyles/Style/@Size",
+    "Configuration/TableStyles/Style/@TableBorder",
+    "Configuration/TableStyles/Style/@TextColor",
+    "Configuration/TableStyles/Style/@Width",
+    "Configuration/Width"
+  ],
+  "format_domains": {}
 }

@@ -5,14 +5,16 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Format": {
       "observed": [
         "Mon dd",
         "yyyy-MM-dd"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputFieldName": {
       "observed": [
@@ -26,24 +28,31 @@
         "cutOffDateString",
         "time"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/IsFrom": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/IsFrom/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Language": {
       "observed": [
         "English"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldName": {
       "observed": [
@@ -56,13 +65,15 @@
         "Last save date_New",
         "cutOffDate"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
   "sources": [
     "Samples/en/02 Learn_one_tool_at_a_time/04 Parse/DateTime.yxmd",
     "Samples/en/05 Advanced/05 Download_and_parse_web_data.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/DateTimeNow.yxmc",
     "bin/RuntimeData/Macros/Supporting_Macros/UTCDateTimeConverterMacro.yxmc"
   ],
@@ -76,6 +87,31 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/IsFrom/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DateTime"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/IsFrom"
+  ],
+  "unresolved_paths": [
+    "Configuration/Format",
+    "Configuration/InputFieldName",
+    "Configuration/Language",
+    "Configuration/OutputFieldName"
+  ],
+  "format_domains": {}
 }

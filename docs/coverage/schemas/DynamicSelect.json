@@ -5,25 +5,32 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldTypes": {
       "observed": [
         "Blob",
         "SpatialObj"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Mode": {
       "observed": [
         "FieldTypes",
         "Formula"
       ],
-      "declared": []
+      "declared": [
+        "FieldTypes",
+        "Formula"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -33,6 +40,7 @@
     "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Dynamic_Select.yxmd",
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_RemoveNullFields.yxmc",
     "Samples/en/05 Advanced/03 Convert stock info from XML to a spreadsheet.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Google_Analytics_v5.yxmc",
     "bin/RuntimeData/Macros/Google_Analytics_v6.yxmc",
     "bin/RuntimeData/Macros/Imputation.yxmc",
@@ -54,6 +62,28 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "2 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/Mode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DynamicSelect"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration"
+  ],
+  "unresolved_paths": [
+    "Configuration/Expression",
+    "Configuration/FieldTypes"
+  ],
+  "format_domains": {}
 }

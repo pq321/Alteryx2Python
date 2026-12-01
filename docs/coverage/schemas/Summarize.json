@@ -5,19 +5,23 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Separator": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/@action": {
       "observed": [
@@ -46,38 +50,46 @@
         "Sum",
         "Variance"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/@rename": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/Concat_End": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/Concat_Start": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/Percentile": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/Percentile/@value": {
       "observed": [
         "0.25",
         "0.75"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SummarizeFields/SummarizeField/Separator": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -160,6 +172,24 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "8 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/SummarizeFields",
+    "Configuration/SummarizeFields/SummarizeField",
+    "Configuration/SummarizeFields/SummarizeField/Percentile"
+  ],
+  "unresolved_paths": [
+    "Configuration/Separator",
+    "Configuration/SummarizeFields/SummarizeField/@action",
+    "Configuration/SummarizeFields/SummarizeField/@field",
+    "Configuration/SummarizeFields/SummarizeField/@rename",
+    "Configuration/SummarizeFields/SummarizeField/Concat_End",
+    "Configuration/SummarizeFields/SummarizeField/Concat_Start",
+    "Configuration/SummarizeFields/SummarizeField/Percentile/@value",
+    "Configuration/SummarizeFields/SummarizeField/Separator"
+  ],
+  "format_domains": {}
 }

@@ -5,11 +5,13 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Delimeters": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Delimeters/@value": {
       "observed": [
@@ -17,14 +19,16 @@
         "-",
         "."
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ErrorHandling": {
       "observed": [
         "Ignore",
         "Last"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Field": {
       "observed": [
@@ -49,11 +53,13 @@
         "out",
         "place"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Flags": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Flags/@value": {
       "observed": [
@@ -63,11 +69,13 @@
         "17",
         "32"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NumFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NumFields/@value": {
       "observed": [
@@ -78,7 +86,8 @@
         "3",
         "9"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RootName": {
       "observed": [
@@ -96,7 +105,8 @@
         "daylightKeyDate2",
         "place"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -149,6 +159,22 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "6 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Delimeters",
+    "Configuration/Flags",
+    "Configuration/NumFields"
+  ],
+  "unresolved_paths": [
+    "Configuration/Delimeters/@value",
+    "Configuration/ErrorHandling",
+    "Configuration/Field",
+    "Configuration/Flags/@value",
+    "Configuration/NumFields/@value",
+    "Configuration/RootName"
+  ],
+  "format_domains": {}
 }

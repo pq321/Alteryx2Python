@@ -5,33 +5,42 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo/@locale": {
       "observed": [
         "0",
         "1033"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/SortInfo/Field/@order": {
       "observed": [
         "Ascending",
         "Descending"
       ],
-      "declared": []
+      "declared": [
+        "Ascending",
+        "Descending"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -59,6 +68,7 @@
     "Samples/en/05 Advanced/05 Download_and_parse_web_data.yxmd",
     "Samples/en/05 Advanced/06 Calculate_a_trend_and_sort_data.yxmd",
     "Samples/en/05 Advanced/06 Create_a_report_with_a_chart_and_a_table.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Base64_Encoder.yxmc",
     "bin/RuntimeData/Macros/Google_Analytics.yxmc",
     "bin/RuntimeData/Macros/HeatMap.yxmc",
@@ -94,6 +104,41 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "1 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/SortInfo/Field/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Sort"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SortInfo/Field/@order": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Sort"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/SortInfo",
+    "Configuration/SortInfo/Field"
+  ],
+  "unresolved_paths": [
+    "Configuration/SortInfo/@locale"
+  ],
+  "format_domains": {}
 }

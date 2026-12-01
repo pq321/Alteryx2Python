@@ -5,63 +5,84 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CheckBox_ModifyCase": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CheckBox_ModifyCase/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Checkbox_ReplaceNumericColumns": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Checkbox_ReplaceNumericColumns/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Checkbox_ReplaceStringColumns": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Checkbox_ReplaceStringColumns/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Exceptions": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Exceptions/@value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@selected": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@value": {
       "observed": [
@@ -82,19 +103,23 @@
         "Term",
         "UserID"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Letters": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Letters/@value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ModifyCase": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ModifyCase/@value": {
       "observed": [
@@ -102,190 +127,269 @@
         "title",
         "upper"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Numbers": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Numbers/@value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Punctuations": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Punctuations/@value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveAllWhitespaces": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveAllWhitespaces/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveHTMLTags": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveHTMLTags/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveInvisibleCharacters": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveInvisibleCharacters/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveLeadingAndTrailingWhitespace": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveLeadingAndTrailingWhitespace/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveLetters": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveLetters/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveNullColumns": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveNullColumns/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveNullRows": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveNullRows/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveNumbers": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveNumbers/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemovePunctuation": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemovePunctuation/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RemoveTabsLineBreaksAndDuplicates": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemoveTabsLineBreaksAndDuplicates/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ReplaceWithBlanks": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ReplaceWithBlanks/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ReplaceWithZero": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ReplaceWithZero/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/radioButton_ReplaceBlankswithNulls": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/radioButton_ReplaceBlankswithNulls/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/radioButton_ReplaceNullwithBlanks": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/radioButton_ReplaceNullwithBlanks/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/radioButton_ReplaceNullwithZero": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/radioButton_ReplaceNullwithZero/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/radioButton_ReplaceZerowithNulls": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/radioButton_ReplaceZerowithNulls/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -295,7 +399,8 @@
     "Samples/en/01 Tutorials/03 Blend and Analyze Data/31 Joining Data Sources.yxmd",
     "Samples/en/01 Tutorials/03 Blend and Analyze Data/32 Splitting a String Column.yxmd",
     "Samples/en/01 Tutorials/03 Blend and Analyze Data/33 Analyzing Data Based on a Column.yxmd",
-    "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Data_CleansePro.yxmd"
+    "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Data_CleansePro.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll"
   ],
   "engine_bindings": {
     "AlteryxBasePluginsGui.DataCleansePro.DataCleansePro": {
@@ -307,6 +412,253 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "9 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/CheckBox_ModifyCase/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Checkbox_ReplaceNumericColumns/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Checkbox_ReplaceStringColumns/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveAllWhitespaces/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveHTMLTags/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveInvisibleCharacters/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveLeadingAndTrailingWhitespace/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveLetters/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveNullColumns/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveNullRows/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveNumbers/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemovePunctuation/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RemoveTabsLineBreaksAndDuplicates/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/radioButton_ReplaceBlankswithNulls/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/radioButton_ReplaceNullwithBlanks/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/radioButton_ReplaceNullwithZero/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/radioButton_ReplaceZerowithNulls/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DataCleansePro"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/CheckBox_ModifyCase",
+    "Configuration/Checkbox_ReplaceNumericColumns",
+    "Configuration/Checkbox_ReplaceStringColumns",
+    "Configuration/Exceptions",
+    "Configuration/Fields",
+    "Configuration/Fields/Field",
+    "Configuration/Letters",
+    "Configuration/ModifyCase",
+    "Configuration/Numbers",
+    "Configuration/Punctuations",
+    "Configuration/RemoveAllWhitespaces",
+    "Configuration/RemoveHTMLTags",
+    "Configuration/RemoveInvisibleCharacters",
+    "Configuration/RemoveLeadingAndTrailingWhitespace",
+    "Configuration/RemoveLetters",
+    "Configuration/RemoveNullColumns",
+    "Configuration/RemoveNullRows",
+    "Configuration/RemoveNumbers",
+    "Configuration/RemovePunctuation",
+    "Configuration/RemoveTabsLineBreaksAndDuplicates",
+    "Configuration/ReplaceWithBlanks",
+    "Configuration/ReplaceWithZero",
+    "Configuration/radioButton_ReplaceBlankswithNulls",
+    "Configuration/radioButton_ReplaceNullwithBlanks",
+    "Configuration/radioButton_ReplaceNullwithZero",
+    "Configuration/radioButton_ReplaceZerowithNulls"
+  ],
+  "unresolved_paths": [
+    "Configuration/Exceptions/@value",
+    "Configuration/Fields/Field/@selected",
+    "Configuration/Fields/Field/@value",
+    "Configuration/Letters/@value",
+    "Configuration/ModifyCase/@value",
+    "Configuration/Numbers/@value",
+    "Configuration/Punctuations/@value",
+    "Configuration/ReplaceWithBlanks/@value",
+    "Configuration/ReplaceWithZero/@value"
+  ],
+  "format_domains": {}
 }

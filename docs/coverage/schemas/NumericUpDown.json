@@ -5,7 +5,265 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Decimals": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Decimals/@value": {
+      "observed": [
+        "0",
+        "1",
+        "2",
+        "5"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Default": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Default/@value": {
+      "observed": [
+        "0",
+        "0.2",
+        "0.5",
+        "1",
+        "10",
+        "100",
+        "1000",
+        "15",
+        "16",
+        "1834.41",
+        "2",
+        "25",
+        "250000",
+        "3",
+        "33",
+        "34",
+        "360",
+        "458676342",
+        "5",
+        "50",
+        "5000",
+        "8"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Adjust the value to a number between 0 and 100",
+        "Buffer Size",
+        "Estimation sample percent",
+        "Fraction of Outliers to Drop",
+        "Future Value",
+        "Grid Size",
+        "Loan Amount",
+        "Maximum Distance",
+        "Minimum Relevant Distance",
+        "Null Competitor Distance",
+        "Number of Locations to Add",
+        "Number of Payments",
+        "Number of Records",
+        "Number of Wedges",
+        "Over Sample Multiplier",
+        "Payment",
+        "Percent of Records",
+        "Radius Size",
+        "Random Seed",
+        "Random seed",
+        "The number of periods before the end date to include in the data",
+        "Validation sample percent",
+        "Value to convert"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Increment": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Increment/@value": {
+      "observed": [
+        "0.01",
+        "0.1",
+        "0.25",
+        "0.5",
+        "1",
+        "1000",
+        "10000",
+        "1097",
+        "5",
+        "50"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Maximum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Maximum/@value": {
+      "observed": [
+        "1",
+        "10",
+        "100",
+        "1000",
+        "10000",
+        "100000",
+        "1000000",
+        "100000000",
+        "1000000000",
+        "1E+19",
+        "1E+20",
+        "700",
+        "9",
+        "99"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Minimum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Minimum/@value": {
+      "observed": [
+        "-1000",
+        "-100000000",
+        "-1E+19",
+        "0",
+        "0.1",
+        "1",
+        "2"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "Buffer Size",
+        "Desired_Pct",
+        "Exponent",
+        "FutureValue",
+        "GridSize",
+        "InputValueFinancial",
+        "InputValueLength",
+        "InputValueTemperature",
+        "InputValueVolume",
+        "InputValueWeight",
+        "IntRate",
+        "LoanAmount",
+        "MaxDistance",
+        "MinRelDist",
+        "NNumber",
+        "NPercent",
+        "NullCompetitorDist",
+        "NumNewLocations",
+        "NumPayments",
+        "NumWedges",
+        "Numeric Up Down Radius Size",
+        "OutlierDropFactor",
+        "OverSample",
+        "Payment",
+        "Seed",
+        "Trade Area1",
+        "Trade Area2",
+        "end-periods.periods",
+        "estimation pct",
+        "max_results",
+        "rand seed",
+        "start-periods.periods",
+        "start_indx",
+        "updown User Replace Value",
+        "updown User Replace With Value",
+        "validation pct"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "105",
+        "106",
+        "107",
+        "12",
+        "151",
+        "152",
+        "153",
+        "154",
+        "156",
+        "166",
+        "170",
+        "197",
+        "2",
+        "203",
+        "23",
+        "24",
+        "26",
+        "263",
+        "265",
+        "27",
+        "28",
+        "298",
+        "300",
+        "36",
+        "43",
+        "44",
+        "442",
+        "443",
+        "444",
+        "445",
+        "45",
+        "51",
+        "528",
+        "529",
+        "53",
+        "54",
+        "55",
+        "56",
+        "57",
+        "59",
+        "61",
+        "64",
+        "66",
+        "70",
+        "73",
+        "76",
+        "79",
+        "82",
+        "92",
+        "93",
+        "95"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "NumericUpDown"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -43,6 +301,29 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "10 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/Decimals",
+    "RuntimeProperties/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Increment",
+    "RuntimeProperties/Questions/Question/Maximum",
+    "RuntimeProperties/Questions/Question/Minimum",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/Decimals/@value",
+    "RuntimeProperties/Questions/Question/Default/@value",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Increment/@value",
+    "RuntimeProperties/Questions/Question/Maximum/@value",
+    "RuntimeProperties/Questions/Question/Minimum/@value",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

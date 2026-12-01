@@ -5,15 +5,18 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BG_Image": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FillColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FillColor/@b": {
       "observed": [
@@ -50,7 +53,8 @@
         "82",
         "85"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FillColor/@g": {
       "observed": [
@@ -86,11 +90,13 @@
         "75",
         "82"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FillColor/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FillColor/@r": {
       "observed": [
@@ -124,15 +130,18 @@
         "82",
         "95"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Font": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Font/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Font/@size": {
       "observed": [
@@ -153,7 +162,8 @@
         "9",
         "9.75"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Font/@style": {
       "observed": [
@@ -163,11 +173,13 @@
         "4",
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Justification": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Justification/@Justification": {
       "observed": [
@@ -181,11 +193,13 @@
         "7",
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Shape": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Shape/@shape": {
       "observed": [
@@ -194,7 +208,8 @@
         "2",
         "3"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Text": {
       "observed": [
@@ -1054,11 +1069,13 @@
         "optionaly buffer results",
         "relationshipID"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextColor/@b": {
       "observed": [
@@ -1073,7 +1090,8 @@
         "229",
         "243"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextColor/@g": {
       "observed": [
@@ -1088,11 +1106,13 @@
         "229",
         "243"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextColor/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextColor/@r": {
       "observed": [
@@ -1106,7 +1126,8 @@
         "243",
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -1376,6 +1397,33 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "15 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/FillColor",
+    "Configuration/Font",
+    "Configuration/Justification",
+    "Configuration/Shape",
+    "Configuration/TextColor"
+  ],
+  "unresolved_paths": [
+    "Configuration/BG_Image",
+    "Configuration/FillColor/@b",
+    "Configuration/FillColor/@g",
+    "Configuration/FillColor/@name",
+    "Configuration/FillColor/@r",
+    "Configuration/Font/@name",
+    "Configuration/Font/@size",
+    "Configuration/Font/@style",
+    "Configuration/Justification/@Justification",
+    "Configuration/Shape/@shape",
+    "Configuration/Text",
+    "Configuration/TextColor/@b",
+    "Configuration/TextColor/@g",
+    "Configuration/TextColor/@name",
+    "Configuration/TextColor/@r"
+  ],
+  "format_domains": {}
 }

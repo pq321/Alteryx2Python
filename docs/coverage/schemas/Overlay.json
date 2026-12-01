@@ -5,95 +5,117 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Field_Base": {
       "observed": [
         "Map"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_LC": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_LL": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_LR": {
       "observed": [
         "Legend"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_MC": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_ML": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_MR": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_TC": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_TL": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_TR": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Padding": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Padding/@Bottom": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Padding/@Left": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Padding/@Right": {
       "observed": [
         "0",
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Padding/@Top": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PreserveSourceFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PreserveSourceFields/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
   "sources": [
-    "Samples/en/05 Advanced/01 Build_an_App/05 View_FEMA_housing_data.yxwz"
+    "Samples/en/05 Advanced/01 Build_an_App/05 View_FEMA_housing_data.yxwz",
+    "bin/Plugins/PortfolioPluginsGui.dll"
   ],
   "engine_bindings": {
     "PortfolioPluginsGui.ComposerOverlay.Overlay": {
@@ -105,6 +127,152 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/Field_Base": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_LC": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_LL": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_LR": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_MC": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_ML": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_MR": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_TC": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_TL": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_TR": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PreserveSourceFields/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerOverlay"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Padding",
+    "Configuration/PreserveSourceFields"
+  ],
+  "unresolved_paths": [
+    "Configuration/Padding/@Bottom",
+    "Configuration/Padding/@Left",
+    "Configuration/Padding/@Right",
+    "Configuration/Padding/@Top"
+  ],
+  "format_domains": {}
 }

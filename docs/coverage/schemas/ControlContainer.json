@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Caption": {
       "observed": [
@@ -20,59 +21,70 @@
         "Run if Y",
         "Second"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Disabled": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Disabled/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Folded": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Folded/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@BorderColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@FillColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@Margin": {
       "observed": [
         "10",
         "25"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@TextColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Style/@Transparency": {
       "observed": [
         "1",
         "25"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -89,6 +101,24 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "8 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Disabled",
+    "Configuration/Folded",
+    "Configuration/Style"
+  ],
+  "unresolved_paths": [
+    "Configuration/Caption",
+    "Configuration/Disabled/@value",
+    "Configuration/Folded/@value",
+    "Configuration/Style/@BorderColor",
+    "Configuration/Style/@FillColor",
+    "Configuration/Style/@Margin",
+    "Configuration/Style/@TextColor",
+    "Configuration/Style/@Transparency"
+  ],
+  "format_domains": {}
 }

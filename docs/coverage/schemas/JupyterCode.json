@@ -5,19 +5,22 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/AssetManaged": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultVenv": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GuidDir": {
       "observed": [
@@ -28,7 +31,8 @@
         "acedabd6-6358-4621-bd29-041ec287568e",
         "f5b32f13-3853-43c8-b473-c848f25a07cf"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JupyterGuidDir": {
       "observed": [
@@ -39,49 +43,58 @@
         "f53389a0aefb0e5615d710a15e7e763f",
         "f6e79795e04607c4e3ecce3e4b7cc751"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JupyterProduction": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LastExecutedByEngineVersion": {
       "observed": [
         "2022.1.0.62859"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Notebook": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Port": {
       "observed": [
         "52165",
         "61870"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/WorkflowName": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/productionModeScript": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/specialCellMetadata": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/vEnvName": {
       "observed": [
         "designerbasetools_venv"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -149,6 +162,25 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "12 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration"
+  ],
+  "unresolved_paths": [
+    "Configuration/AssetManaged",
+    "Configuration/DefaultVenv",
+    "Configuration/GuidDir",
+    "Configuration/JupyterGuidDir",
+    "Configuration/JupyterProduction",
+    "Configuration/LastExecutedByEngineVersion",
+    "Configuration/Notebook",
+    "Configuration/Port",
+    "Configuration/WorkflowName",
+    "Configuration/productionModeScript",
+    "Configuration/specialCellMetadata",
+    "Configuration/vEnvName"
+  ],
+  "format_domains": {}
 }

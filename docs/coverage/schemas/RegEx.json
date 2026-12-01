@@ -5,18 +5,21 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CaseInsensitve": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CaseInsensitve/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Field": {
       "observed": [
@@ -38,21 +41,25 @@
         "new",
         "utf8_bin_val"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Match": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Match/ErrorUnmatched": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Match/ErrorUnmatched/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Match/Field": {
       "observed": [
@@ -76,7 +83,8 @@
         "YES_NO",
         "has_zip4"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Method": {
       "observed": [
@@ -85,19 +93,28 @@
         "ParseSimple",
         "Replace"
       ],
-      "declared": []
+      "declared": [
+        "Match",
+        "ParseComplex",
+        "ParseSimple",
+        "Replace"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ParseComplex": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseComplex/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseComplex/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseComplex/Field/@size": {
       "observed": [
@@ -116,7 +133,8 @@
         "64",
         "No Marked Groups Found"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseComplex/Field/@type": {
       "observed": [
@@ -126,22 +144,30 @@
         "V_String",
         "V_WString"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseSimple": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseSimple/ErrorHandling": {
       "observed": [
         "Ignore",
         "Warn"
       ],
-      "declared": []
+      "declared": [
+        "Error",
+        "Ignore",
+        "Warn"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ParseSimple/NumFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseSimple/NumFields/@value": {
       "observed": [
@@ -150,7 +176,8 @@
         "3",
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseSimple/RootName": {
       "observed": [
@@ -170,45 +197,54 @@
         "Value",
         "new"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseSimple/SplitToRows": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ParseSimple/SplitToRows/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RegExExpression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RegExExpression/@value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Replace": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Replace/@expression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Replace/CopyUnmatched": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Replace/CopyUnmatched/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -239,7 +275,16 @@
     "Samples/en/05 Advanced/01 Build_an_App/14 Find a file in a directory.yxwz",
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/BatchMacro_IndividualToolCount.yxmc",
     "Samples/en/05 Advanced/03 Convert stock info from XML to a spreadsheet.yxmd",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.de.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.es.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.fr.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.it.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.ja.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.pt.yxlang",
     "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.xml",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.xx.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.RegEx.RegEx/AlteryxBasePluginsGui.RegEx.RegExConfig.zh.yxlang",
+    "bin/HtmlPlugins/_buildDist/static/js/4.ff34b967.chunk.js",
     "bin/RuntimeData/Macros/Base64_Encoder.yxmc",
     "bin/RuntimeData/Macros/Legend_Splitter.yxmc",
     "bin/RuntimeData/Macros/SelectRecords.yxmc",
@@ -260,6 +305,62 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "13 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/Method": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/4.ff34b967.chunk.js",
+          "sha256": "05d07c23e06fde6659f5c9570e02d85cb0567ccf7f6acf1c385049055ac59e29",
+          "symbol": "Method"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ParseSimple/ErrorHandling": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/4.ff34b967.chunk.js",
+          "sha256": "05d07c23e06fde6659f5c9570e02d85cb0567ccf7f6acf1c385049055ac59e29",
+          "symbol": "ParseSimple/ErrorHandling"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/CaseInsensitve",
+    "Configuration/Match",
+    "Configuration/Match/ErrorUnmatched",
+    "Configuration/ParseComplex",
+    "Configuration/ParseComplex/Field",
+    "Configuration/ParseSimple",
+    "Configuration/ParseSimple/NumFields",
+    "Configuration/ParseSimple/SplitToRows",
+    "Configuration/RegExExpression",
+    "Configuration/Replace",
+    "Configuration/Replace/CopyUnmatched"
+  ],
+  "unresolved_paths": [
+    "Configuration/CaseInsensitve/@value",
+    "Configuration/Field",
+    "Configuration/Match/ErrorUnmatched/@value",
+    "Configuration/Match/Field",
+    "Configuration/ParseComplex/Field/@field",
+    "Configuration/ParseComplex/Field/@size",
+    "Configuration/ParseComplex/Field/@type",
+    "Configuration/ParseSimple/NumFields/@value",
+    "Configuration/ParseSimple/RootName",
+    "Configuration/ParseSimple/SplitToRows/@value",
+    "Configuration/RegExExpression/@value",
+    "Configuration/Replace/@expression",
+    "Configuration/Replace/CopyUnmatched/@value"
+  ],
+  "format_domains": {}
 }

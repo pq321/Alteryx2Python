@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -13,75 +14,94 @@
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/checkbox Impute Indicator": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/checkbox Imputed Values Separate Field": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/listbox Select Incoming Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/radio Mean": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/radio Median": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/radio Mode": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/radio Null Value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/radio User Specified Replace From Value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/radio User Specified Replace With Value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/updown User Replace Value": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/updown User Replace With Value": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -101,7 +121,12 @@
         "node_id": "6",
         "minimum": "",
         "maximum": "",
-        "description": "Fields to impute"
+        "description": "Fields to impute",
+        "list_format": [
+          "\"",
+          "\",\"",
+          "\""
+        ]
       },
       {
         "name": "radio Null Value",
@@ -112,7 +137,8 @@
         "node_id": "33",
         "minimum": "",
         "maximum": "",
-        "description": "Null()"
+        "description": "Null()",
+        "list_format": null
       },
       {
         "name": "radio User Specified Replace From Value",
@@ -123,7 +149,8 @@
         "node_id": "34",
         "minimum": "",
         "maximum": "",
-        "description": "User specified value"
+        "description": "User specified value",
+        "list_format": null
       },
       {
         "name": "updown User Replace Value",
@@ -134,7 +161,8 @@
         "node_id": "36",
         "minimum": "-100000000",
         "maximum": "100000000",
-        "description": ""
+        "description": "",
+        "list_format": null
       },
       {
         "name": "radio Mean",
@@ -145,7 +173,8 @@
         "node_id": "49",
         "minimum": "",
         "maximum": "",
-        "description": "Average"
+        "description": "Average",
+        "list_format": null
       },
       {
         "name": "radio Median",
@@ -156,7 +185,8 @@
         "node_id": "50",
         "minimum": "",
         "maximum": "",
-        "description": "Median"
+        "description": "Median",
+        "list_format": null
       },
       {
         "name": "radio Mode",
@@ -167,7 +197,8 @@
         "node_id": "51",
         "minimum": "",
         "maximum": "",
-        "description": "Mode"
+        "description": "Mode",
+        "list_format": null
       },
       {
         "name": "radio User Specified Replace With Value",
@@ -178,7 +209,8 @@
         "node_id": "77",
         "minimum": "",
         "maximum": "",
-        "description": "User specified value"
+        "description": "User specified value",
+        "list_format": null
       },
       {
         "name": "updown User Replace With Value",
@@ -189,7 +221,8 @@
         "node_id": "76",
         "minimum": "0",
         "maximum": "1E+20",
-        "description": ""
+        "description": "",
+        "list_format": null
       },
       {
         "name": "checkbox Impute Indicator",
@@ -200,7 +233,8 @@
         "node_id": "97",
         "minimum": "",
         "maximum": "",
-        "description": "Include imputed value indicator field"
+        "description": "Include imputed value indicator field",
+        "list_format": null
       },
       {
         "name": "checkbox Imputed Values Separate Field",
@@ -211,7 +245,8 @@
         "node_id": "98",
         "minimum": "",
         "maximum": "",
-        "description": "Output imputed values as a separate field"
+        "description": "Output imputed values as a separate field",
+        "list_format": null
       }
     ]
   },
@@ -270,6 +305,46 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "11 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Questions/checkbox Impute Indicator": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Imputation_v3.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/checkbox Imputed Values Separate Field": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Imputation_v3.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/listbox Select Incoming Fields",
+    "Questions/radio Mean",
+    "Questions/radio Median",
+    "Questions/radio Mode",
+    "Questions/radio Null Value",
+    "Questions/radio User Specified Replace From Value",
+    "Questions/radio User Specified Replace With Value",
+    "Questions/updown User Replace Value",
+    "Questions/updown User Replace With Value"
+  ],
+  "format_domains": {}
 }

@@ -5,23 +5,28 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FormulaFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FormulaFields/FormulaField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FormulaFields/FormulaField/@expression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FormulaFields/FormulaField/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FormulaFields/FormulaField/@size": {
       "observed": [
@@ -76,7 +81,8 @@
         "99999",
         "9999999"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FormulaFields/FormulaField/@type": {
       "observed": [
@@ -95,7 +101,8 @@
         "V_String",
         "V_WString"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -234,6 +241,19 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/FormulaFields",
+    "Configuration/FormulaFields/FormulaField"
+  ],
+  "unresolved_paths": [
+    "Configuration/FormulaFields/FormulaField/@expression",
+    "Configuration/FormulaFields/FormulaField/@field",
+    "Configuration/FormulaFields/FormulaField/@size",
+    "Configuration/FormulaFields/FormulaField/@type"
+  ],
+  "format_domains": {}
 }

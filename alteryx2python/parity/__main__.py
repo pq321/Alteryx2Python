@@ -25,8 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     inventory = commands.add_parser("inventory")
     inventory.add_argument(
-        "--output", type=Path, default=Path("docs/tools/official_inventory.json")
+        "--output", type=Path
     )
+    inventory.add_argument("--alteryx-dir", type=Path, help="Inventory the installed Designer instead of the current online list")
     coverage = commands.add_parser("coverage")
     coverage.add_argument(
         "--inventory", type=Path, default=Path("docs/tools/official_inventory.json")
@@ -106,9 +107,13 @@ def main(argv: list[str] | None = None) -> int:
     matrix.add_argument("--limit", type=int)
     schema_sync = commands.add_parser("schema-sync", help="Inventory installed configuration definitions")
     schema_sync.add_argument("--alteryx-dir", type=Path, default=Path("D:/Alteryx"))
-    schema_sync.add_argument("--output-dir", type=Path, default=Path("docs/coverage/schemas"))
+    schema_sync.add_argument("--output-dir", type=Path)
     schema_sync.add_argument("--tool")
-    schema_sync.add_argument("--historical-csv", type=Path)
+    schema_sync.add_argument("--all-installed", action="store_true", help="Extract schemas for the full installed catalog")
+    schema_ledger = schema_sync.add_mutually_exclusive_group()
+    schema_ledger.add_argument("--historical-csv", type=Path)
+    schema_ledger.add_argument("--refresh-ledger", action="store_true",
+                               help="Refresh schema rows while preserving existing cases and receipts")
     check_tool = commands.add_parser("check-tool", help="Check explicit configuration fixtures with strict compilation")
     check_tool.add_argument("tool")
     check_tool.add_argument("--cases", type=Path)
@@ -152,7 +157,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "schema-sync":
             from .schema_registry import sync_schemas
 
-            report = sync_schemas(args.alteryx_dir, args.output_dir, tool_type=args.tool)
+            installed = None
+            if args.all_installed:
+                from .installed_inventory import installed_inventory
+
+                installed = installed_inventory(args.alteryx_dir)
+            if args.output_dir is None:
+                args.output_dir = Path("reports/installed-contracts/schemas" if installed else "docs/coverage/schemas")
+            report = sync_schemas(args.alteryx_dir, args.output_dir, tool_type=args.tool, installed=installed)
+            if installed and args.tool is None:
+                from .installed_contracts import summarize_installed_contracts
+
+                kinds = {row["tool_type"] for row in installed["tools"]}
+                report.update(summarize_installed_contracts(installed, args.output_dir, tool_types=kinds))
             if args.historical_csv:
                 from .ledger import sync_ledger_from_schemas
 
@@ -160,6 +177,10 @@ def main(argv: list[str] | None = None) -> int:
                     args.output_dir.parent,
                     historical_csv=args.historical_csv.read_text(encoding="utf-8-sig"),
                 )
+            elif args.refresh_ledger:
+                from .ledger import refresh_schema_ledger
+
+                report["ledger"] = refresh_schema_ledger(args.output_dir.parent)
             print(json.dumps(report, ensure_ascii=False))
             return int(bool(report["unresolved_tools"]))
         if args.command == "prepare-record-id-demo":
@@ -223,9 +244,18 @@ def main(argv: list[str] | None = None) -> int:
                 else 0
             )
         if args.command == "inventory":
-            result = refresh_inventory(args.output)
+            if args.alteryx_dir is not None:
+                from .installed_inventory import installed_inventory
+
+                result = installed_inventory(args.alteryx_dir)
+                output = args.output or Path("reports/installed-contracts/inventory.json")
+                output.parent.mkdir(parents=True, exist_ok=True)
+                write_json(output, result)
+            else:
+                output = args.output or Path("docs/tools/official_inventory.json")
+                result = refresh_inventory(output)
             print(
-                json.dumps({"tools": len(result["tools"]), "output": str(args.output)})
+                json.dumps({"tools": len(result["tools"]), "output": str(output)})
             )
             return 0
         if args.command == "coverage":

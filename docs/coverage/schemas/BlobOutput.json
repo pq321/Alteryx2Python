@@ -5,34 +5,45 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BlobField": {
       "observed": [
         "Blob"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/FileName": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ModifyFilename_Field": {
       "observed": [
         "FileName"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ModifyMethod": {
       "observed": [
         "FileName"
       ],
-      "declared": []
+      "declared": [
+        "FileName",
+        "Path",
+        "Prefix",
+        "Suffix"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
   "sources": [
-    "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Blob_Output.yxmd"
+    "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Blob_Output.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll"
   ],
   "engine_bindings": {
     "AlteryxBasePluginsGui.BlobOutput.BlobOutput": {
@@ -43,7 +54,60 @@
   },
   "macro_questions": {},
   "macro_actions": {},
-  "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+  "unresolved": [],
+  "domains": {
+    "Configuration/BlobField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobOutput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/FileName": {
+      "kind": "file_path",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobOutput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyFilename_Field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobOutput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyMethod": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.BlobOutput"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration"
+  ],
+  "unresolved_paths": [],
+  "format_domains": {}
 }

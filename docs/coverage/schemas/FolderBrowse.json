@@ -5,7 +5,49 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Select directory to read list of files",
+        "Specify the directory to search."
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "Directory to search"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "20",
+        "3",
+        "73"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "FolderBrowse"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -18,6 +60,19 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "5 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

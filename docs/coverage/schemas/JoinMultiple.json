@@ -5,126 +5,161 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CartesianMode": {
       "observed": [
         "Error"
       ],
-      "declared": []
+      "declared": [
+        "Allow",
+        "Error",
+        "Warn"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/JoinByRecPos": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JoinByRecPos/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/JoinFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JoinFields/JoinInfo": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JoinFields/JoinInfo/@connection": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JoinFields/JoinInfo/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/JoinFields/JoinInfo/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputJoinOnly": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputJoinOnly/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/SelectConfiguration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/@outputConnection": {
       "observed": [
         "Output"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/CommaDecimal": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/CommaDecimal/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/OrderChanged": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/OrderChanged/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@rename": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@selected": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@size": {
       "observed": [
         "1500"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@type": {
       "observed": [
         "V_String",
         "V_WString"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -141,6 +176,7 @@
     "Samples/en/05 Advanced/07 Create_summary_tables_for_a_report.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
     "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Cleanse.yxmc",
     "bin/RuntimeData/Macros/Google_Analytics.yxmc",
     "bin/RuntimeData/Macros/Google_Analytics_v5.yxmc",
@@ -162,6 +198,71 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "10 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/CartesianMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.JoinMultiple"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/JoinByRecPos/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.JoinMultiple"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputJoinOnly/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.JoinMultiple"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/JoinByRecPos",
+    "Configuration/JoinFields",
+    "Configuration/JoinFields/JoinInfo",
+    "Configuration/JoinFields/JoinInfo/Field",
+    "Configuration/OutputJoinOnly",
+    "Configuration/SelectConfiguration",
+    "Configuration/SelectConfiguration/Configuration",
+    "Configuration/SelectConfiguration/Configuration/CommaDecimal",
+    "Configuration/SelectConfiguration/Configuration/OrderChanged",
+    "Configuration/SelectConfiguration/Configuration/SelectFields",
+    "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField"
+  ],
+  "unresolved_paths": [
+    "Configuration/JoinFields/JoinInfo/@connection",
+    "Configuration/JoinFields/JoinInfo/Field/@field",
+    "Configuration/SelectConfiguration/Configuration/@outputConnection",
+    "Configuration/SelectConfiguration/Configuration/CommaDecimal/@value",
+    "Configuration/SelectConfiguration/Configuration/OrderChanged/@value",
+    "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@field",
+    "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@rename",
+    "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@selected",
+    "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@size",
+    "Configuration/SelectConfiguration/Configuration/SelectFields/SelectField/@type"
+  ],
+  "format_domains": {}
 }

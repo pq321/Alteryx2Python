@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Abbrev": {
       "observed": [
@@ -22,45 +23,54 @@
         "S",
         "c"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration/File": {
       "observed": [
         "M1Template.yxdb"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration/File/@FileFormat": {
       "observed": [
         "19"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration/File/@OutputFileName": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration/File/@RecordLimit": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration/File/@SearchSubDirs": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileInput/Configuration/FormatSpecificOptions": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Name": {
       "observed": [
@@ -106,53 +116,70 @@
         "Supply",
         "SupplyLocations"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Optional": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Optional/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ShowFieldMap": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ShowFieldMap/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/TextInput": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextInput/Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextInput/Configuration/Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextInput/Configuration/Fields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextInput/Configuration/Fields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextInput/Configuration/NumRows": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TextInput/Configuration/NumRows/@value": {
       "observed": [
@@ -177,18 +204,162 @@
         "6",
         "7"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UseFileInput": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UseFileInput/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Competitor Locations",
+        "Customers",
+        "Demand",
+        "Demand Locations",
+        "Demand Surface",
+        "DemandSurface",
+        "Detail After",
+        "Detail Before",
+        "Existing Locations",
+        "Field Input",
+        "Field Selection",
+        "Fields",
+        "Input",
+        "Input Fields",
+        "Input1",
+        "Input8",
+        "New",
+        "NewLocations",
+        "Potential Locations",
+        "Report Layout",
+        "Stores",
+        "Supply",
+        "SupplyLocations"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "Competitor Locations",
+        "Customers",
+        "Demand",
+        "Demand Locations",
+        "Demand Surface",
+        "DemandSurface",
+        "Detail After",
+        "Detail Before",
+        "Existing Locations",
+        "Field Input",
+        "Field Selection",
+        "Fields",
+        "Input",
+        "Input Fields",
+        "Input1",
+        "Input8",
+        "New",
+        "NewLocations",
+        "Potential Locations",
+        "Report Layout",
+        "Stores",
+        "Supply",
+        "SupplyLocations"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "101",
+        "103",
+        "11",
+        "111",
+        "113",
+        "115",
+        "120",
+        "122",
+        "125",
+        "14",
+        "15",
+        "159",
+        "161",
+        "163",
+        "165",
+        "17",
+        "19",
+        "2",
+        "210",
+        "223",
+        "24",
+        "25",
+        "26",
+        "270",
+        "28",
+        "3",
+        "314",
+        "316",
+        "318",
+        "32",
+        "320",
+        "36",
+        "4",
+        "41",
+        "43",
+        "446",
+        "449",
+        "451",
+        "47",
+        "5",
+        "50",
+        "52",
+        "53",
+        "537",
+        "56",
+        "58",
+        "59",
+        "6",
+        "61",
+        "62",
+        "63",
+        "65",
+        "7",
+        "74",
+        "75",
+        "82",
+        "99"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "MacroInput"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -207,6 +378,7 @@
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_MinDistanceOptimizer.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_MinimizeDistance.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_RemoveNullFields.yxmc",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Base64_Encoder.yxmc",
     "bin/RuntimeData/Macros/Cleanse.yxmc",
     "bin/RuntimeData/Macros/CountRecords.yxmc",
@@ -269,6 +441,77 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "14 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/Optional/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MacroInput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ShowFieldMap/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MacroInput"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/UseFileInput/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MacroInput"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/FileInput",
+    "Configuration/FileInput/Configuration",
+    "Configuration/FileInput/Configuration/File",
+    "Configuration/Optional",
+    "Configuration/ShowFieldMap",
+    "Configuration/TextInput",
+    "Configuration/TextInput/Configuration",
+    "Configuration/TextInput/Configuration/Fields",
+    "Configuration/TextInput/Configuration/Fields/Field",
+    "Configuration/TextInput/Configuration/NumRows",
+    "Configuration/UseFileInput",
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration/Abbrev",
+    "Configuration/FileInput/Configuration/File",
+    "Configuration/FileInput/Configuration/File/@FileFormat",
+    "Configuration/FileInput/Configuration/File/@OutputFileName",
+    "Configuration/FileInput/Configuration/File/@RecordLimit",
+    "Configuration/FileInput/Configuration/File/@SearchSubDirs",
+    "Configuration/FileInput/Configuration/FormatSpecificOptions",
+    "Configuration/Name",
+    "Configuration/TextInput/Configuration/Fields/Field/@name",
+    "Configuration/TextInput/Configuration/NumRows/@value",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

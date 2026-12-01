@@ -5,7 +5,146 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/DW2_FieldMap": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/DW2_FieldMap/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/DW2_SpatialOnly": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/DW2_SpatialOnly/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Browse to a .yxdb file",
+        "Browse to a file",
+        "Browse to a file with spatial objects",
+        "Browse to a save location and select a file type",
+        "Browse to an input file",
+        "File to find",
+        "Specify location for output results",
+        "Specify the Customer File",
+        "Specify the Store File",
+        "Specify the data file to find",
+        "Specify the location for the parsed file",
+        "Specify the location for your output file.",
+        "Specify the location of your input file"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/FileSpec": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/InputToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/InputToolId/@value": {
+      "observed": [
+        "-1",
+        "1",
+        "16",
+        "2"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Mode": {
+      "observed": [
+        "Composer",
+        "DW2",
+        "FileSpec"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "Customer File",
+        "File to find",
+        "ImageFile",
+        "Store File"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/SaveAs": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/SaveAs/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "2",
+        "23",
+        "30",
+        "31",
+        "32",
+        "37",
+        "4",
+        "43",
+        "49",
+        "526",
+        "538",
+        "59",
+        "6",
+        "72",
+        "80",
+        "89",
+        "90",
+        "93"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "FileBrowse"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -27,6 +166,29 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "11 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/DW2_FieldMap",
+    "RuntimeProperties/Questions/Question/DW2_SpatialOnly",
+    "RuntimeProperties/Questions/Question/InputToolId",
+    "RuntimeProperties/Questions/Question/SaveAs",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/DW2_FieldMap/@value",
+    "RuntimeProperties/Questions/Question/DW2_SpatialOnly/@value",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/FileSpec",
+    "RuntimeProperties/Questions/Question/InputToolId/@value",
+    "RuntimeProperties/Questions/Question/Mode",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/SaveAs/@value",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

@@ -5,36 +5,45 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/CopyrightText": {
       "observed": [
         "© [CurrentYear] Alteryx, Inc.  All rights reserved. Alteryx is a registered trademark of Alteryx, Inc."
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/InfoText": {
       "observed": [
         "Alteryx, Inc. - info@alteryx.com - <Link www.alteryx.com|www.alteryx.com>  - 888 836 4274"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/PageNumbers": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -60,7 +69,8 @@
         "node_id": "53",
         "minimum": "",
         "maximum": "",
-        "description": "Copyright text:"
+        "description": "Copyright text:",
+        "list_format": null
       },
       {
         "name": "InfoText",
@@ -71,7 +81,8 @@
         "node_id": "55",
         "minimum": "",
         "maximum": "",
-        "description": "Information text: (Will be shown on the bottom line of the footer, left aligned.)"
+        "description": "Information text: (Will be shown on the bottom line of the footer, left aligned.)",
+        "list_format": null
       },
       {
         "name": "PageNumbers",
@@ -82,7 +93,8 @@
         "node_id": "56",
         "minimum": "",
         "maximum": "",
-        "description": "Include page numbers. (Will be shown on the bottom line of the footer, right aligned.)"
+        "description": "Include page numbers. (Will be shown on the bottom line of the footer, right aligned.)",
+        "list_format": null
       }
     ]
   },
@@ -106,6 +118,29 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Questions/PageNumbers": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/FooterMacro.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/CopyrightText",
+    "Questions/InfoText"
+  ],
+  "format_domains": {}
 }

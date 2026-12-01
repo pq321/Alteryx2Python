@@ -5,18 +5,24 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BatchMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BatchMode/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/DataField": {
       "observed": [
@@ -28,234 +34,320 @@
         "Text",
         "Value"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/DefaultStyles": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style/@FontName": {
       "observed": [
         "Arial",
         "Verdana"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style/@FontSize": {
       "observed": [
         "14"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style/@ForeColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style/@Justify": {
       "observed": [
         "Left"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style/@Locale": {
       "observed": [
         "1033"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DefaultStyles/Style/@Name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/EmbedDependencies": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/EmbedDependencies/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/FilenameModifier": {
       "observed": [
         "Prepend"
       ],
-      "declared": []
+      "declared": [
+        "Append",
+        "Prepend",
+        "ReplaceFile",
+        "ReplacePath"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/FooterField": {
       "observed": [
         "Footer"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/GroupField": {
       "observed": [
         "Name"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/HeaderField": {
       "observed": [
         "Header"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/HeaderFooterEdge": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/HeaderFooterEdge/@Distance": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OnFirstPage": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OnFirstPage/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/OutputFile": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PNGBackColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PNGBackColor/@value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PNGLargerAction": {
       "observed": [
         "squeeze"
       ],
-      "declared": []
+      "declared": [
+        "clip",
+        "squeeze",
+        "stretchPage"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PNGLargerThanPageChoice": {
       "observed": [
         "ignore",
         "warning"
       ],
-      "declared": []
+      "declared": [
+        "error",
+        "ignore",
+        "warning"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PNGResolution": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [
+        "1",
+        "2",
+        "3"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PNGTransparentBG": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PNGTransparentBG/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PaperType": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PaperType/@Bottom": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PaperType/@Height": {
       "observed": [
         "792"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PaperType/@Left": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PaperType/@Right": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PaperType/@Top": {
       "observed": [
         "36"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PaperType/@Width": {
       "observed": [
         "612"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PdfCefOutput": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PdfCefOutput/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/PortraitMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PortraitMode/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Separator": {
       "observed": [
         "Breaking",
         "Continuous"
       ],
-      "declared": []
+      "declared": [
+        "Breaking",
+        "Continuous",
+        "HorizRule",
+        "Whitespace"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ShowFooter": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ShowFooter/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ShowHeader": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ShowHeader/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/TempFileType": {
       "observed": [
@@ -265,7 +357,8 @@
         "pdf",
         "png"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -294,7 +387,8 @@
     "Samples/en/05 Advanced/07 Create_summary_tables_for_a_report.yxmd",
     "Samples/en/05 Advanced/07 Smooth_spatial_objects_on_a_map.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
-    "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd"
+    "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/Plugins/PortfolioPluginsGui.dll"
   ],
   "engine_bindings": {
     "PortfolioPluginsGui.ComposerRender.PortfolioComposerRender": {
@@ -306,6 +400,247 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "16 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/BatchMode/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/DataField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/EmbedDependencies/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/FilenameModifier": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/FooterField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/GroupField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/HeaderField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/OnFirstPage/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PNGLargerAction": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PNGLargerThanPageChoice": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PNGResolution": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PNGTransparentBG/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PdfCefOutput/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PortraitMode/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Separator": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ShowFooter/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ShowHeader/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerRender"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/BatchMode",
+    "Configuration/DefaultStyles",
+    "Configuration/DefaultStyles/Style",
+    "Configuration/EmbedDependencies",
+    "Configuration/HeaderFooterEdge",
+    "Configuration/OnFirstPage",
+    "Configuration/PNGBackColor",
+    "Configuration/PNGTransparentBG",
+    "Configuration/PaperType",
+    "Configuration/PdfCefOutput",
+    "Configuration/PortraitMode",
+    "Configuration/ShowFooter",
+    "Configuration/ShowHeader"
+  ],
+  "unresolved_paths": [
+    "Configuration/DefaultStyles/Style/@FontName",
+    "Configuration/DefaultStyles/Style/@FontSize",
+    "Configuration/DefaultStyles/Style/@ForeColor",
+    "Configuration/DefaultStyles/Style/@Justify",
+    "Configuration/DefaultStyles/Style/@Locale",
+    "Configuration/DefaultStyles/Style/@Name",
+    "Configuration/HeaderFooterEdge/@Distance",
+    "Configuration/OutputFile",
+    "Configuration/PNGBackColor/@value",
+    "Configuration/PaperType/@Bottom",
+    "Configuration/PaperType/@Height",
+    "Configuration/PaperType/@Left",
+    "Configuration/PaperType/@Right",
+    "Configuration/PaperType/@Top",
+    "Configuration/PaperType/@Width",
+    "Configuration/TempFileType"
+  ],
+  "format_domains": {}
 }

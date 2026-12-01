@@ -5,7 +5,60 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Select the end date of the data to include",
+        "Select the end date to be included in the data",
+        "Select the start date of the data to include",
+        "Select the start date to be included in the data"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "Date",
+        "end-periods.end",
+        "start-end.end",
+        "start-end.start",
+        "start-periods.start"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "112",
+        "13",
+        "18",
+        "19",
+        "21",
+        "25",
+        "54",
+        "56"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "Date"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -21,6 +74,19 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "5 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

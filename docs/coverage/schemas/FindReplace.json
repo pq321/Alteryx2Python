@@ -5,14 +5,16 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldFind": {
       "observed": [
         "Value",
         "acct_holder"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/FieldSearch": {
       "observed": [
@@ -22,7 +24,8 @@
         "gov_string",
         "word"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/FindMode": {
       "observed": [
@@ -30,41 +33,59 @@
         "FindBegin",
         "FindWhole"
       ],
-      "declared": []
+      "declared": [
+        "FindAny",
+        "FindBegin",
+        "FindWhole"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/MatchWholeWord": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchWholeWord/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/NoCase": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NoCase/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ReplaceAppendFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ReplaceAppendFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ReplaceAppendFields/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ReplaceFoundField": {
       "observed": [
@@ -74,24 +95,34 @@
         "replace",
         "replacement"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ReplaceMode": {
       "observed": [
         "Append",
         "Replace"
       ],
-      "declared": []
+      "declared": [
+        "Append",
+        "Replace"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ReplaceMultipleFound": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ReplaceMultipleFound/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -99,6 +130,7 @@
     "Samples/en/02 Learn_one_tool_at_a_time/03 Join/Find_Replace.yxmd",
     "Samples/en/02 Learn_one_tool_at_a_time/03 Join/Fuzzy_Match.yxmd",
     "Samples/en/02 Learn_one_tool_at_a_time/03 Join/Make_Group.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Supporting_Macros/GoogleAnalytics.Percent_Encoder.yxmc"
   ],
   "engine_bindings": {
@@ -110,7 +142,134 @@
   },
   "macro_questions": {},
   "macro_actions": {},
-  "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+  "unresolved": [],
+  "domains": {
+    "Configuration/FieldFind": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/FieldSearch": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/MatchWholeWord/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/NoCase/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ReplaceFoundField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ReplaceMultipleFound/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/FindMode": {
+      "kind": "enum",
+      "values": [
+        "FindAny",
+        "FindBegin",
+        "FindWhole"
+      ],
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace.Configure::SaveResultsToXml"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ReplaceMode": {
+      "kind": "enum",
+      "values": [
+        "Append",
+        "Replace"
+      ],
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace.Configure::SaveResultsToXml"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ReplaceAppendFields/Field/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FindReplace.Configure::SaveResultsToXml"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/MatchWholeWord",
+    "Configuration/NoCase",
+    "Configuration/ReplaceAppendFields",
+    "Configuration/ReplaceAppendFields/Field",
+    "Configuration/ReplaceMultipleFound"
+  ],
+  "unresolved_paths": [],
+  "format_domains": {}
 }

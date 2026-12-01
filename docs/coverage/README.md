@@ -30,10 +30,18 @@ The committed ledger contains the portable case definitions. Run verification lo
 
 ```powershell
 .venv/Scripts/python.exe -m alteryx2python.parity schema-sync --alteryx-dir D:/Alteryx
+.venv/Scripts/python.exe -m alteryx2python.parity schema-sync --alteryx-dir D:/Alteryx --refresh-ledger
 ```
 
-Use `--historical-csv <path>` to rebuild the ledger from the schema files and the
-historical case definitions. Run `update-ledger` to apply local verification
-receipts. The schema command returns a nonzero exit code while any domains
-remain unresolved. The case ledger records only the verified parts of the
-configured fixtures.
+The schema records locally declared values and their source fingerprints in
+`domains` and `format_domains`. Input field names and file paths are open domains.
+Sample XML and localized metadata contribute observations. Consult
+`unresolved_paths` for values that still require a source. TXT and TSV use the CSV
+format controls. Legacy XLS is inventoried for input.
+
+`--refresh-ledger` refreshes schema rows and retains existing fixture definitions
+and receipts. The ledger creates CodePage rows for the project's focused
+encodings. Use `--historical-csv <path>` for a rebuild from the historical source.
+Run `update-ledger` to apply verification receipts. Schema collection returns a
+nonzero exit code while unresolved domains remain. The gates require their own
+execution evidence.

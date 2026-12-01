@@ -5,23 +5,341 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Default": {
+      "observed": [
+        "Balanced",
+        "Boulder",
+        "End",
+        "Image",
+        "ImageStyle",
+        "Legend",
+        "Miles",
+        "Payment",
+        "String",
+        "Text",
+        "TextStyle"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Choose when payments are made",
+        "Choose which data columns to output",
+        "Conversion options...",
+        "Fields to impute",
+        "Image Field",
+        "Image Style Field",
+        "Legend Field",
+        "Output Format",
+        "Period definition",
+        "Pick a location",
+        "Radius Units",
+        "Select Field to Group By",
+        "Select Fields to Cleanse",
+        "Select the date field to be used in filtering",
+        "Select the field you want to base the oversampling on",
+        "Select the fields to produce summary info",
+        "Solve for",
+        "Text Field",
+        "Text Style Field"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_Connection": {
+      "observed": [
+        "Output"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_ConnectionName": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_FilterTypes": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_IncludeNone": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_IncludeNone/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_IsOutput": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_IsOutput/@value": {
+      "observed": [
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Field_ToolId/@value": {
+      "observed": [
+        "133",
+        "33",
+        "42"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/FileBrowse_FilterTypes": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/FileBrowse_Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/MacroField_FilterTypes": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/MacroField_InputTool": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/MacroField_InputTool/@value": {
+      "observed": [
+        "0",
+        "1",
+        "101",
+        "15",
+        "2",
+        "41",
+        "43",
+        "6",
+        "7"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Manual_Values": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Mode": {
+      "observed": [
+        "Field",
+        "FieldTypes",
+        "FileBrowse",
+        "MacroField",
+        "Manual"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_Custom": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_Custom/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_Default": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_Default/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_End": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_Separator": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiple_Start": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "ConversionOptionFinancial",
+        "ConversionOptionLength",
+        "ConversionOptionTemperature",
+        "ConversionOptionVolume",
+        "ConversionOptionWeight",
+        "DateFormat",
+        "GroupFields",
+        "Image Field",
+        "Image Style Field",
+        "Legend Field",
+        "Location",
+        "OutputFormat",
+        "PayAtBegin",
+        "Select Field to Group By",
+        "Select Fields",
+        "Selected_Field",
+        "SolveFor",
+        "SpeedType",
+        "Text Field",
+        "Text Style Field",
+        "Value",
+        "Weight",
+        "Workflow Types to search",
+        "dropdown Select Incoming Fields",
+        "end-periods.type",
+        "listbox Select Incoming Fields",
+        "select.date.field",
+        "start-periods.type"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "11",
+        "111",
+        "12",
+        "13",
+        "135",
+        "165",
+        "17",
+        "18",
+        "19",
+        "195",
+        "2",
+        "20",
+        "21",
+        "22",
+        "26",
+        "261",
+        "297",
+        "31",
+        "43",
+        "47",
+        "50",
+        "52",
+        "53",
+        "531",
+        "54",
+        "56",
+        "57",
+        "58",
+        "59",
+        "6",
+        "60",
+        "63",
+        "71",
+        "72",
+        "74",
+        "77",
+        "80",
+        "81",
+        "83",
+        "96"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "ListBox"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
   "sources": [
+    "Samples/en/01 Tutorials/04 Intro to Applications/43 Adjust the App Interface.yxwz",
     "Samples/en/02 Learn_one_tool_at_a_time/10 Interface/Action.yxwz",
+    "Samples/en/02 Learn_one_tool_at_a_time/10 Interface/Drop_Down.yxwz",
     "Samples/en/02 Learn_one_tool_at_a_time/10 Interface/List_Box.yxwz",
     "Samples/en/05 Advanced/01 Build_an_App/03 Clean_and_parse_phone_numbers.yxwz",
+    "Samples/en/05 Advanced/01 Build_an_App/06 Calculate_a_mortgage_payment.yxwz",
+    "Samples/en/05 Advanced/01 Build_an_App/12 Download_data_from_the_internet.yxwz",
+    "Samples/en/05 Advanced/01 Build_an_App/13 Convert_metrics_and_publish_online.yxwz",
     "Samples/en/05 Advanced/01 Build_an_App/14 Find a file in a directory.yxwz",
+    "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_MinimizeDistance.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_RemoveNullFields.yxmc",
     "bin/RuntimeData/Macros/Cleanse.yxmc",
+    "bin/RuntimeData/Macros/DateTimeNow.yxmc",
+    "bin/RuntimeData/Macros/Date_Filter.yxmc",
+    "bin/RuntimeData/Macros/Google_Analytics.yxmc",
+    "bin/RuntimeData/Macros/Google_Analytics_v5.yxmc",
+    "bin/RuntimeData/Macros/Google_Analytics_v6.yxmc",
+    "bin/RuntimeData/Macros/HeaderMacro.yxmc",
     "bin/RuntimeData/Macros/Imputation.yxmc",
     "bin/RuntimeData/Macros/Imputation_v2.yxmc",
     "bin/RuntimeData/Macros/Imputation_v3.yxmc",
+    "bin/RuntimeData/Macros/Legend_Builder.yxmc",
+    "bin/RuntimeData/Macros/Legend_Splitter.yxmc",
     "bin/RuntimeData/Macros/MultiFieldBinning.yxmc",
     "bin/RuntimeData/Macros/MultiFieldBinning_v2.yxmc",
+    "bin/RuntimeData/Macros/PearsonCorrCoeff.yxmc",
     "bin/RuntimeData/Macros/Predictive Tools/Field_Summary_Report.yxmc",
+    "bin/RuntimeData/Macros/Predictive Tools/Oversample_Field.yxmc",
+    "bin/RuntimeData/Macros/Social Media/FoursquareMacro.yxmc",
+    "bin/RuntimeData/Macros/SpearmanCorrCoeff.yxmc",
     "bin/RuntimeData/Macros/Supporting_Macros/GoogleAnalytics.Percent_Encoder.yxmc",
     "bin/RuntimeData/Macros/WeightedAvg.yxmc"
   ],
@@ -29,6 +347,45 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "24 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/Field_IncludeNone",
+    "RuntimeProperties/Questions/Question/Field_IsOutput",
+    "RuntimeProperties/Questions/Question/Field_ToolId",
+    "RuntimeProperties/Questions/Question/MacroField_InputTool",
+    "RuntimeProperties/Questions/Question/Multiple",
+    "RuntimeProperties/Questions/Question/Multiple_Custom",
+    "RuntimeProperties/Questions/Question/Multiple_Default",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Field_Connection",
+    "RuntimeProperties/Questions/Question/Field_ConnectionName",
+    "RuntimeProperties/Questions/Question/Field_FilterTypes",
+    "RuntimeProperties/Questions/Question/Field_IncludeNone/@value",
+    "RuntimeProperties/Questions/Question/Field_IsOutput/@value",
+    "RuntimeProperties/Questions/Question/Field_ToolId/@value",
+    "RuntimeProperties/Questions/Question/FileBrowse_FilterTypes",
+    "RuntimeProperties/Questions/Question/FileBrowse_Question",
+    "RuntimeProperties/Questions/Question/MacroField_FilterTypes",
+    "RuntimeProperties/Questions/Question/MacroField_InputTool/@value",
+    "RuntimeProperties/Questions/Question/Manual_Values",
+    "RuntimeProperties/Questions/Question/Mode",
+    "RuntimeProperties/Questions/Question/Multiple/@value",
+    "RuntimeProperties/Questions/Question/Multiple_Custom/@value",
+    "RuntimeProperties/Questions/Question/Multiple_Default/@value",
+    "RuntimeProperties/Questions/Question/Multiple_End",
+    "RuntimeProperties/Questions/Question/Multiple_Separator",
+    "RuntimeProperties/Questions/Question/Multiple_Start",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

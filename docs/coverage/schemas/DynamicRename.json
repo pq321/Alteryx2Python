@@ -5,91 +5,108 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/AddPrefixSuffix": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/AddPrefixSuffix/Text": {
       "observed": [
         "Total_",
         "_Indicator"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/AddPrefixSuffix/Type": {
       "observed": [
         "Prefix",
         "Suffix"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@selected": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FirstRow": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FirstRow/OnError": {
       "observed": [
         "Ignore",
         "Warn"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromMetadata": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromMetadata/ChangeFields": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromMetadata/OnError": {
       "observed": [
         "Warn"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromRows": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromRows/InputMode": {
       "observed": [
         "Mapped",
         "Positional"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromRows/NewName": {
       "observed": [
@@ -100,7 +117,8 @@
         "RenameTo",
         "_name"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromRows/OldName": {
       "observed": [
@@ -109,36 +127,42 @@
         "Name",
         "Tile_Num"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NamesFromRows/OnError": {
       "observed": [
         "Ignore",
         "Warn"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemovePrefixSuffix": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemovePrefixSuffix/OnError": {
       "observed": [
         "Warn"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemovePrefixSuffix/Text": {
       "observed": [
         "Name"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RemovePrefixSuffix/Type": {
       "observed": [
         "Suffix"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RenameMode": {
       "observed": [
@@ -149,7 +173,8 @@
         "RightInputMetadata",
         "RightInputRows"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -177,6 +202,37 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "17 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/AddPrefixSuffix",
+    "Configuration/Fields",
+    "Configuration/Fields/Field",
+    "Configuration/FirstRow",
+    "Configuration/NamesFromMetadata",
+    "Configuration/NamesFromRows",
+    "Configuration/RemovePrefixSuffix"
+  ],
+  "unresolved_paths": [
+    "Configuration/AddPrefixSuffix/Text",
+    "Configuration/AddPrefixSuffix/Type",
+    "Configuration/Expression",
+    "Configuration/Fields/@orderChanged",
+    "Configuration/Fields/Field/@name",
+    "Configuration/Fields/Field/@selected",
+    "Configuration/FirstRow/OnError",
+    "Configuration/NamesFromMetadata/ChangeFields",
+    "Configuration/NamesFromMetadata/OnError",
+    "Configuration/NamesFromRows/InputMode",
+    "Configuration/NamesFromRows/NewName",
+    "Configuration/NamesFromRows/OldName",
+    "Configuration/NamesFromRows/OnError",
+    "Configuration/RemovePrefixSuffix/OnError",
+    "Configuration/RemovePrefixSuffix/Text",
+    "Configuration/RemovePrefixSuffix/Type",
+    "Configuration/RenameMode"
+  ],
+  "format_domains": {}
 }

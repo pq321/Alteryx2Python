@@ -5,24 +5,28 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Mode": {
       "observed": [
         "Custom",
         "Simple"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Field": {
       "observed": [
@@ -48,11 +52,13 @@
         "Region",
         "bin"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/DateType": {
       "observed": [
@@ -60,19 +66,22 @@
         "today",
         "tomorrow"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/EndDate": {
       "observed": [
         "2017-12-29"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/IgnoreTimeInDateTime": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/Operand": {
       "observed": [
@@ -90,32 +99,37 @@
         "Y",
         "nextPageToken"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/PeriodCount": {
       "observed": [
         "0",
         "2"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/PeriodDate": {
       "observed": [
         "2017-12-29"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/PeriodType": {
       "observed": [
         "days"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operands/StartDate": {
       "observed": [
         "2017-12-29"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Simple/Operator": {
       "observed": [
@@ -125,7 +139,8 @@
         "NotContains",
         "PeriodAfter"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -246,6 +261,27 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "12 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Simple",
+    "Configuration/Simple/Operands"
+  ],
+  "unresolved_paths": [
+    "Configuration/Expression",
+    "Configuration/Mode",
+    "Configuration/Simple/Field",
+    "Configuration/Simple/Operands/DateType",
+    "Configuration/Simple/Operands/EndDate",
+    "Configuration/Simple/Operands/IgnoreTimeInDateTime",
+    "Configuration/Simple/Operands/Operand",
+    "Configuration/Simple/Operands/PeriodCount",
+    "Configuration/Simple/Operands/PeriodDate",
+    "Configuration/Simple/Operands/PeriodType",
+    "Configuration/Simple/Operands/StartDate",
+    "Configuration/Simple/Operator"
+  ],
+  "format_domains": {}
 }

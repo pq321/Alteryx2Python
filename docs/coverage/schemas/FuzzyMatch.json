@@ -5,25 +5,30 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GenerateKeys": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GenerateKeys/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/FieldName": {
       "observed": [
@@ -35,46 +40,55 @@
         "ZIP",
         "acct_holder"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/@Name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreEmpty": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreEmpty/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreSingleLetterWords": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreSingleLetterWords/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreWords": {
       "observed": [
         "AND OF THE CO INC"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/KeyFunction": {
       "observed": [
@@ -87,11 +101,13 @@
         "SoundexDigits",
         "WholeField"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/MaxKeyLen": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/MaxKeyLen/@value": {
       "observed": [
@@ -104,28 +120,33 @@
         "6",
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/UseWords": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/KeyGeneration/UseWords/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/AdditionalMatchFunction": {
       "observed": [
         "NoSpace"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/MatchFunction": {
       "observed": [
@@ -136,11 +157,13 @@
         "JaroTFIDF_Digits",
         "None"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/MatchThreshold": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/MatchThreshold/@value": {
       "observed": [
@@ -153,62 +176,74 @@
         "85",
         "90"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/MatchWeight": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/MatchWeight/@value": {
       "observed": [
         "100",
         "90"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/NicknameFile": {
       "observed": [
         "Common Nicknames.yxdb"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/NicknamePenalty": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/NicknamePenalty/@value": {
       "observed": [
         "15",
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/Match/WordStats": {
       "observed": [
         "Name.yxdb",
         "US Company.yxdb"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/PreProcess": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/PreProcess/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/PreProcess/Replace": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchFields/MatchField/Style/PreProcess/Search": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchThreshold": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MatchThreshold/@value": {
       "observed": [
@@ -217,60 +252,74 @@
         "80",
         "85"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MergeMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MergeMode/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/OutputKey": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputKey/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputMakeGroup": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputMakeGroup/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputScore": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputScore/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputUnmatched": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputUnmatched/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RecordIdField": {
       "observed": [
@@ -279,7 +328,8 @@
         "acct_holder",
         "transaction_id"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SourceIdField": {
       "observed": [
@@ -287,7 +337,8 @@
         "source",
         "transaction_id"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -297,7 +348,8 @@
     "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/01 StrongADD_FuzzyFL.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/02 StrongADD_FuzzyLF.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/03 StrongFL_FuzzyADD.yxmc",
-    "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/04 StrongADD_FuzzyFL_Char.yxmc"
+    "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/04 StrongADD_FuzzyFL_Char.yxmc",
+    "bin/Plugins/AlteryxBasePluginsGui.dll"
   ],
   "engine_bindings": {
     "AlteryxBasePluginsGui.FuzzyMatch.FuzzyMatch": {
@@ -309,6 +361,72 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "26 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/MergeMode/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.FuzzyMatch"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/GenerateKeys",
+    "Configuration/MatchFields",
+    "Configuration/MatchFields/MatchField",
+    "Configuration/MatchFields/MatchField/Style",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreEmpty",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreSingleLetterWords",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/MaxKeyLen",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/UseWords",
+    "Configuration/MatchFields/MatchField/Style/Match",
+    "Configuration/MatchFields/MatchField/Style/Match/MatchThreshold",
+    "Configuration/MatchFields/MatchField/Style/Match/MatchWeight",
+    "Configuration/MatchFields/MatchField/Style/Match/NicknamePenalty",
+    "Configuration/MatchFields/MatchField/Style/PreProcess",
+    "Configuration/MatchThreshold",
+    "Configuration/MergeMode",
+    "Configuration/OutputKey",
+    "Configuration/OutputMakeGroup",
+    "Configuration/OutputScore",
+    "Configuration/OutputUnmatched"
+  ],
+  "unresolved_paths": [
+    "Configuration/GenerateKeys/@value",
+    "Configuration/MatchFields/MatchField/FieldName",
+    "Configuration/MatchFields/MatchField/Style/@Name",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreEmpty/@value",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreSingleLetterWords/@value",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/IgnoreWords",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/KeyFunction",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/MaxKeyLen/@value",
+    "Configuration/MatchFields/MatchField/Style/KeyGeneration/UseWords/@value",
+    "Configuration/MatchFields/MatchField/Style/Match/AdditionalMatchFunction",
+    "Configuration/MatchFields/MatchField/Style/Match/MatchFunction",
+    "Configuration/MatchFields/MatchField/Style/Match/MatchThreshold/@value",
+    "Configuration/MatchFields/MatchField/Style/Match/MatchWeight/@value",
+    "Configuration/MatchFields/MatchField/Style/Match/NicknameFile",
+    "Configuration/MatchFields/MatchField/Style/Match/NicknamePenalty/@value",
+    "Configuration/MatchFields/MatchField/Style/Match/WordStats",
+    "Configuration/MatchFields/MatchField/Style/PreProcess/@name",
+    "Configuration/MatchFields/MatchField/Style/PreProcess/Replace",
+    "Configuration/MatchFields/MatchField/Style/PreProcess/Search",
+    "Configuration/MatchThreshold/@value",
+    "Configuration/OutputKey/@value",
+    "Configuration/OutputMakeGroup/@value",
+    "Configuration/OutputScore/@value",
+    "Configuration/OutputUnmatched/@value",
+    "Configuration/RecordIdField",
+    "Configuration/SourceIdField"
+  ],
+  "format_domains": {}
 }

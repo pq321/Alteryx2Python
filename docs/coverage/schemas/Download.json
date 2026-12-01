@@ -5,124 +5,148 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CodePage": {
       "observed": [
         "28591",
         "65001"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/EncodeURLs": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/EncodeURLs/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers/Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers/Fields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers/Fields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers/Fields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers/Fields/Field/@selected": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Headers/NameValues": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputMode": {
       "observed": [
         "Blob",
         "String"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Password": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ComposeFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ComposeFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ComposeFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ComposeFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ComposeFields/Field/@selected": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ComposeNameValues": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/ContentType": {
       "observed": [
         "Urlencoded"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/HTTPAction": {
       "observed": [
         "GET",
         "POST"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Payload/QueryStringBodyMode": {
       "observed": [
         "Compose"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Timeout": {
       "observed": [
         "600"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/URLField": {
       "observed": [
@@ -135,18 +159,21 @@
         "get_measures",
         "get_multiple_leads_by_filter_type"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UserName": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/numConnections": {
       "observed": [
         "1",
         "10"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -174,6 +201,39 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "19 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/EncodeURLs",
+    "Configuration/Headers",
+    "Configuration/Headers/Fields",
+    "Configuration/Headers/Fields/Field",
+    "Configuration/Payload",
+    "Configuration/Payload/ComposeFields",
+    "Configuration/Payload/ComposeFields/Field"
+  ],
+  "unresolved_paths": [
+    "Configuration/CodePage",
+    "Configuration/EncodeURLs/@value",
+    "Configuration/Headers/Fields/@orderChanged",
+    "Configuration/Headers/Fields/Field/@name",
+    "Configuration/Headers/Fields/Field/@selected",
+    "Configuration/Headers/NameValues",
+    "Configuration/OutputMode",
+    "Configuration/Password",
+    "Configuration/Payload/ComposeFields/@orderChanged",
+    "Configuration/Payload/ComposeFields/Field/@name",
+    "Configuration/Payload/ComposeFields/Field/@selected",
+    "Configuration/Payload/ComposeNameValues",
+    "Configuration/Payload/ContentType",
+    "Configuration/Payload/HTTPAction",
+    "Configuration/Payload/QueryStringBodyMode",
+    "Configuration/Timeout",
+    "Configuration/URLField",
+    "Configuration/UserName",
+    "Configuration/numConnections"
+  ],
+  "format_domains": {}
 }

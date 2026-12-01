@@ -5,13 +5,15 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldTypeMode": {
       "observed": [
         "Autofield"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Field_Expression": {
       "observed": [
@@ -21,7 +23,8 @@
         "IndicatorExpression",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_FieldName": {
       "observed": [
@@ -30,7 +33,8 @@
         "Name",
         "New Field"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Field_OutputValue": {
       "observed": [
@@ -41,53 +45,69 @@
         "OutputValue",
         "Value"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputFieldType": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldType/@scale": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldType/@size": {
       "observed": [
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldType/@type": {
       "observed": [
         "Double"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Unmatched_Behavior": {
       "observed": [
         "Allow",
         "Warn"
       ],
-      "declared": []
+      "declared": [
+        "Allow",
+        "Error",
+        "Warn"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ValueIsExpression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ValueIsExpression/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
   "sources": [
     "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/Dynamic_Replace.yxmd",
     "Samples/en/05 Advanced/01 Build_an_App/13 Convert_metrics_and_publish_online.yxwz",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Imputation.yxmc",
     "bin/RuntimeData/Macros/SelectRecords.yxmc"
   ],
@@ -101,6 +121,80 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/Field_Expression": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DynamicReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_FieldName": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DynamicReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Field_OutputValue": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DynamicReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Unmatched_Behavior": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DynamicReplace"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ValueIsExpression/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.DynamicReplace"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/OutputFieldType",
+    "Configuration/ValueIsExpression"
+  ],
+  "unresolved_paths": [
+    "Configuration/FieldTypeMode",
+    "Configuration/OutputFieldType/@scale",
+    "Configuration/OutputFieldType/@size",
+    "Configuration/OutputFieldType/@type"
+  ],
+  "format_domains": {}
 }

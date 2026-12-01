@@ -15,6 +15,7 @@ from .runner import file_hash
 
 FIXTURES = Path("tests/fixtures/tool_matrix")
 DATASETS = frozenset({"base", "P_EMPTY_0ROW", "P_SINGLE_1ROW", "P_ALL_NULL_COL", "P_NEGATIVE_SCHEMA"})
+FOCUSED_CODE_PAGES = frozenset({"65001", "936", "950", "54936", "932", "1252", "28591"})
 
 
 COLUMNS = (
@@ -63,8 +64,47 @@ def _schema_rows(directory: Path, kinds: dict[str, str]):
             for value in values["declared"]:
                 digest = hashlib.sha256(f"{axis}\0{value}".encode()).hexdigest()[:16]
                 yield _definition(f"{tool}-{digest}", tool, category, axis, value, xml_path=axis)
+        for file_format, declaration in sorted(schema.get("format_domains", {}).items()):
+            for axis, option in sorted(declaration["axes"].items()):
+                for value in option["declared"]:
+                    if axis.endswith("/CodePage") and value not in FOCUSED_CODE_PAGES:
+                        continue
+                    digest = hashlib.sha256(f"{file_format}\0{axis}\0{value}".encode()).hexdigest()[:16]
+                    title = f"{file_format.upper()} {axis.rsplit('/', 1)[-1]}"
+                    yield _definition(f"{tool}-{digest}", tool, category, title, value,
+                                      xml_path=axis, support_policy="unclassified")
         for index, finding in enumerate(schema["unresolved"], 1):
             yield _definition(f"{tool}-schema-gap-{index}", tool, category, "Configuration inventory", finding)
+
+
+def refresh_schema_ledger(directory: Path) -> dict:
+    """Refresh schema definitions while preserving existing cases and receipts."""
+    kinds = {tool: category for category, tools in PALETTE_SCOPE.items() for tool in tools.split()}
+    with (directory / "tool_configuration_matrix.csv").open(encoding="utf-8-sig", newline="") as stream:
+        existing = {row["case_id"]: row for row in csv.DictReader(stream)}
+    schema_cases = {row["case_id"]: row for row in _schema_rows(directory / "schemas", kinds)}
+    gaps = {row["tool_type"] for row in schema_cases.values() if "-schema-gap-" in row["case_id"]}
+    rows = {}
+    for case_id, row in existing.items():
+        tool = row["tool_type"]
+        if row["overall_status"] != "VERIFIED" and tool in kinds:
+            if "-schema-gap-" in case_id:
+                continue
+            if row["option_scenario"] == "Enumerate all UI options":
+                # The schema gap record names the concrete outstanding work.
+                continue
+        rows[case_id] = row
+    definitions = {(row["tool_type"], row["config_axis"], row["xml_path"], row["option_scenario"])
+                   for row in rows.values()}
+    for case_id, row in schema_cases.items():
+        key = (row["tool_type"], row["config_axis"], row["xml_path"], row["option_scenario"])
+        if case_id in rows or (row["xml_path"] and key in definitions):
+            continue
+        row["support_policy"] = "schema_unresolved" if "-schema-gap-" in case_id else "unclassified"
+        rows[case_id] = row
+    workflow_gaps = sum(row["option_scenario"] == "Enumerate all UI options" for row in rows.values())
+    return {**_write_ledgers(directory, rows, kinds), "unresolved_tools": len(gaps),
+            "workflow_feature_placeholders": workflow_gaps}
 
 
 def sync_ledger_from_schemas(directory: Path, *, historical_csv: str = "") -> dict:

@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -15,39 +16,46 @@
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/List Box (297)": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Numeric Up Down (298)": {
       "observed": [
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Numeric Up Down (300)": {
       "observed": [
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Radio Button (299)": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Radio Button (301)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -67,7 +75,8 @@
         "node_id": "297",
         "minimum": "",
         "maximum": "",
-        "description": "Select fields for binning (only numeric fields are shown)"
+        "description": "Select fields for binning (only numeric fields are shown)",
+        "list_format": null
       },
       {
         "name": "Radio Button (299)",
@@ -78,7 +87,8 @@
         "node_id": "299",
         "minimum": "",
         "maximum": "",
-        "description": "Equal Records"
+        "description": "Equal Records",
+        "list_format": null
       },
       {
         "name": "Numeric Up Down (298)",
@@ -89,7 +99,8 @@
         "node_id": "298",
         "minimum": "0",
         "maximum": "1000",
-        "description": "Number of Tiles (max of 1,000)"
+        "description": "Number of Tiles (max of 1,000)",
+        "list_format": null
       },
       {
         "name": "Radio Button (301)",
@@ -100,7 +111,8 @@
         "node_id": "301",
         "minimum": "",
         "maximum": "",
-        "description": "Equal Intervals"
+        "description": "Equal Intervals",
+        "list_format": null
       },
       {
         "name": "Numeric Up Down (300)",
@@ -111,7 +123,8 @@
         "node_id": "300",
         "minimum": "0",
         "maximum": "1000",
-        "description": "Number of Tiles (max of 1,000)"
+        "description": "Number of Tiles (max of 1,000)",
+        "list_format": null
       }
     ]
   },
@@ -150,6 +163,21 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "7 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/List Box (297)",
+    "Questions/Numeric Up Down (298)",
+    "Questions/Numeric Up Down (300)",
+    "Questions/Radio Button (299)",
+    "Questions/Radio Button (301)"
+  ],
+  "format_domains": {}
 }

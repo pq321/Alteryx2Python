@@ -5,22 +5,26 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BorderStyle": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BorderStyle/@Color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BorderStyle/@Enabled": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BorderStyle/@Width": {
       "observed": [
@@ -28,51 +32,65 @@
         "3",
         "4"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupingMode": {
       "observed": [
         "PerGroup",
         "PerRecord"
       ],
-      "declared": []
+      "declared": [
+        "PerGroup",
+        "PerRecord",
+        "PerRun"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Height": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/@orderChanged": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/Field/@Alignment": {
       "observed": [
@@ -84,45 +102,59 @@
         "Top",
         "TopLeft"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/Field/@Color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/Field/@Width": {
       "observed": [
         "192",
         "451"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/LayoutFields/Field/@selected": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MergeIntoTable": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MergeIntoTable/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Orientation": {
       "observed": [
         "H",
         "V"
       ],
-      "declared": []
+      "declared": [
+        "H",
+        "V"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Padding": {
       "observed": [
@@ -131,61 +163,88 @@
         "3",
         "5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PreserveSourceFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/PreserveSourceFields/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SectionNameField": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/SectionNameForAllRecords": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SectionNameForGroup": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Separator": {
       "observed": [
         "Breaking",
         "Continuous"
       ],
-      "declared": []
+      "declared": [
+        "Breaking",
+        "Continuous"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/SeparatorStyle": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SeparatorStyle/@Color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SeparatorStyle/@Enabled": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SeparatorStyle/@Width": {
       "observed": [
         "1",
         "2"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "Configuration/Suppressed": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Width": {
       "observed": [
         "672",
         "72"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -204,6 +263,7 @@
     "Samples/en/05 Advanced/07 Create_summary_tables_for_a_report.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
     "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/Plugins/PortfolioPluginsGui.dll",
     "bin/RuntimeData/Macros/FooterMacro.yxmc",
     "bin/RuntimeData/Macros/HeaderMacro.yxmc",
     "bin/RuntimeData/Macros/Predictive Tools/Field_Summary_Report.yxmc"
@@ -218,6 +278,136 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "18 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/GroupingMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/MergeIntoTable/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Orientation": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/PreserveSourceFields/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SectionNameField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SectionNameForGroup": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Separator": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Suppressed": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerLayout"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/BorderStyle",
+    "Configuration/GroupingFields",
+    "Configuration/GroupingFields/Field",
+    "Configuration/LayoutFields",
+    "Configuration/LayoutFields/Field",
+    "Configuration/MergeIntoTable",
+    "Configuration/PreserveSourceFields",
+    "Configuration/SeparatorStyle"
+  ],
+  "unresolved_paths": [
+    "Configuration/BorderStyle/@Color",
+    "Configuration/BorderStyle/@Enabled",
+    "Configuration/BorderStyle/@Width",
+    "Configuration/GroupingFields/@orderChanged",
+    "Configuration/GroupingFields/Field/@name",
+    "Configuration/Height",
+    "Configuration/LayoutFields/@orderChanged",
+    "Configuration/LayoutFields/Field/@Alignment",
+    "Configuration/LayoutFields/Field/@Color",
+    "Configuration/LayoutFields/Field/@Width",
+    "Configuration/LayoutFields/Field/@name",
+    "Configuration/LayoutFields/Field/@selected",
+    "Configuration/Padding",
+    "Configuration/SectionNameForAllRecords",
+    "Configuration/SeparatorStyle/@Color",
+    "Configuration/SeparatorStyle/@Enabled",
+    "Configuration/SeparatorStyle/@Width",
+    "Configuration/Width"
+  ],
+  "format_domains": {}
 }

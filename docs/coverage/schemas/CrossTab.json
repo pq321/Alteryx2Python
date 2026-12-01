@@ -5,60 +5,73 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DataField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DataField/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/GroupFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/HeaderField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/HeaderField/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/Methods": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Methods/@type": {
       "observed": [
         "Number"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Methods/FieldSize": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Methods/FieldSize/@value": {
       "observed": [
         "2048",
         "5000"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Methods/Method": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Methods/Method/@method": {
       "observed": [
@@ -72,11 +85,13 @@
         "XCol",
         "XRow"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Methods/Separator": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -108,7 +123,16 @@
     "Samples/en/05 Advanced/03 Convert stock info from XML to a spreadsheet.yxmd",
     "Samples/en/05 Advanced/04 Report opioid epidemic trends by year.yxmd",
     "Samples/en/05 Advanced/07 Create_summary_tables_for_a_report.yxmd",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.de.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.es.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.fr.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.it.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.ja.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.pt.yxlang",
     "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.xml",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.xx.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.CrossTab.CrossTab/AlteryxBasePluginsGui.CrossTab.CrossTabConfig.zh.yxlang",
+    "bin/HtmlPlugins/_buildDist/static/js/8.de8210dc.chunk.js",
     "bin/RuntimeData/Macros/Imputation_v2.yxmc",
     "bin/RuntimeData/Macros/Imputation_v3.yxmc",
     "bin/RuntimeData/Macros/MultiFieldBinning.yxmc",
@@ -140,6 +164,61 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "4 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/DataField/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/8.de8210dc.chunk.js",
+          "sha256": "64b14c6bbb426ee1f3aa34b14371613425fd66903a205172c71d492d75aea8c3",
+          "symbol": "(\"retainSpecialCharacter\",\"RetainSpecChars\")"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/GroupFields/Field/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/8.de8210dc.chunk.js",
+          "sha256": "64b14c6bbb426ee1f3aa34b14371613425fd66903a205172c71d492d75aea8c3",
+          "symbol": "(\"retainSpecialCharacter\",\"RetainSpecChars\")"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/HeaderField/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/8.de8210dc.chunk.js",
+          "sha256": "64b14c6bbb426ee1f3aa34b14371613425fd66903a205172c71d492d75aea8c3",
+          "symbol": "(\"retainSpecialCharacter\",\"RetainSpecChars\")"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/DataField",
+    "Configuration/GroupFields",
+    "Configuration/GroupFields/Field",
+    "Configuration/HeaderField",
+    "Configuration/Methods",
+    "Configuration/Methods/FieldSize",
+    "Configuration/Methods/Method"
+  ],
+  "unresolved_paths": [
+    "Configuration/Methods/@type",
+    "Configuration/Methods/FieldSize/@value",
+    "Configuration/Methods/Method/@method",
+    "Configuration/Methods/Separator"
+  ],
+  "format_domains": {}
 }

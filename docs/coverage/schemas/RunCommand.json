@@ -5,220 +5,363 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Arguments": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/File": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/File/@FileFormat": {
       "observed": [
         "0",
         "19"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/File/@OutputFileName": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/File/@RecordLimit": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/File/@SearchSubDirs": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/AllowShareWrite": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ChildValues": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/CodePage": {
       "observed": [
         "28591"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/Delimeter": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/FieldLen": {
       "observed": [
         "10000",
         "254"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/FirstRowData": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/HeaderRow": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/IgnoreErrors": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/IgnoreQuotes": {
       "observed": [
         "DoubleQuotes"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ImportLine": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/NoProgress": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/OuterXML": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ParseRoot": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/QuoteRecordBreak": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ReadStructured": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/SingleField": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/SingleThreadRead": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/XmlElement": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputConfiguration/Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputConfiguration/Configuration/File": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputConfiguration/Configuration/File/@FileFormat": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputConfiguration/Configuration/File/@MaxRecords": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/AppendMap": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/CodePage": {
       "observed": [
         "28591"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/Delimeter": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/ForceQuotes": {
       "observed": [
         "False",
         "Never"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/HeaderRow": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/LineEndStyle": {
       "observed": [
         "CRLF"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/MipSensitivity": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/MipTenantId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/NoSpatialIndex": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/OutputOption": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/PreserveFormat": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SaveSource": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SkipFieldNames": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SuppressBlankFile": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/UNCLocal": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/WriteBOM": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
+    },
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/WriteCompatibleVersion": {
+      "observed": [],
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/OutputConfiguration/Configuration/MultiFile": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputConfiguration/Configuration/MultiFile/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ProgramName": {
       "observed": [
         "cmd.exe",
         "powershell.exe"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RunMinimized": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RunMinimized/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RunSilent": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RunSilent/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/WorkingDir": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
   "sources": [
     "Samples/en/02 Learn_one_tool_at_a_time/22 Developer/RunCommand.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/ParityFramework/Supporting_Macros/compare_E1vsAMP.yxmc",
     "bin/RuntimeData/Macros/Supporting_Macros/Google_Analytics.Prep_Query_String.yxmc",
-    "bin/RuntimeData/Macros/Supporting_Macros/UTCDateTimeConverterMacro.yxmc"
+    "bin/RuntimeData/Macros/Supporting_Macros/UTCDateTimeConverterMacro.yxmc",
+    "bin/SrcLib.dll"
   ],
   "engine_bindings": {
     "AlteryxBasePluginsGui.RunCommand.RunCommand": {
@@ -230,6 +373,670 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "10 configuration paths lack a proven domain",
+    "Other formats and tool-specific restrictions still require inspection"
+  ],
+  "domains": {
+    "Configuration/RunMinimized/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.RunCommand"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RunSilent/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.RunCommand"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/InputConfiguration",
+    "Configuration/InputConfiguration/Configuration",
+    "Configuration/InputConfiguration/Configuration/File",
+    "Configuration/InputConfiguration/Configuration/FormatSpecificOptions",
+    "Configuration/OutputConfiguration",
+    "Configuration/OutputConfiguration/Configuration",
+    "Configuration/OutputConfiguration/Configuration/File",
+    "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions",
+    "Configuration/OutputConfiguration/Configuration/MultiFile",
+    "Configuration/RunMinimized",
+    "Configuration/RunSilent"
+  ],
+  "unresolved_paths": [
+    "Configuration/Arguments",
+    "Configuration/InputConfiguration/Configuration/File/@FileFormat",
+    "Configuration/InputConfiguration/Configuration/File/@OutputFileName",
+    "Configuration/InputConfiguration/Configuration/File/@RecordLimit",
+    "Configuration/InputConfiguration/Configuration/File/@SearchSubDirs",
+    "Configuration/OutputConfiguration/Configuration/File/@FileFormat",
+    "Configuration/OutputConfiguration/Configuration/File/@MaxRecords",
+    "Configuration/OutputConfiguration/Configuration/MultiFile/@value",
+    "Configuration/ProgramName",
+    "Configuration/WorkingDir"
+  ],
+  "format_domains": {
+    "csv": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/Delimeter": {
+          "type": "String",
+          "default": ",",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/HeaderRow": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/FieldLen": {
+          "type": "String",
+          "default": "254",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ImportLine": {
+          "type": "String",
+          "default": "1",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/IgnoreQuotes": {
+          "type": "List",
+          "default": "DoubleQuotes",
+          "declared": [
+            "DoubleQuotes",
+            "SingleQuotes",
+            "True",
+            "False"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/IgnoreErrors": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/CodePage": {
+          "type": "List",
+          "default": "28591",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "949",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/AllowShareWrite": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/QuoteRecordBreak": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "engine": "amp",
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/SingleThreadRead": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "engine": "amp",
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/Delimeter": {
+          "type": "String",
+          "default": ",",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/HeaderRow": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/ForceQuotes": {
+          "type": "List",
+          "default": "False",
+          "declared": [
+            "Never",
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/CodePage": {
+          "type": "List",
+          "default": "28591",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "949",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/LineEndStyle": {
+          "type": "List",
+          "default": "CRLF",
+          "declared": [
+            "CRLF",
+            "LF",
+            "CR"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/WriteBOM": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SuppressBlankFile": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xlsx": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/FirstRowData": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ImportLine": {
+          "type": "integer",
+          "default": "1",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/OutputOption": {
+          "type": "List",
+          "default": "Create",
+          "declared": [
+            "Append",
+            "Overwrite",
+            "RemoveFile",
+            "Create"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/AppendMap": {
+          "type": "AppendMap",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SkipFieldNames": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/PreserveFormat": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/UNCLocal": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SuppressBlankFile": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/MipSensitivity": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/MipTenantId": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xlsm": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/FirstRowData": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ImportLine": {
+          "type": "integer",
+          "default": "1",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/OutputOption": {
+          "type": "List",
+          "default": "Create",
+          "declared": [
+            "Append",
+            "Overwrite",
+            "RemoveFile",
+            "Create"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/AppendMap": {
+          "type": "AppendMap",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SkipFieldNames": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/PreserveFormat": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/UNCLocal": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SuppressBlankFile": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/MipSensitivity": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/MipTenantId": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xls": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/FirstRowData": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/NoProgress": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "yxdb": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/NoSpatialIndex": {
+          "type": "bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SaveSource": {
+          "type": "bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/WriteCompatibleVersion": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "engine": "amp",
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/SuppressBlankFile": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "json": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ReadStructured": {
+          "type": "bool",
+          "default": "false",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "engine": "amp",
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/SingleField": {
+          "type": "bool",
+          "default": "true",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/CodePage": {
+          "type": "List",
+          "default": "65001",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/OutputConfiguration/Configuration/FormatSpecificOptions/CodePage": {
+          "type": "List",
+          "default": "65001",
+          "declared": [
+            "1250",
+            "1251",
+            "1252",
+            "1253",
+            "1254",
+            "1255",
+            "1256",
+            "1257",
+            "932",
+            "1258",
+            "500",
+            "037",
+            "28591",
+            "28592",
+            "28593",
+            "28594",
+            "28595",
+            "28596",
+            "28597",
+            "28598",
+            "28599",
+            "28605",
+            "10000",
+            "54936",
+            "65001",
+            "UTF16"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    },
+    "xml": {
+      "evidence": {
+        "source": "designer_format_api",
+        "path": "bin/SrcLib.dll",
+        "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+        "symbol": "DWC_GetNamedFormatSpecificOptions"
+      },
+      "axes": {
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ParseRoot": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/XmlElement": {
+          "type": "String",
+          "default": "",
+          "declared": [],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ChildValues": {
+          "type": "Bool",
+          "default": "True",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/OuterXML": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        },
+        "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/IgnoreErrors": {
+          "type": "Bool",
+          "default": "False",
+          "declared": [
+            "False",
+            "True"
+          ],
+          "confidence": "static_only"
+        }
+      }
+    }
+  }
 }

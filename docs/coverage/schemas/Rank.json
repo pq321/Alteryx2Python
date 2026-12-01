@@ -5,27 +5,33 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RankingModes": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RankingModes/Mode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RankingModes/Mode/@value": {
       "observed": [
@@ -35,36 +41,52 @@
         "Ordinal",
         "Standard"
       ],
-      "declared": []
+      "declared": [
+        "Competition",
+        "Dense",
+        "Fractional",
+        "Ordinal",
+        "Standard"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/SortInfo": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo/@locale": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SortInfo/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/SortInfo/Field/@order": {
       "observed": [
         "Descending"
       ],
-      "declared": []
+      "declared": [
+        "Ascending",
+        "Descending"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
   "sources": [
-    "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Rank.yxmd"
+    "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Rank.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll"
   ],
   "engine_bindings": {
     "AlteryxBasePluginsGui.Rank.Rank": {
@@ -81,6 +103,58 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "2 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/RankingModes/Mode/@value": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Rank"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SortInfo/Field/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Rank"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SortInfo/Field/@order": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Rank"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/GroupFields",
+    "Configuration/GroupFields/Field",
+    "Configuration/RankingModes",
+    "Configuration/RankingModes/Mode",
+    "Configuration/SortInfo",
+    "Configuration/SortInfo/Field"
+  ],
+  "unresolved_paths": [
+    "Configuration/GroupFields/Field/@name",
+    "Configuration/SortInfo/@locale"
+  ],
+  "format_domains": {}
 }

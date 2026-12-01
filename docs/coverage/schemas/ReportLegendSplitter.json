@@ -5,23 +5,27 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
         "Legend"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Legend Field": {
       "observed": [
         "Legend"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -43,7 +47,8 @@
         "node_id": "72",
         "minimum": "",
         "maximum": "",
-        "description": "Legend Field"
+        "description": "Legend Field",
+        "list_format": null
       }
     ]
   },
@@ -57,6 +62,17 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "3 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/Legend Field"
+  ],
+  "format_domains": {}
 }

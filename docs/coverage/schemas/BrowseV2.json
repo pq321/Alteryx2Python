@@ -5,15 +5,18 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1/DefaultTab": {
       "observed": [
@@ -22,70 +25,84 @@
         "Report",
         "Table"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1/Hints": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1/Hints/Map": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1/Hints/Map/BaseMap": {
       "observed": [
         "CartoLight"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1/Hints/Map/ShowField": {
       "observed": [
         "SpatialObj_Process"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View1/Hints/Table": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View2": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View2/DefaultTab": {
       "observed": [
         "Map"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View2/Hints": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View2/Hints/Map": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View2/Hints/Map/BaseMap": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/View2/Hints/Map/ShowField": {
       "observed": [
         "AdArea"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/ViewMode": {
       "observed": [
         "Single",
         "TB"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/ViewSize": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Layout/ViewSize/@value": {
       "observed": [
@@ -93,15 +110,18 @@
         "21",
         "41"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TempFile": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/TempFileDataProfiling": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -227,6 +247,32 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "11 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Layout",
+    "Configuration/Layout/View1",
+    "Configuration/Layout/View1/Hints",
+    "Configuration/Layout/View1/Hints/Map",
+    "Configuration/Layout/View2",
+    "Configuration/Layout/View2/Hints",
+    "Configuration/Layout/View2/Hints/Map",
+    "Configuration/Layout/ViewSize"
+  ],
+  "unresolved_paths": [
+    "Configuration/Layout/View1/DefaultTab",
+    "Configuration/Layout/View1/Hints/Map/BaseMap",
+    "Configuration/Layout/View1/Hints/Map/ShowField",
+    "Configuration/Layout/View1/Hints/Table",
+    "Configuration/Layout/View2/DefaultTab",
+    "Configuration/Layout/View2/Hints/Map/BaseMap",
+    "Configuration/Layout/View2/Hints/Map/ShowField",
+    "Configuration/Layout/ViewMode",
+    "Configuration/Layout/ViewSize/@value",
+    "Configuration/TempFile",
+    "Configuration/TempFileDataProfiling"
+  ],
+  "format_domains": {}
 }

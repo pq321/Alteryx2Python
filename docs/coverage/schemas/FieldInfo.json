@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -32,6 +33,12 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "1 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [],
+  "unresolved_paths": [
+    "Configuration"
+  ],
+  "format_domains": {}
 }

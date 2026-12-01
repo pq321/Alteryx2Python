@@ -5,7 +5,903 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Collapsable": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Collapsable/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Default": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Default/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Add keywords",
+        "Additional Settings",
+        "All Whitespace",
+        "Buffer Results",
+        "Collapse Group When Deselected",
+        "Competitor Locations Table",
+        "Demand Vector Map",
+        "Deterministic Output",
+        "Disable for Testing",
+        "Distance Histogram",
+        "Enable Group By",
+        "Existing Locations Table",
+        "Filter",
+        "Filter Demand Farther than 2X Null Competitor Distance",
+        "Filter only workflows built with the Original Engine",
+        "Include imputed value indicator field",
+        "Include the date in your report header.",
+        "Leading and Trailing Whitespace",
+        "Letters",
+        "Location Demand Chart",
+        "Max Results",
+        "Modify Case",
+        "New Locations Table",
+        "Numbers",
+        "Optional",
+        "Output imputed values as a separate field",
+        "Punctuation",
+        "Remove null columns",
+        "Remove null rows",
+        "Reset to default",
+        "Return Full Detail",
+        "Run AMP Engine with compatibility mode",
+        "Sample input data.",
+        "Select or deselect this check box to see the value it generates.",
+        "Select or deselect this check box.",
+        "Smooth Results",
+        "Start Index",
+        "Totals",
+        "Use Null Competitor",
+        "UseNullCompetitor"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "BaseMap",
+        "BufferResults",
+        "Check Box Group Keywords",
+        "Check Box Include Likes",
+        "Check Box Include Photo",
+        "CompetitorLocationsTable",
+        "Deterministic",
+        "DistanceHistogram",
+        "Enable Group By",
+        "ExistingLocationsTable",
+        "FilterDemand",
+        "Include Map",
+        "IncludeDate",
+        "IncludeImage",
+        "LocationDemandChart",
+        "NewLocationsTable",
+        "PageNumbers",
+        "ReturnFullDetail",
+        "Sample Data",
+        "SmoothResults",
+        "Totals",
+        "UseNullCompetitor",
+        "checkbox Impute Indicator",
+        "checkbox Imputed Values Separate Field"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Collapsable": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Collapsable/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Decimals": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Decimals/@value": {
+      "observed": [
+        "0",
+        "1"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Default": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Default/@value": {
+      "observed": [
+        "1",
+        "1000",
+        "15",
+        "458676342",
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Description": {
+      "observed": [
+        "Additional Settings",
+        "Buffer Size",
+        "Filter",
+        "Filter Demand Farther than 2X Null Competitor Distance",
+        "Google Help",
+        "Keywords",
+        "Max Results",
+        "Null Competitor Distance",
+        "Random N Records",
+        "Random Seed",
+        "Select Field to Group By",
+        "Specify location for output results",
+        "Start Index",
+        "Use the Alteryx logo"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Field_IncludeNone": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Field_IncludeNone/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/FileSpec": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Filter": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Filter_ShowFullParentage": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Filter_ShowFullParentage/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Height_NumLines": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Height_NumLines/@value": {
+      "observed": [
+        "6",
+        "8"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Hidden": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Hidden/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Increment": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Increment/@value": {
+      "observed": [
+        "1",
+        "1097",
+        "5"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/LinkDest": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/MacroField_FilterTypes": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/MacroField_InputTool": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/MacroField_InputTool/@value": {
+      "observed": [
+        "43",
+        "7"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Manual_Values": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Maximum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Maximum/@value": {
+      "observed": [
+        "100",
+        "10000",
+        "1000000000"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Minimum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Minimum/@value": {
+      "observed": [
+        "0.1",
+        "1"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Mode": {
+      "observed": [
+        "CustomXml",
+        "FileSpec",
+        "MacroField",
+        "Manual"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiline": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiline/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiple": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiple/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Name": {
+      "observed": [
+        "AlteryxLogo",
+        "BaseMap",
+        "Buffer Size",
+        "DateFormat",
+        "FilterDemand",
+        "NullCompetitorDist",
+        "Number",
+        "OwnLogo",
+        "Percent",
+        "Seed",
+        "Select Field to Group By",
+        "Text Box Keywords",
+        "max_results",
+        "start_indx"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Password": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Password/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Collapsable": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Collapsable/@value": {
+      "observed": [
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Decimals": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Decimals/@value": {
+      "observed": [
+        "0"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Default": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Default/@value": {
+      "observed": [
+        "1",
+        "10",
+        "1000",
+        "5000",
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Description": {
+      "observed": [
+        "Google Help",
+        "Max Results",
+        "Number of Records",
+        "Percent of Records",
+        "Start Index"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/FileSpec": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Filter": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Filter_ShowFullParentage": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Filter_ShowFullParentage/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Height_NumLines": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Height_NumLines/@value": {
+      "observed": [
+        "6",
+        "8"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Hidden": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Hidden/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Increment": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Increment/@value": {
+      "observed": [
+        "1",
+        "1000"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/LinkDest": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Maximum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Maximum/@value": {
+      "observed": [
+        "10000",
+        "1000000000",
+        "99"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Minimum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Minimum/@value": {
+      "observed": [
+        "1"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Mode": {
+      "observed": [
+        "CustomXml",
+        "FileSpec"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Multiline": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Multiline/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Name": {
+      "observed": [
+        "ImageFile",
+        "NNumber",
+        "NPercent",
+        "max_results",
+        "start_indx"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Password": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Password/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Decimals": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Decimals/@value": {
+      "observed": [
+        "0"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Default": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Default/@value": {
+      "observed": [
+        "1",
+        "1000"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Description": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Increment": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Increment/@value": {
+      "observed": [
+        "1"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Maximum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Maximum/@value": {
+      "observed": [
+        "10000"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Minimum": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Minimum/@value": {
+      "observed": [
+        "1"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Name": {
+      "observed": [
+        "max_results",
+        "start_indx"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/ToolId/@value": {
+      "observed": [
+        "64",
+        "66"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Type": {
+      "observed": [
+        "NumericUpDown"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SaveAs": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SaveAs/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SingleSelect": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SingleSelect/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/ToolId/@value": {
+      "observed": [
+        "104",
+        "117",
+        "118",
+        "20",
+        "263",
+        "265",
+        "34",
+        "5",
+        "59",
+        "60",
+        "64",
+        "66"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Type": {
+      "observed": [
+        "BooleanGroup",
+        "FileBrowse",
+        "Label",
+        "Link",
+        "NumericUpDown",
+        "TextBox",
+        "Tree"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Xml_Path": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/SaveAs": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/SaveAs/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/SingleSelect": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/SingleSelect/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/ToolId/@value": {
+      "observed": [
+        "100",
+        "101",
+        "102",
+        "104",
+        "116",
+        "117",
+        "118",
+        "12",
+        "153",
+        "154",
+        "20",
+        "230",
+        "262",
+        "264",
+        "266",
+        "28",
+        "303",
+        "31",
+        "34",
+        "445",
+        "47",
+        "5",
+        "56",
+        "58",
+        "61",
+        "64",
+        "66",
+        "81"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Type": {
+      "observed": [
+        "BooleanGroup",
+        "FileBrowse",
+        "Label",
+        "Link",
+        "ListBox",
+        "NumericUpDown",
+        "RadioGroup",
+        "TextBox",
+        "Tree"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Questions/Question/Xml_Path": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "100",
+        "101",
+        "102",
+        "108",
+        "109",
+        "110",
+        "116",
+        "117",
+        "118",
+        "122",
+        "13",
+        "135",
+        "136",
+        "15",
+        "154",
+        "155",
+        "165",
+        "180",
+        "2",
+        "206",
+        "207",
+        "267",
+        "29",
+        "303",
+        "304",
+        "305",
+        "306",
+        "307",
+        "308",
+        "309",
+        "310",
+        "4",
+        "446",
+        "46",
+        "47",
+        "476",
+        "48",
+        "53",
+        "531",
+        "56",
+        "57",
+        "571",
+        "58",
+        "6",
+        "62",
+        "63",
+        "65",
+        "70",
+        "77",
+        "8",
+        "84",
+        "9",
+        "97",
+        "98"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "BooleanGroup"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -39,6 +935,124 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "65 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/Collapsable",
+    "RuntimeProperties/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Questions",
+    "RuntimeProperties/Questions/Question/Questions/Question",
+    "RuntimeProperties/Questions/Question/Questions/Question/Collapsable",
+    "RuntimeProperties/Questions/Question/Questions/Question/Decimals",
+    "RuntimeProperties/Questions/Question/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Questions/Question/Field_IncludeNone",
+    "RuntimeProperties/Questions/Question/Questions/Question/Filter_ShowFullParentage",
+    "RuntimeProperties/Questions/Question/Questions/Question/Height_NumLines",
+    "RuntimeProperties/Questions/Question/Questions/Question/Hidden",
+    "RuntimeProperties/Questions/Question/Questions/Question/Increment",
+    "RuntimeProperties/Questions/Question/Questions/Question/MacroField_InputTool",
+    "RuntimeProperties/Questions/Question/Questions/Question/Maximum",
+    "RuntimeProperties/Questions/Question/Questions/Question/Minimum",
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiline",
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiple",
+    "RuntimeProperties/Questions/Question/Questions/Question/Password",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Collapsable",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Decimals",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Filter_ShowFullParentage",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Height_NumLines",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Hidden",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Increment",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Maximum",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Minimum",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Multiline",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Password",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Decimals",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Increment",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Maximum",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Minimum",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/ToolId",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SaveAs",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SingleSelect",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/ToolId",
+    "RuntimeProperties/Questions/Question/Questions/Question/SaveAs",
+    "RuntimeProperties/Questions/Question/Questions/Question/SingleSelect",
+    "RuntimeProperties/Questions/Question/Questions/Question/ToolId",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/Collapsable/@value",
+    "RuntimeProperties/Questions/Question/Default/@value",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/Questions/Question/Collapsable/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Decimals/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Default/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Questions/Question/Field_IncludeNone/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/FileSpec",
+    "RuntimeProperties/Questions/Question/Questions/Question/Filter",
+    "RuntimeProperties/Questions/Question/Questions/Question/Filter_ShowFullParentage/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Height_NumLines/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Hidden/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Increment/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/LinkDest",
+    "RuntimeProperties/Questions/Question/Questions/Question/MacroField_FilterTypes",
+    "RuntimeProperties/Questions/Question/Questions/Question/MacroField_InputTool/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Manual_Values",
+    "RuntimeProperties/Questions/Question/Questions/Question/Maximum/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Minimum/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Mode",
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiline/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Multiple/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/Questions/Question/Password/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Collapsable/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Decimals/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Default/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/FileSpec",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Filter",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Filter_ShowFullParentage/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Height_NumLines/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Hidden/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Increment/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/LinkDest",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Maximum/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Minimum/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Mode",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Multiline/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Password/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Decimals/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Default/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Increment/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Maximum/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Minimum/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Questions/Question/Type",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SaveAs/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/SingleSelect/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Type",
+    "RuntimeProperties/Questions/Question/Questions/Question/Questions/Question/Xml_Path",
+    "RuntimeProperties/Questions/Question/Questions/Question/SaveAs/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/SingleSelect/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Questions/Question/Type",
+    "RuntimeProperties/Questions/Question/Questions/Question/Xml_Path",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

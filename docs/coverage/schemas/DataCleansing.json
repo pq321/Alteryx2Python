@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -13,77 +14,123 @@
         "True",
         "upper"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Check Box (109)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (117)": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (122)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (135)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (136)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (15)": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (53)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (58)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (70)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (77)": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Check Box (84)": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/Drop Down (81)": {
       "observed": [],
@@ -91,11 +138,13 @@
         "lower",
         "title",
         "upper"
-      ]
+      ],
+      "confidence": "static_only"
     },
     "Questions/List Box (11)": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -115,7 +164,8 @@
         "node_id": "135",
         "minimum": "",
         "maximum": "",
-        "description": "Remove null rows"
+        "description": "Remove null rows",
+        "list_format": null
       },
       {
         "name": "Check Box (136)",
@@ -126,7 +176,8 @@
         "node_id": "136",
         "minimum": "",
         "maximum": "",
-        "description": "Remove null columns"
+        "description": "Remove null columns",
+        "list_format": null
       },
       {
         "name": "List Box (11)",
@@ -137,7 +188,12 @@
         "node_id": "11",
         "minimum": "",
         "maximum": "",
-        "description": "Select Fields to Cleanse"
+        "description": "Select Fields to Cleanse",
+        "list_format": [
+          "\"",
+          "\",\"",
+          "\""
+        ]
       },
       {
         "name": "Check Box (84)",
@@ -148,7 +204,8 @@
         "node_id": "84",
         "minimum": "",
         "maximum": "",
-        "description": "Replace with Blanks (String Fields)"
+        "description": "Replace with Blanks (String Fields)",
+        "list_format": null
       },
       {
         "name": "Check Box (117)",
@@ -159,7 +216,8 @@
         "node_id": "117",
         "minimum": "",
         "maximum": "",
-        "description": "Replace with 0 (Numeric Fields)"
+        "description": "Replace with 0 (Numeric Fields)",
+        "list_format": null
       },
       {
         "name": "Check Box (15)",
@@ -170,7 +228,8 @@
         "node_id": "15",
         "minimum": "",
         "maximum": "",
-        "description": "Leading and Trailing Whitespace"
+        "description": "Leading and Trailing Whitespace",
+        "list_format": null
       },
       {
         "name": "Check Box (109)",
@@ -181,7 +240,8 @@
         "node_id": "109",
         "minimum": "",
         "maximum": "",
-        "description": "Tabs, Line Breaks, and Duplicate Whitespace"
+        "description": "Tabs, Line Breaks, and Duplicate Whitespace",
+        "list_format": null
       },
       {
         "name": "Check Box (122)",
@@ -192,7 +252,8 @@
         "node_id": "122",
         "minimum": "",
         "maximum": "",
-        "description": "All Whitespace"
+        "description": "All Whitespace",
+        "list_format": null
       },
       {
         "name": "Check Box (53)",
@@ -203,7 +264,8 @@
         "node_id": "53",
         "minimum": "",
         "maximum": "",
-        "description": "Letters"
+        "description": "Letters",
+        "list_format": null
       },
       {
         "name": "Check Box (58)",
@@ -214,7 +276,8 @@
         "node_id": "58",
         "minimum": "",
         "maximum": "",
-        "description": "Numbers"
+        "description": "Numbers",
+        "list_format": null
       },
       {
         "name": "Check Box (70)",
@@ -225,7 +288,8 @@
         "node_id": "70",
         "minimum": "",
         "maximum": "",
-        "description": "Punctuation"
+        "description": "Punctuation",
+        "list_format": null
       },
       {
         "name": "Check Box (77)",
@@ -236,7 +300,8 @@
         "node_id": "77",
         "minimum": "",
         "maximum": "",
-        "description": "Modify Case"
+        "description": "Modify Case",
+        "list_format": null
       },
       {
         "name": "Drop Down (81)",
@@ -251,7 +316,8 @@
         "node_id": "81",
         "minimum": "",
         "maximum": "",
-        "description": ""
+        "description": "",
+        "list_format": null
       }
     ]
   },
@@ -365,6 +431,138 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "3 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Questions/Check Box (109)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (117)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (122)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (135)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (136)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (15)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (53)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (58)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (70)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (77)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Check Box (84)": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/Drop Down (81)": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/Cleanse.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/List Box (11)"
+  ],
+  "format_domains": {}
 }

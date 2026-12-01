@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -16,17 +17,20 @@
         "True",
         "yyyy-MM-dd"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/AlteryxLogo": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/DateFormat": {
       "observed": [
@@ -55,35 +59,47 @@
         "yyyy-MM-dd",
         "yyyy-MM-dd hh:mm:ss",
         "yyyyMMdd\t"
-      ]
+      ],
+      "confidence": "static_only"
     },
     "Questions/HeaderText": {
       "observed": [
         "Alteryx Report"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/ImageFile": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/IncludeDate": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/IncludeImage": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Questions/OwnLogo": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -134,7 +150,8 @@
         "node_id": "55",
         "minimum": "",
         "maximum": "",
-        "description": "Enter the report title:"
+        "description": "Enter the report title:",
+        "list_format": null
       },
       {
         "name": "IncludeDate",
@@ -145,7 +162,8 @@
         "node_id": "57",
         "minimum": "",
         "maximum": "",
-        "description": "Include the date in your report header."
+        "description": "Include the date in your report header.",
+        "list_format": null
       },
       {
         "name": "DateFormat",
@@ -179,7 +197,8 @@
         "node_id": "56",
         "minimum": "",
         "maximum": "",
-        "description": "Specify the date format:"
+        "description": "Specify the date format:",
+        "list_format": null
       },
       {
         "name": "IncludeImage",
@@ -190,7 +209,8 @@
         "node_id": "62",
         "minimum": "",
         "maximum": "",
-        "description": "Include an image (logo) on your header."
+        "description": "Include an image (logo) on your header.",
+        "list_format": null
       },
       {
         "name": "AlteryxLogo",
@@ -201,7 +221,8 @@
         "node_id": "58",
         "minimum": "",
         "maximum": "",
-        "description": "Use the Alteryx logo"
+        "description": "Use the Alteryx logo",
+        "list_format": null
       },
       {
         "name": "OwnLogo",
@@ -212,7 +233,8 @@
         "node_id": "61",
         "minimum": "",
         "maximum": "",
-        "description": "Specify custom image:"
+        "description": "Specify custom image:",
+        "list_format": null
       },
       {
         "name": "ImageFile",
@@ -223,7 +245,8 @@
         "node_id": "59",
         "minimum": "",
         "maximum": "",
-        "description": "Browse to the image to use in the report header:"
+        "description": "Browse to the image to use in the report header:",
+        "list_format": null
       }
     ]
   },
@@ -262,6 +285,51 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "6 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Questions/DateFormat": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/HeaderMacro.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/IncludeDate": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/HeaderMacro.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Questions/IncludeImage": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "macro_question",
+          "path": "bin/RuntimeData/Macros/HeaderMacro.yxmc"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/AlteryxLogo",
+    "Questions/HeaderText",
+    "Questions/ImageFile",
+    "Questions/OwnLogo"
+  ],
+  "format_domains": {}
 }

@@ -5,61 +5,73 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CommaDecimal": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CommaDecimal/@value": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OrderChanged": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OrderChanged/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@description": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@forced": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@rename": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@selected": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@size": {
       "observed": [
@@ -87,7 +99,8 @@
         "64",
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SelectFields/SelectField/@type": {
       "observed": [
@@ -105,7 +118,8 @@
         "V_String",
         "V_WString"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -230,6 +244,26 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "9 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/CommaDecimal",
+    "Configuration/OrderChanged",
+    "Configuration/SelectFields",
+    "Configuration/SelectFields/SelectField"
+  ],
+  "unresolved_paths": [
+    "Configuration/CommaDecimal/@value",
+    "Configuration/OrderChanged/@value",
+    "Configuration/SelectFields/SelectField/@description",
+    "Configuration/SelectFields/SelectField/@field",
+    "Configuration/SelectFields/SelectField/@forced",
+    "Configuration/SelectFields/SelectField/@rename",
+    "Configuration/SelectFields/SelectField/@selected",
+    "Configuration/SelectFields/SelectField/@size",
+    "Configuration/SelectFields/SelectField/@type"
+  ],
+  "format_domains": {}
 }

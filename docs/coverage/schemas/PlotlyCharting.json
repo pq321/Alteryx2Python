@@ -5,15 +5,18 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Batch": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Batch/ColumnsToBatchBy": {
       "observed": [
@@ -21,120 +24,142 @@
         "Name",
         "Region"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Batch/ColumnsToBatchBy/@{http://james.newtonking.com/projects/json}Array": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Batch/TemplateString": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/@{http://james.newtonking.com/projects/json}Array": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/arrowcolor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/arrowwidth": {
       "observed": [
         "2"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/ax": {
       "observed": [
         "61"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/ay": {
       "observed": [
         "-109"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/font": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/font/color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/font/size": {
       "observed": [
         "12"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/text": {
       "observed": [
         "Lowest Sales Figures"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/textangle": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/x": {
       "observed": [
         "2.1334792122538291"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/annotations/y": {
       "observed": [
         "132729.57567072686"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/autosize": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/dragmode": {
       "observed": [
         "zoom"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/font": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/font/family": {
       "observed": [
         "sans-serif"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/font/size": {
       "observed": [
         "12"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/height": {
       "observed": [
@@ -142,42 +167,50 @@
         "288",
         "849"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/hovermode": {
       "observed": [
         "closest"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/legend": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/legend/bgcolor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/legend/borderwidth": {
       "observed": [
         "0",
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/legend/font": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/legend/font/size": {
       "observed": [
         "12"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/margin": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/margin/b": {
       "observed": [
@@ -185,7 +218,8 @@
         "72",
         "80"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/margin/l": {
       "observed": [
@@ -193,13 +227,15 @@
         "72",
         "80"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/margin/pad": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/margin/t": {
       "observed": [
@@ -207,39 +243,46 @@
         "100",
         "72"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/ppi": {
       "observed": [
         "72"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/showlegend": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/title": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/title/text": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/titlefont": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/titlefont/size": {
       "observed": [
         "17",
         "22"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/width": {
       "observed": [
@@ -247,42 +290,49 @@
         "432",
         "700"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/AyxArray": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/AyxArray/range": {
       "observed": [
         "0",
         "6"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/autorange": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/dtick": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/nticks": {
       "observed": [
         "0",
         "4"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/range": {
       "observed": [
@@ -297,82 +347,96 @@
         "6",
         "6.5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/showgrid": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/showline": {
       "observed": [
         "false"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/showspikes": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/showticklabels": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/tick0": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/tickfont": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/tickfont/size": {
       "observed": [
         "10",
         "12"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/tickmode": {
       "observed": [
         "auto"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/title": {
       "observed": [
         "Arrival Minutes - Accident Minutes",
         "Weekday"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/title/text": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/titlefont": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/titlefont/color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/titlefont/size": {
       "observed": [
         "14",
         "18"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/xaxis/type": {
       "observed": [
@@ -380,41 +444,48 @@
         "date",
         "linear"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/AyxArray": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/AyxArray/range": {
       "observed": [
         "0",
         "2715970.5792972459"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/autorange": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/dtick": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/nticks": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/range": {
       "observed": [
@@ -433,55 +504,64 @@
         "33.944047721625395",
         "993.48601556570577"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/showgrid": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/showline": {
       "observed": [
         "false"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/showspikes": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/showticklabels": {
       "observed": [
         "false"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/tick0": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/tickfont": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/tickfont/size": {
       "observed": [
         "10",
         "12"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/tickmode": {
       "observed": [
         "auto"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/title": {
       "observed": [
@@ -489,119 +569,141 @@
         "Month",
         "Sales"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/title/text": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/titlefont": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/titlefont/color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/titlefont/size": {
       "observed": [
         "18"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Layout/yaxis/type": {
       "observed": [
         "linear"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/@{http://james.newtonking.com/projects/json}Array": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/colorbar": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/colorbar/title": {
       "observed": [
         "Medic Minutes Late",
         "Weekday Count per Month"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/fill": {
       "observed": [
         "none",
         "tozeroy"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/hoverinfo": {
       "observed": [
         "x+y",
         "y"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/line": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/line/width": {
       "observed": [
         "2"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/cauto": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/cmax": {
       "observed": [
         "Jefferson County0.5"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/line": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/line/width": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/size": {
       "observed": [
         "12",
         "6"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/marker/symbol": {
       "observed": [
         "star-diamond"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/mode": {
       "observed": [
@@ -609,7 +711,8 @@
         "lines+markers",
         "markers"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/name": {
       "observed": [
@@ -619,29 +722,34 @@
         "Total US Deaths",
         "Traffic fatalities by date"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/orientation": {
       "observed": [
         "v"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/showlegend": {
       "observed": [
         "false"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/@{http://james.newtonking.com/projects/json}Array": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/groups": {
       "observed": [
@@ -653,17 +761,20 @@
         "Douglas County",
         "Jefferson County"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/groupssrc": {
       "observed": [
         "County"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/target": {
       "observed": [
@@ -675,47 +786,56 @@
         "Douglas County",
         "Jefferson County"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value/hoverinfo": {
       "observed": [
         "name"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value/marker": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value/marker/color": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value/marker/line": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value/marker/line/width": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/styles/value/marker/size": {
       "observed": [
         "6"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/transforms/type": {
       "observed": [
         "groupby"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/type": {
       "observed": [
@@ -723,7 +843,8 @@
         "heatmap",
         "scatter"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/xsrc": {
       "observed": [
@@ -735,7 +856,8 @@
         "Weekday",
         "Year"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/ysrc": {
       "observed": [
@@ -748,34 +870,39 @@
         "Total US Value",
         "Value"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/zauto": {
       "observed": [
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/zmax": {
       "observed": [
         "136",
         "210"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/zmin": {
       "observed": [
         "1",
         "49"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChartingFields/Traces/zsrc": {
       "observed": [
         "Arrival Minutes - Accident",
         "Count"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -817,6 +944,142 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "97 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/ChartingFields",
+    "Configuration/ChartingFields/Batch",
+    "Configuration/ChartingFields/Batch/ColumnsToBatchBy",
+    "Configuration/ChartingFields/Layout",
+    "Configuration/ChartingFields/Layout/annotations",
+    "Configuration/ChartingFields/Layout/annotations/font",
+    "Configuration/ChartingFields/Layout/font",
+    "Configuration/ChartingFields/Layout/legend",
+    "Configuration/ChartingFields/Layout/legend/font",
+    "Configuration/ChartingFields/Layout/margin",
+    "Configuration/ChartingFields/Layout/title",
+    "Configuration/ChartingFields/Layout/titlefont",
+    "Configuration/ChartingFields/Layout/xaxis",
+    "Configuration/ChartingFields/Layout/xaxis/AyxArray",
+    "Configuration/ChartingFields/Layout/xaxis/tickfont",
+    "Configuration/ChartingFields/Layout/xaxis/title",
+    "Configuration/ChartingFields/Layout/xaxis/titlefont",
+    "Configuration/ChartingFields/Layout/yaxis",
+    "Configuration/ChartingFields/Layout/yaxis/AyxArray",
+    "Configuration/ChartingFields/Layout/yaxis/tickfont",
+    "Configuration/ChartingFields/Layout/yaxis/title",
+    "Configuration/ChartingFields/Layout/yaxis/titlefont",
+    "Configuration/ChartingFields/Traces",
+    "Configuration/ChartingFields/Traces/colorbar",
+    "Configuration/ChartingFields/Traces/line",
+    "Configuration/ChartingFields/Traces/marker",
+    "Configuration/ChartingFields/Traces/marker/line",
+    "Configuration/ChartingFields/Traces/transforms",
+    "Configuration/ChartingFields/Traces/transforms/styles",
+    "Configuration/ChartingFields/Traces/transforms/styles/value",
+    "Configuration/ChartingFields/Traces/transforms/styles/value/marker",
+    "Configuration/ChartingFields/Traces/transforms/styles/value/marker/line"
+  ],
+  "unresolved_paths": [
+    "Configuration/ChartingFields/Batch/ColumnsToBatchBy",
+    "Configuration/ChartingFields/Batch/ColumnsToBatchBy/@{http://james.newtonking.com/projects/json}Array",
+    "Configuration/ChartingFields/Batch/TemplateString",
+    "Configuration/ChartingFields/Layout/annotations/@{http://james.newtonking.com/projects/json}Array",
+    "Configuration/ChartingFields/Layout/annotations/arrowcolor",
+    "Configuration/ChartingFields/Layout/annotations/arrowwidth",
+    "Configuration/ChartingFields/Layout/annotations/ax",
+    "Configuration/ChartingFields/Layout/annotations/ay",
+    "Configuration/ChartingFields/Layout/annotations/font/color",
+    "Configuration/ChartingFields/Layout/annotations/font/size",
+    "Configuration/ChartingFields/Layout/annotations/text",
+    "Configuration/ChartingFields/Layout/annotations/textangle",
+    "Configuration/ChartingFields/Layout/annotations/x",
+    "Configuration/ChartingFields/Layout/annotations/y",
+    "Configuration/ChartingFields/Layout/autosize",
+    "Configuration/ChartingFields/Layout/dragmode",
+    "Configuration/ChartingFields/Layout/font/family",
+    "Configuration/ChartingFields/Layout/font/size",
+    "Configuration/ChartingFields/Layout/height",
+    "Configuration/ChartingFields/Layout/hovermode",
+    "Configuration/ChartingFields/Layout/legend/bgcolor",
+    "Configuration/ChartingFields/Layout/legend/borderwidth",
+    "Configuration/ChartingFields/Layout/legend/font/size",
+    "Configuration/ChartingFields/Layout/margin/b",
+    "Configuration/ChartingFields/Layout/margin/l",
+    "Configuration/ChartingFields/Layout/margin/pad",
+    "Configuration/ChartingFields/Layout/margin/t",
+    "Configuration/ChartingFields/Layout/ppi",
+    "Configuration/ChartingFields/Layout/showlegend",
+    "Configuration/ChartingFields/Layout/title/text",
+    "Configuration/ChartingFields/Layout/titlefont/size",
+    "Configuration/ChartingFields/Layout/width",
+    "Configuration/ChartingFields/Layout/xaxis/AyxArray/range",
+    "Configuration/ChartingFields/Layout/xaxis/autorange",
+    "Configuration/ChartingFields/Layout/xaxis/dtick",
+    "Configuration/ChartingFields/Layout/xaxis/nticks",
+    "Configuration/ChartingFields/Layout/xaxis/range",
+    "Configuration/ChartingFields/Layout/xaxis/showgrid",
+    "Configuration/ChartingFields/Layout/xaxis/showline",
+    "Configuration/ChartingFields/Layout/xaxis/showspikes",
+    "Configuration/ChartingFields/Layout/xaxis/showticklabels",
+    "Configuration/ChartingFields/Layout/xaxis/tick0",
+    "Configuration/ChartingFields/Layout/xaxis/tickfont/size",
+    "Configuration/ChartingFields/Layout/xaxis/tickmode",
+    "Configuration/ChartingFields/Layout/xaxis/title",
+    "Configuration/ChartingFields/Layout/xaxis/title/text",
+    "Configuration/ChartingFields/Layout/xaxis/titlefont/color",
+    "Configuration/ChartingFields/Layout/xaxis/titlefont/size",
+    "Configuration/ChartingFields/Layout/xaxis/type",
+    "Configuration/ChartingFields/Layout/yaxis/AyxArray/range",
+    "Configuration/ChartingFields/Layout/yaxis/autorange",
+    "Configuration/ChartingFields/Layout/yaxis/dtick",
+    "Configuration/ChartingFields/Layout/yaxis/nticks",
+    "Configuration/ChartingFields/Layout/yaxis/range",
+    "Configuration/ChartingFields/Layout/yaxis/showgrid",
+    "Configuration/ChartingFields/Layout/yaxis/showline",
+    "Configuration/ChartingFields/Layout/yaxis/showspikes",
+    "Configuration/ChartingFields/Layout/yaxis/showticklabels",
+    "Configuration/ChartingFields/Layout/yaxis/tick0",
+    "Configuration/ChartingFields/Layout/yaxis/tickfont/size",
+    "Configuration/ChartingFields/Layout/yaxis/tickmode",
+    "Configuration/ChartingFields/Layout/yaxis/title",
+    "Configuration/ChartingFields/Layout/yaxis/title/text",
+    "Configuration/ChartingFields/Layout/yaxis/titlefont/color",
+    "Configuration/ChartingFields/Layout/yaxis/titlefont/size",
+    "Configuration/ChartingFields/Layout/yaxis/type",
+    "Configuration/ChartingFields/Traces/@{http://james.newtonking.com/projects/json}Array",
+    "Configuration/ChartingFields/Traces/colorbar/title",
+    "Configuration/ChartingFields/Traces/fill",
+    "Configuration/ChartingFields/Traces/hoverinfo",
+    "Configuration/ChartingFields/Traces/line/width",
+    "Configuration/ChartingFields/Traces/marker/cauto",
+    "Configuration/ChartingFields/Traces/marker/cmax",
+    "Configuration/ChartingFields/Traces/marker/color",
+    "Configuration/ChartingFields/Traces/marker/line/width",
+    "Configuration/ChartingFields/Traces/marker/size",
+    "Configuration/ChartingFields/Traces/marker/symbol",
+    "Configuration/ChartingFields/Traces/mode",
+    "Configuration/ChartingFields/Traces/name",
+    "Configuration/ChartingFields/Traces/orientation",
+    "Configuration/ChartingFields/Traces/showlegend",
+    "Configuration/ChartingFields/Traces/transforms/@{http://james.newtonking.com/projects/json}Array",
+    "Configuration/ChartingFields/Traces/transforms/groups",
+    "Configuration/ChartingFields/Traces/transforms/groupssrc",
+    "Configuration/ChartingFields/Traces/transforms/styles/target",
+    "Configuration/ChartingFields/Traces/transforms/styles/value/hoverinfo",
+    "Configuration/ChartingFields/Traces/transforms/styles/value/marker/color",
+    "Configuration/ChartingFields/Traces/transforms/styles/value/marker/line/width",
+    "Configuration/ChartingFields/Traces/transforms/styles/value/marker/size",
+    "Configuration/ChartingFields/Traces/transforms/type",
+    "Configuration/ChartingFields/Traces/type",
+    "Configuration/ChartingFields/Traces/xsrc",
+    "Configuration/ChartingFields/Traces/ysrc",
+    "Configuration/ChartingFields/Traces/zauto",
+    "Configuration/ChartingFields/Traces/zmax",
+    "Configuration/ChartingFields/Traces/zmin",
+    "Configuration/ChartingFields/Traces/zsrc"
+  ],
+  "format_domains": {}
 }

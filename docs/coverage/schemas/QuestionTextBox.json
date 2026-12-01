@@ -5,7 +5,179 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Default": {
+      "observed": [
+        "-100",
+        "100000",
+        "2015-01-01",
+        "2015-01-31",
+        "Alteryx Report",
+        "FileName",
+        "WeightedAverage"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Address",
+        "City",
+        "Client ID",
+        "Client Secret",
+        "Decay Function",
+        "End Date",
+        "Error Prefix",
+        "Expression",
+        "Global record limit for all Inputs",
+        "Keywords",
+        "Output Field Name",
+        "OutputName",
+        "Start Date",
+        "State",
+        "TempFile",
+        "TempFile1",
+        "TempFile2",
+        "TempFile3",
+        "TempFile4",
+        "TempFile5",
+        "The field value you wish to oversample",
+        "ZIP"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Hidden": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Hidden/@value": {
+      "observed": [
+        "False"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiline": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Multiline/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "CopyrightText",
+        "DecayFunction",
+        "HeaderText",
+        "InfoText",
+        "OutputFieldName",
+        "OutputName",
+        "Oversample_Value",
+        "Ranges",
+        "TempFile",
+        "TempFile1",
+        "TempFile2",
+        "TempFile3",
+        "TempFile4",
+        "TempFile5",
+        "Text Box Address",
+        "Text Box City",
+        "Text Box Client Secret",
+        "Text Box Keywords",
+        "Text Box Latitude",
+        "Text Box Longitude",
+        "Text Box State",
+        "Text Box ZIP",
+        "Text Box clientID",
+        "end_date",
+        "start_date"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Password": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Password/@value": {
+      "observed": [
+        "False",
+        "True"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "11",
+        "12",
+        "122",
+        "143",
+        "147",
+        "151",
+        "16",
+        "17",
+        "171",
+        "172",
+        "21",
+        "22",
+        "25",
+        "258",
+        "26",
+        "3",
+        "32",
+        "34",
+        "39",
+        "43",
+        "45",
+        "47",
+        "48",
+        "49",
+        "50",
+        "51",
+        "53",
+        "530",
+        "55",
+        "6",
+        "64",
+        "65",
+        "66",
+        "86",
+        "87",
+        "88",
+        "89",
+        "90"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "TextBox"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -40,6 +212,26 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "9 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/Hidden",
+    "RuntimeProperties/Questions/Question/Multiline",
+    "RuntimeProperties/Questions/Question/Password",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question/Default",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Hidden/@value",
+    "RuntimeProperties/Questions/Question/Multiline/@value",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/Password/@value",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }

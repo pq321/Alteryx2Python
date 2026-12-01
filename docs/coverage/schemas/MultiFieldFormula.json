@@ -5,33 +5,45 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChangeFieldType": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ChangeFieldType/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/CopyOutput": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CopyOutput/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Expression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldType": {
       "observed": [
@@ -39,55 +51,76 @@
         "Numeric",
         "Text"
       ],
-      "declared": []
+      "declared": [
+        "All",
+        "Bool",
+        "DateTime",
+        "Numeric",
+        "SpatialObj",
+        "Text",
+        "Time"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Fields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Fields/Field/@selected": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NewFieldAddOn": {
       "observed": [
         "New_"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/NewFieldAddOnPos": {
       "observed": [
         "Prefix",
         "Suffix"
       ],
-      "declared": []
+      "declared": [
+        "Prefix",
+        "Suffix"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/OutputFieldType": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldType/@scale": {
       "observed": [
         "0",
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldType/@size": {
       "observed": [
@@ -98,7 +131,8 @@
         "4",
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputFieldType/@type": {
       "observed": [
@@ -109,7 +143,8 @@
         "V_String",
         "V_WString"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -117,6 +152,7 @@
     "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Multi-Field_Formula.yxmd",
     "Samples/en/05 Advanced/04 Report opioid epidemic trends by year.yxmd",
     "Samples/en/05 Advanced/05 Download_and_parse_web_data.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Imputation_v2.yxmc",
     "bin/RuntimeData/Macros/Imputation_v3.yxmc",
     "bin/RuntimeData/Macros/MultiFieldBinning.yxmc",
@@ -139,6 +175,75 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "8 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/ChangeFieldType/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MultiFieldFormula"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/CopyOutput/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MultiFieldFormula"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/FieldType": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MultiFieldFormula"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/NewFieldAddOnPos": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.MultiFieldFormula"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/ChangeFieldType",
+    "Configuration/CopyOutput",
+    "Configuration/Fields",
+    "Configuration/Fields/Field",
+    "Configuration/OutputFieldType"
+  ],
+  "unresolved_paths": [
+    "Configuration/Expression",
+    "Configuration/Fields/@orderChanged",
+    "Configuration/Fields/Field/@name",
+    "Configuration/Fields/Field/@selected",
+    "Configuration/NewFieldAddOn",
+    "Configuration/OutputFieldType/@scale",
+    "Configuration/OutputFieldType/@size",
+    "Configuration/OutputFieldType/@type"
+  ],
+  "format_domains": {}
 }

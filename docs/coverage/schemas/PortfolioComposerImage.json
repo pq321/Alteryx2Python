@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/BlobField": {
       "observed": [
@@ -15,15 +16,18 @@
         "image_processed",
         "qr"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/EncodedImage": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Filename": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageMode": {
       "observed": [
@@ -31,28 +35,33 @@
         "File",
         "Static"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageStyle": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageStyle/@BorderColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageStyle/@BorderWidth": {
       "observed": [
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageStyle/@FixedWidth": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageStyle/@ImageWidth": {
       "observed": [
@@ -60,48 +69,64 @@
         "200",
         "50"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ImageStyle/@ShowBorder": {
       "observed": [
         "false",
         "true"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ModifyField": {
       "observed": [
         "FullPath"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/ModifyFilename": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ModifyFilename/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ModifyMode": {
       "observed": [
         "ReplacePath"
       ],
-      "declared": []
+      "declared": [
+        "Append",
+        "Prepend",
+        "ReplaceFile",
+        "ReplacePath"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/StaticImage": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticImage/@Format": {
       "observed": [
         "JPEG",
         "PNG"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticImage/@Height": {
       "observed": [
@@ -111,7 +136,8 @@
         "64",
         "86"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticImage/@Width": {
       "observed": [
@@ -121,7 +147,8 @@
         "792",
         "86"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticImage/@enclen": {
       "observed": [
@@ -131,7 +158,8 @@
         "4268",
         "51088"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticImage/@olen": {
       "observed": [
@@ -141,31 +169,40 @@
         "772",
         "97869"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StaticMode/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StopIfNotFound": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StopIfNotFound/@value": {
       "observed": [
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Thumbnail": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -181,6 +218,7 @@
     "Samples/en/05 Advanced/07 Create_summary_tables_for_a_report.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
     "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/Plugins/PortfolioPluginsGui.dll",
     "bin/RuntimeData/Macros/HeaderMacro.yxmc",
     "bin/RuntimeData/Macros/Social Media/FoursquareMacro.yxmc"
   ],
@@ -194,6 +232,94 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "15 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/BlobField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerImage"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerImage"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyFilename/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerImage"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ModifyMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerImage"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/StopIfNotFound/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerImage"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/ImageStyle",
+    "Configuration/ModifyFilename",
+    "Configuration/StaticImage",
+    "Configuration/StaticMode",
+    "Configuration/StopIfNotFound"
+  ],
+  "unresolved_paths": [
+    "Configuration/EncodedImage",
+    "Configuration/Filename",
+    "Configuration/ImageMode",
+    "Configuration/ImageStyle/@BorderColor",
+    "Configuration/ImageStyle/@BorderWidth",
+    "Configuration/ImageStyle/@FixedWidth",
+    "Configuration/ImageStyle/@ImageWidth",
+    "Configuration/ImageStyle/@ShowBorder",
+    "Configuration/StaticImage/@Format",
+    "Configuration/StaticImage/@Height",
+    "Configuration/StaticImage/@Width",
+    "Configuration/StaticImage/@enclen",
+    "Configuration/StaticImage/@olen",
+    "Configuration/StaticMode/@value",
+    "Configuration/Thumbnail"
+  ],
+  "format_domains": {}
 }

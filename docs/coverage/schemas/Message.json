@@ -5,15 +5,18 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Filter": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MessageExpression": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Priority": {
       "observed": [
@@ -21,13 +24,15 @@
         "Medium",
         "Normal"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Transient": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Type": {
       "observed": [
@@ -37,7 +42,8 @@
         "Message",
         "Warning"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/When": {
       "observed": [
@@ -46,7 +52,8 @@
         "First",
         "Last"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -87,6 +94,19 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "6 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration"
+  ],
+  "unresolved_paths": [
+    "Configuration/Filter",
+    "Configuration/MessageExpression",
+    "Configuration/Priority",
+    "Configuration/Transient",
+    "Configuration/Type",
+    "Configuration/When"
+  ],
+  "format_domains": {}
 }

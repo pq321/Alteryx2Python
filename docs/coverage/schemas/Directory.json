@@ -5,30 +5,38 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Directory": {
       "observed": [
         ".."
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FileSpec": {
       "observed": [
         "IFS.yxmc"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/IncludeSubDirs": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/IncludeSubDirs/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -44,6 +52,7 @@
     "Samples/en/02 Learn_one_tool_at_a_time/26 Computer Vision/Image Recognition.yxmd",
     "Samples/en/05 Advanced/01 Build_an_App/14 Find a file in a directory.yxwz",
     "Samples/en/05 Advanced/02 Build_a_Macro/06 Identify_tools_and_macros_used_in_a_workflow.yxmd",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/Predictive Tools/Supporting_Macros/IFS.yxmc"
   ],
   "engine_bindings": {
@@ -56,6 +65,29 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "2 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/IncludeSubDirs/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Directory"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/IncludeSubDirs"
+  ],
+  "unresolved_paths": [
+    "Configuration/Directory",
+    "Configuration/FileSpec"
+  ],
+  "format_domains": {}
 }

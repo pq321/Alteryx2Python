@@ -2,9 +2,20 @@
   "tool_type": "Email",
   "category": "Reporting",
   "engine_tier": "classic_primary",
-  "axes": {},
+  "axes": {
+    "Configuration/BodyIsField/@value": {
+      "observed": [],
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
+    }
+  },
   "anchors": {},
-  "sources": [],
+  "sources": [
+    "bin/Plugins/PortfolioPluginsGui.dll"
+  ],
   "engine_bindings": {
     "PortfolioPluginsGui.Email.Email": {
       "dll": "bin/Plugins/PortfolioPluginsEngine.dll",
@@ -15,7 +26,23 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "No configuration definitions or samples located",
-    "Configuration axes have not been enumerated"
-  ]
+    "Designer control inventory has not been confirmed"
+  ],
+  "domains": {
+    "Configuration/BodyIsField/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.Email"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [],
+  "unresolved_paths": [],
+  "format_domains": {}
 }

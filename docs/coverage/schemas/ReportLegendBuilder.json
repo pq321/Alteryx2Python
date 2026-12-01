@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -15,35 +16,41 @@
         "Text",
         "TextStyle"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Image Field": {
       "observed": [
         "Image"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Image Style Field": {
       "observed": [
         "ImageStyle"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Text Field": {
       "observed": [
         "Text"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Text Style Field": {
       "observed": [
         "TextStyle"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -65,7 +72,8 @@
         "node_id": "57",
         "minimum": "",
         "maximum": "",
-        "description": "Text Field"
+        "description": "Text Field",
+        "list_format": null
       },
       {
         "name": "Image Field",
@@ -76,7 +84,8 @@
         "node_id": "58",
         "minimum": "",
         "maximum": "",
-        "description": "Image Field"
+        "description": "Image Field",
+        "list_format": null
       },
       {
         "name": "Text Style Field",
@@ -87,7 +96,8 @@
         "node_id": "59",
         "minimum": "",
         "maximum": "",
-        "description": "Text Style Field"
+        "description": "Text Style Field",
+        "list_format": null
       },
       {
         "name": "Image Style Field",
@@ -98,7 +108,8 @@
         "node_id": "60",
         "minimum": "",
         "maximum": "",
-        "description": "Image Style Field"
+        "description": "Image Style Field",
+        "list_format": null
       }
     ]
   },
@@ -127,6 +138,20 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "6 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/Image Field",
+    "Questions/Image Style Field",
+    "Questions/Text Field",
+    "Questions/Text Style Field"
+  ],
+  "format_domains": {}
 }

@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value": {
       "observed": [
@@ -18,29 +19,35 @@
         "Units",
         "WeightedAverage"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Value/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/GroupFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/OutputFieldName": {
       "observed": [
         "WeightedAverage"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Value": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Questions/Weight": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -62,7 +69,8 @@
         "node_id": "19",
         "minimum": "",
         "maximum": "",
-        "description": "Value Field (Numeric)"
+        "description": "Value Field (Numeric)",
+        "list_format": null
       },
       {
         "name": "Weight",
@@ -73,7 +81,8 @@
         "node_id": "20",
         "minimum": "",
         "maximum": "",
-        "description": "Weight Field (Numeric)"
+        "description": "Weight Field (Numeric)",
+        "list_format": null
       },
       {
         "name": "OutputFieldName",
@@ -84,7 +93,8 @@
         "node_id": "21",
         "minimum": "",
         "maximum": "",
-        "description": "Output Field Name"
+        "description": "Output Field Name",
+        "list_format": null
       },
       {
         "name": "GroupFields",
@@ -95,7 +105,12 @@
         "node_id": "22",
         "minimum": "",
         "maximum": "",
-        "description": "Grouping Fields (Optional)"
+        "description": "Grouping Fields (Optional)",
+        "list_format": [
+          "",
+          "\" action=\"GroupBy\"/><SummarizeField field=\"",
+          ""
+        ]
       }
     ]
   },
@@ -139,6 +154,20 @@
     ]
   },
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "6 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/Value"
+  ],
+  "unresolved_paths": [
+    "Configuration/Value",
+    "Configuration/Value/@name",
+    "Questions/GroupFields",
+    "Questions/OutputFieldName",
+    "Questions/Value",
+    "Questions/Weight"
+  ],
+  "format_domains": {}
 }

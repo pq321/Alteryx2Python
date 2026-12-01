@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CreateField_Name": {
       "observed": [
@@ -31,7 +32,8 @@
         "wedgeLet",
         "whatIfTestValue"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CreateField_Size": {
       "observed": [
@@ -41,7 +43,8 @@
         "4",
         "8"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/CreateField_Type": {
       "observed": [
@@ -51,11 +54,13 @@
         "Float",
         "Int32"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression_Cond": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression_Init": {
       "observed": [
@@ -63,7 +68,8 @@
         "1",
         "LeftColumn"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Expression_Loop": {
       "observed": [
@@ -79,28 +85,36 @@
         "counter+1",
         "wedgeLet+1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RecordCount": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RecordCount/@value": {
       "observed": [
         "0"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UpdateField": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UpdateField/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/UpdateField_Name": {
       "observed": [
@@ -113,7 +127,8 @@
         "accountName",
         "start_date"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -122,6 +137,7 @@
     "Samples/en/02 Learn_one_tool_at_a_time/02 Preparation/Generate_Rows.yxmd",
     "Samples/en/02 Learn_one_tool_at_a_time/10 Interface/Date.yxwz",
     "Samples/en/02 Learn_one_tool_at_a_time/10 Interface/Numeric_Up_Down.yxwz",
+    "bin/Plugins/AlteryxBasePluginsGui.dll",
     "bin/RuntimeData/Macros/DateTimeNow.yxmc",
     "bin/RuntimeData/Macros/HeatMap.yxmc",
     "bin/RuntimeData/Macros/Imputation_v2.yxmc",
@@ -144,6 +160,36 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "8 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/UpdateField/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.GenerateRows"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/RecordCount",
+    "Configuration/UpdateField"
+  ],
+  "unresolved_paths": [
+    "Configuration/CreateField_Name",
+    "Configuration/CreateField_Size",
+    "Configuration/CreateField_Type",
+    "Configuration/Expression_Cond",
+    "Configuration/Expression_Init",
+    "Configuration/Expression_Loop",
+    "Configuration/RecordCount/@value",
+    "Configuration/UpdateField_Name"
+  ],
+  "format_domains": {}
 }

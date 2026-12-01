@@ -5,19 +5,23 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UniqueFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UniqueFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/UniqueFields/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -55,7 +59,15 @@
     "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/03 StrongFL_FuzzyADD.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Fuzzy_Match_Supporting_Macros/04 StrongADD_FuzzyFL_Char.yxmc",
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_GenerateReport.yxmc",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.de.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.es.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.fr.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.it.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.ja.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.pt.yxlang",
     "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.xml",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.xx.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Unique.Unique/AlteryxBasePluginsGui.Unique.UniqueConfig.zh.yxlang",
     "bin/RuntimeData/Macros/HeatMap.yxmc",
     "bin/RuntimeData/Macros/Imputation_v3.yxmc",
     "bin/RuntimeData/Macros/Predictive Tools/Field_Summary_Report.yxmc",
@@ -74,6 +86,16 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "1 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/UniqueFields",
+    "Configuration/UniqueFields/Field"
+  ],
+  "unresolved_paths": [
+    "Configuration/UniqueFields/Field/@field"
+  ],
+  "format_domains": {}
 }

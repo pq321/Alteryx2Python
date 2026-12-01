@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/AutoResetMode": {
       "observed": [
@@ -16,21 +17,31 @@
         "ByName",
         "ByPos",
         "Custom"
-      ]
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ByName_ErrorMode": {
       "observed": [
         "Ignore",
         "Warning"
       ],
-      "declared": []
+      "declared": [
+        "Error",
+        "Warning",
+        "Ignore"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ByName_OutputMode": {
       "observed": [
         "All",
         "Subset"
       ],
-      "declared": []
+      "declared": [
+        "All",
+        "Subset"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Mode": {
       "observed": [
@@ -39,27 +50,38 @@
         "Manual",
         "ManualDelayed"
       ],
-      "declared": []
+      "declared": [
+        "ByName",
+        "ByPos",
+        "Manual",
+        "ManualDelayed"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/MultiMetaInfo": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@column": {
       "observed": [
@@ -70,11 +92,13 @@
         "5",
         "6"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@size": {
       "observed": [
@@ -87,11 +111,13 @@
         "8",
         "9"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@source": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@type": {
       "observed": [
@@ -104,26 +130,34 @@
         "V_String",
         "V_WString"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputOrder": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/OutputOrder/Connection": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SetOutputOrder": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/SetOutputOrder/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -184,16 +218,92 @@
       "dll": "bin/Plugins/AlteryxBasePluginsEngine.dll",
       "sha256": "5eb07b83e3ee955ecfb211fe59ba58b27ba7098c26fea1c3dc0ce2ce1da33000",
       "entry_point": "AlteryxUnion"
-    },
-    "AlteryxBasePluginsGui.Union.Configure+E_AutoResetModes": {
-      "dll": "bin/Plugins/AlteryxBasePluginsGui.dll",
-      "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
-      "xml_axis": "Configuration/AutoResetMode"
     }
   },
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "7 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/AutoResetMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Union"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ByName_ErrorMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Union.Configure.GetConfigurationControl/SaveResultsToXml"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ByName_OutputMode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Union.Configure.GetConfigurationControl/SaveResultsToXml"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Mode": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Union.Configure.GetConfigurationControl/SaveResultsToXml"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/SetOutputOrder/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/AlteryxBasePluginsGui.dll",
+          "sha256": "a61ada793a53f243425124d015f30463236153b266c76bdaa36f12c0a4ee2f56",
+          "symbol": "AlteryxBasePluginsGui.Union"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/MultiMetaInfo",
+    "Configuration/MultiMetaInfo/MetaInfo",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field",
+    "Configuration/OutputOrder",
+    "Configuration/SetOutputOrder"
+  ],
+  "unresolved_paths": [
+    "Configuration/MultiMetaInfo/MetaInfo/@name",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@column",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@name",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@size",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@source",
+    "Configuration/MultiMetaInfo/MetaInfo/RecordInfo/Field/@type",
+    "Configuration/OutputOrder/Connection"
+  ],
+  "format_domains": {}
 }

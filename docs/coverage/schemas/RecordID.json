@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldName": {
       "observed": [
@@ -41,45 +42,53 @@
         "oversample_field__OrigOrder",
         "oversample_field__RecordID"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldSize": {
       "observed": [
         "6"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/FieldType": {
       "observed": [
         "Int32",
         "Int64"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/@orderChanged": {
       "observed": [
         "False"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/GroupFields/Field/@name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Position": {
       "observed": [
         "0",
         "1"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/StartValue": {
       "observed": [
@@ -89,7 +98,8 @@
         "1000000",
         "2000000"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {
@@ -159,6 +169,22 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "7 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "Configuration/GroupFields",
+    "Configuration/GroupFields/Field"
+  ],
+  "unresolved_paths": [
+    "Configuration/FieldName",
+    "Configuration/FieldSize",
+    "Configuration/FieldType",
+    "Configuration/GroupFields/@orderChanged",
+    "Configuration/GroupFields/Field/@name",
+    "Configuration/Position",
+    "Configuration/StartValue"
+  ],
+  "format_domains": {}
 }

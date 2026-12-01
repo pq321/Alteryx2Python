@@ -5,45 +5,61 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DataFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DataFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/DataFields/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/DataFields/Field/@selected": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/ErrorWarn": {
       "observed": [
         "Ignore",
         "Warn"
       ],
-      "declared": []
+      "declared": [
+        "Error",
+        "Ignore",
+        "Warn"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/KeyFields": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/KeyFields/Field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/KeyFields/Field/@field": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     }
   },
   "anchors": {
@@ -73,7 +89,16 @@
     "Samples/en/05 Advanced/02 Build_a_Macro/Supporting_Macros/LocOpt_RemoveNullFields.yxmc",
     "Samples/en/05 Advanced/03 Convert stock info from XML to a spreadsheet.yxmd",
     "Samples/en/05 Advanced/03 Measure_the_quality_of_data.yxmd",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.de.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.es.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.fr.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.it.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.ja.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.pt.yxlang",
     "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.xml",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.xx.yxlang",
+    "bin/HtmlPlugins/AlteryxBasePluginsGui.Transpose.Transpose/AlteryxBasePluginsGui.Transpose.TransposeConfig.zh.yxlang",
+    "bin/HtmlPlugins/_buildDist/static/js/9.9b97cee7.chunk.js",
     "bin/RuntimeData/Macros/Google_Analytics.yxmc",
     "bin/RuntimeData/Macros/Google_Analytics_v5.yxmc",
     "bin/RuntimeData/Macros/Google_Analytics_v6.yxmc",
@@ -106,7 +131,64 @@
   },
   "macro_questions": {},
   "macro_actions": {},
-  "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+  "unresolved": [],
+  "domains": {
+    "Configuration/DataFields/Field/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/9.9b97cee7.chunk.js",
+          "sha256": "2ea3e221ed71aab684d6f8acf9aa57331b2f43420cafde4e18e8f3ffa58e76e0",
+          "symbol": "(\"keyColumns\",\"KeyFields.Field\")"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/DataFields/Field/@selected": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/9.9b97cee7.chunk.js",
+          "sha256": "2ea3e221ed71aab684d6f8acf9aa57331b2f43420cafde4e18e8f3ffa58e76e0",
+          "symbol": "(\"keyColumns\",\"KeyFields.Field\")"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ErrorWarn": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/9.9b97cee7.chunk.js",
+          "sha256": "2ea3e221ed71aab684d6f8acf9aa57331b2f43420cafde4e18e8f3ffa58e76e0",
+          "symbol": "ErrorWarn"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/KeyFields/Field/@field": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "html_control",
+          "path": "bin/HtmlPlugins/_buildDist/static/js/9.9b97cee7.chunk.js",
+          "sha256": "2ea3e221ed71aab684d6f8acf9aa57331b2f43420cafde4e18e8f3ffa58e76e0",
+          "symbol": "(\"keyColumns\",\"KeyFields.Field\")"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/DataFields",
+    "Configuration/DataFields/Field",
+    "Configuration/KeyFields",
+    "Configuration/KeyFields/Field"
+  ],
+  "unresolved_paths": [],
+  "format_domains": {}
 }

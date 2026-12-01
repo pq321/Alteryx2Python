@@ -5,21 +5,24 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Key1st": {
       "observed": [
         "acct_holder",
         "key_A"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Key2nd": {
       "observed": [
         "acct_holder2",
         "key_B"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -37,6 +40,15 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "2 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration"
+  ],
+  "unresolved_paths": [
+    "Configuration/Key1st",
+    "Configuration/Key2nd"
+  ],
+  "format_domains": {}
 }

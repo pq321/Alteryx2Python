@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/HeaderField": {
       "observed": [
@@ -18,53 +19,65 @@
         "Table",
         "Text"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "static_only"
     },
     "Configuration/HeaderMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/HeaderMode/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/Images": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image/@Format": {
       "observed": [
         "PNG"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image/@Height": {
       "observed": [
         "40",
         "64"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image/@Width": {
       "observed": [
         "229",
         "238"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image/@enclen": {
       "observed": [
         "3336",
         "4408"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image/@key": {
       "observed": [
@@ -73,20 +86,23 @@
         "-279425206",
         "945315127"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Images/Image/@olen": {
       "observed": [
         "2438",
         "3222"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Message": {
       "observed": [
         "Generalize then Smooth"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Output": {
       "observed": [
@@ -97,7 +113,8 @@
         "Text",
         "Title"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Position": {
       "observed": [
@@ -105,85 +122,115 @@
         "Below",
         "Right"
       ],
-      "declared": []
+      "declared": [
+        "Above",
+        "Below",
+        "Left",
+        "Right"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RawMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RawMode/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RichTextMode": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/RichTextMode/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     },
     "Configuration/RichTextString": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style/@BackColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style/@FontName": {
       "observed": [
         "Arial Black",
         "Times New Roman"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style/@FontSize": {
       "observed": [
         "14",
         "26"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style/@ForeColor": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style/@Justify": {
       "observed": [
         "Center",
         "Left"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Styles/Style/@Name": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ValidatePCXML": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/ValidatePCXML/@value": {
       "observed": [
         "False",
         "True"
       ],
-      "declared": []
+      "declared": [
+        "False",
+        "True"
+      ],
+      "confidence": "static_only"
     }
   },
   "anchors": {},
@@ -209,6 +256,7 @@
     "Samples/en/05 Advanced/07 Smooth_spatial_objects_on_a_map.yxmd",
     "Samples/en/05 Advanced/10 Create_tables_from_unicode_data.yxmd",
     "Samples/en/05 Advanced/11 Create_a_report_layout.yxmd",
+    "bin/Plugins/PortfolioPluginsGui.dll",
     "bin/RuntimeData/Macros/FooterMacro.yxmc",
     "bin/RuntimeData/Macros/HeaderMacro.yxmc",
     "bin/RuntimeData/Macros/Legend_Builder.yxmc",
@@ -225,6 +273,109 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "15 configuration paths lack a proven domain"
+  ],
+  "domains": {
+    "Configuration/HeaderField": {
+      "kind": "input_field",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerText"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/HeaderMode/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerText"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/Position": {
+      "kind": "enum",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerText"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RawMode/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerText"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/RichTextMode/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerText"
+        }
+      ],
+      "confidence": "static_only"
+    },
+    "Configuration/ValidatePCXML/@value": {
+      "kind": "boolean",
+      "evidence": [
+        {
+          "source": "managed_serializer",
+          "path": "bin/Plugins/PortfolioPluginsGui.dll",
+          "sha256": "ed4413d92c3031b462962632fad1d5b39ec75aa6043f8fc9b75243058ba41b6a",
+          "symbol": "PortfolioPluginsGui.ComposerText"
+        }
+      ],
+      "confidence": "static_only"
+    }
+  },
+  "structural_paths": [
+    "Configuration",
+    "Configuration/HeaderMode",
+    "Configuration/Images",
+    "Configuration/Images/Image",
+    "Configuration/RawMode",
+    "Configuration/RichTextMode",
+    "Configuration/Styles",
+    "Configuration/Styles/Style",
+    "Configuration/ValidatePCXML"
+  ],
+  "unresolved_paths": [
+    "Configuration/Images/Image/@Format",
+    "Configuration/Images/Image/@Height",
+    "Configuration/Images/Image/@Width",
+    "Configuration/Images/Image/@enclen",
+    "Configuration/Images/Image/@key",
+    "Configuration/Images/Image/@olen",
+    "Configuration/Message",
+    "Configuration/Output",
+    "Configuration/RichTextString",
+    "Configuration/Styles/Style/@BackColor",
+    "Configuration/Styles/Style/@FontName",
+    "Configuration/Styles/Style/@FontSize",
+    "Configuration/Styles/Style/@ForeColor",
+    "Configuration/Styles/Style/@Justify",
+    "Configuration/Styles/Style/@Name"
+  ],
+  "format_domains": {}
 }

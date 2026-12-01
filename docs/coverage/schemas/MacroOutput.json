@@ -5,7 +5,8 @@
   "axes": {
     "Configuration": {
       "observed": [],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Abbrev": {
       "observed": [
@@ -24,7 +25,8 @@
         "d",
         "s"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
     },
     "Configuration/Name": {
       "observed": [
@@ -81,7 +83,158 @@
         "Summary",
         "Validation"
       ],
-      "declared": []
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Description": {
+      "observed": [
+        "Assigned Pairs",
+        "Data",
+        "Demand Surface",
+        "Detail",
+        "Estimation",
+        "Final Locations",
+        "Holdout",
+        "Left over Supply",
+        "Network Score",
+        "New Locations",
+        "NewLocations",
+        "Optimal New Locations",
+        "Output",
+        "Output10",
+        "Output11",
+        "Output13",
+        "Output16",
+        "Output17",
+        "Output18",
+        "Output80",
+        "Output9",
+        "Parameters",
+        "Report",
+        "Reports",
+        "Score",
+        "Validation"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Name": {
+      "observed": [
+        "Assigned Pairs",
+        "Data",
+        "Demand Surface",
+        "Detail",
+        "Estimation",
+        "Final Locations",
+        "Holdout",
+        "Left over Supply",
+        "Network Score",
+        "New Locations",
+        "NewLocations",
+        "Optimal New Locations",
+        "Output",
+        "Output10",
+        "Output11",
+        "Output13",
+        "Output16",
+        "Output17",
+        "Output18",
+        "Output80",
+        "Output9",
+        "Parameters",
+        "Report",
+        "Reports",
+        "Score",
+        "Validation"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId": {
+      "observed": [],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/ToolId/@value": {
+      "observed": [
+        "10",
+        "104",
+        "105",
+        "112",
+        "116",
+        "121",
+        "125",
+        "13",
+        "135",
+        "136",
+        "15",
+        "16",
+        "166",
+        "167",
+        "18",
+        "20",
+        "202",
+        "205",
+        "21",
+        "211",
+        "224",
+        "23",
+        "26",
+        "267",
+        "27",
+        "271",
+        "272",
+        "277",
+        "28",
+        "29",
+        "321",
+        "322",
+        "33",
+        "42",
+        "43",
+        "44",
+        "45",
+        "452",
+        "46",
+        "5",
+        "51",
+        "53",
+        "538",
+        "54",
+        "55",
+        "57",
+        "58",
+        "59",
+        "6",
+        "60",
+        "62",
+        "63",
+        "64",
+        "65",
+        "66",
+        "7",
+        "75",
+        "76",
+        "8",
+        "80",
+        "83",
+        "84",
+        "9"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
+    },
+    "RuntimeProperties/Questions/Question/Type": {
+      "observed": [
+        "MacroOutput"
+      ],
+      "declared": [],
+      "confidence": "observed_only"
     }
   },
   "anchors": {},
@@ -173,6 +326,21 @@
   "macro_questions": {},
   "macro_actions": {},
   "unresolved": [
-    "Some XML paths lack a declared value domain"
-  ]
+    "6 configuration paths lack a proven domain"
+  ],
+  "domains": {},
+  "structural_paths": [
+    "Configuration",
+    "RuntimeProperties/Questions/Question",
+    "RuntimeProperties/Questions/Question/ToolId"
+  ],
+  "unresolved_paths": [
+    "Configuration/Abbrev",
+    "Configuration/Name",
+    "RuntimeProperties/Questions/Question/Description",
+    "RuntimeProperties/Questions/Question/Name",
+    "RuntimeProperties/Questions/Question/ToolId/@value",
+    "RuntimeProperties/Questions/Question/Type"
+  ],
+  "format_domains": {}
 }
