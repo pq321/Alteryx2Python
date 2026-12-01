@@ -13,7 +13,7 @@ def _bool_value(node: Any, default: bool = False) -> bool:
     return str(raw).strip().lower() == "true"
 
 
-def parse_findreplace_config(raw_config: dict[str, Any]) -> ToolParserResult:
+def parse_findreplace_config(raw_config: dict[str, Any], *, amp: bool = False) -> ToolParserResult:
     append_fields = [
         str(attributes(field).get("field", ""))
         for field in as_list(child(raw_config, "ReplaceAppendFields").get("Field", []))
@@ -31,6 +31,8 @@ def parse_findreplace_config(raw_config: dict[str, Any]) -> ToolParserResult:
     }
     if "value" in attributes(raw_config.get("ReplaceMultipleFound")):
         settings["replace_multiple_found"] = _bool_value(raw_config["ReplaceMultipleFound"])
+    elif amp and settings["replace_mode"].casefold() == "replace":
+        settings["replace_multiple_found"] = True
     try:
         settings["find_mode"], settings["replace_mode"] = findreplace_modes(settings)
     except ValueError as error:

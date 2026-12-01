@@ -15,7 +15,7 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.generator.ir_optimizer import OptimizationResult
-from alteryx2python.generator.native_io import target_table_format
+from alteryx2python.generator.native_io import csv_field_length, target_table_format
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import NodeIR, WorkflowIR
 from alteryx2python.tools.dbfileinput import (
@@ -431,6 +431,7 @@ def extract_config(
                 entry["expected_suffix"] = suffix
             if is_csv:
                 entry["delimiter"] = input_delimiter(cfg)
+                entry["field_length"] = csv_field_length(cfg)
                 enc = input_encoding(cfg)
                 if enc:
                     entry["encoding"] = enc

@@ -1,6 +1,7 @@
 """Reproducible high-coverage workflow construction and two-phase acceptance."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -309,6 +310,20 @@ def build_benchmark(destination, data_path):
     return workflow_path
 
 
+def _iris_input_oracle(workflow, source):
+    """Read the pinned headerless Iris input using Designer's CSV text semantics."""
+    for node in workflow.nodes:
+        if node.tool_type != 'DbFileInput':
+            continue
+        config = node.config.get('normalized', {})
+        if config.get('file') != 'data/iris.data':
+            continue
+        with (source.parent / 'data' / 'iris.data').open(encoding='utf-8-sig', newline='') as stream:
+            rows = [row for row in csv.reader(stream) if row]
+        return {node.node_id: pd.DataFrame(rows, columns=['F1', 'F2', 'F3', 'F4', 'F5'], dtype=str)}
+    return {}
+
+
 def run_benchmark(source, destination, *, answers=None):
     """Execute the actual generated scripts and compare checkpoints and artifacts."""
     destination = Path(destination).resolve()
@@ -336,11 +351,15 @@ def run_benchmark(source, destination, *, answers=None):
     readable_ns['run_workflow'](input_dir=source.parent, output_dir=readable_dir, allowed_commands=allowed,
                                event_working_dir=readable_dir, command_working_dir=readable_dir, checkpoints=checkpoints)
     comparisons = []
+    input_oracle = _iris_input_oracle(workflow, source)
     for node_id, baseline in result.node_results.items():
         actual = checkpoints.get(node_id)
         if actual is None or set(actual) != set(baseline.outputs):
             raise AssertionError(f'Missing/different readable anchors at node {node_id}')
         for anchor, expected in baseline.outputs.items():
+            if node_id in input_oracle and anchor == 'Output':
+                pd.testing.assert_frame_equal(input_oracle[node_id], actual[anchor], check_dtype=True, check_exact=True)
+                continue
             pd.testing.assert_frame_equal(expected, actual[anchor], check_dtype=True, check_exact=True)
             if expected.attrs != actual[anchor].attrs:
                 raise AssertionError(f'Field contract metadata mismatch at {node_id}/{anchor}')

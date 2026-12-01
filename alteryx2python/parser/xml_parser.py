@@ -593,6 +593,14 @@ class XmlWorkflowParser(BaseWorkflowParser):
             contents = contents.encode("utf-8")
         root = ElementTree.fromstring(contents)
         edges = _build_edges(root)
+        engine_flags = (
+            root.find("./Properties/RunWithE2"),
+            root.find("./Properties/RuntimeProperties/EnableEngine2"),
+        )
+        amp = any(
+            flag is not None and flag.get("value", flag.text or "").strip().casefold() in {"true", "1"}
+            for flag in engine_flags
+        )
 
         incoming_anchor_names: dict[str, set[str]] = defaultdict(set)
         outgoing_anchor_names: dict[str, set[str]] = defaultdict(set)
@@ -683,7 +691,10 @@ class XmlWorkflowParser(BaseWorkflowParser):
                 if parser is None:
                     normalized_config = raw_config
                 else:
-                    parsed = parser(raw_config)
+                    if tool_type in {"Filter", "FindReplace"}:
+                        parsed = parser(raw_config, amp=amp)
+                    else:
+                        parsed = parser(raw_config)
                     normalized_config = parsed.normalized_config
                     warnings.extend(
                         [f"Node {node_id} ({tool_type}): {message}" for message in parsed.warnings]

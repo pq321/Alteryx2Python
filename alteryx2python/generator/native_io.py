@@ -15,6 +15,7 @@ from alteryx2python.tools.dbfileinput import (
     _file_attribute,
     _header_row,
     _import_line,
+    _option,
     _record_limit,
     _split_alteryx_file_reference,
     excel_selection_options,
@@ -42,6 +43,21 @@ def target_table_format(code: str, suffix: str) -> str | None:
     if code:
         return families.get(code)
     return "xml" if suffix == ".xml" else SUFFIX_FORMATS.get(suffix)
+
+
+def csv_field_length(config: dict) -> int:
+    value = int(_option(config, "FieldLen", "254") or "254")
+    if value <= 0:
+        raise UnsupportedLowering("CSV FieldLen must be positive")
+    return value
+
+
+def csv_text_fields(frame, field_length):
+    output = frame.apply(lambda column: column.str.slice(stop=field_length))
+    output.attrs["alteryx_schema"] = [
+        {"name": name, "type": "V_WString", "size": field_length} for name in output.columns
+    ]
+    return output
 
 
 def read_json_table(path, limit, *, encoding, structured, single_field):
@@ -187,7 +203,7 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
         read_csv = compiler.linker.function(read_delimited_file) if compiler is not None else 'read_delimited_file'
         lines.append(
             f"output = {read_csv}(path, delimiter={_delimiter(config)!r}, "
-            f"{options}, encoding={_encoding(config)!r})"
+            f"{options}, encoding={_encoding(config)!r}, dtype=str)"
         )
     else:
         selection = excel_selection_options(selector, dict(skiprows=skiprows, nrows=limit, header=0 if header else None))
@@ -196,6 +212,9 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
         lines.append(f"output = {read_excel}(path, {excel_options})")
     if not header:
         lines.append('output.columns = [f"F{index}" for index in range(1, len(output.columns) + 1)]')
+    if csv:
+        format_fields = compiler.linker.function(csv_text_fields) if compiler else "csv_text_fields"
+        lines.append(f"output = {format_fields}(output, {csv_field_length(config)!r})")
     return lines + ["return output"]
 
 

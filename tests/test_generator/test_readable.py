@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 import pandas as pd
 import pytest
 
-from alteryx2python.benchmark import build_benchmark, run_benchmark
+from alteryx2python.benchmark import _iris_input_oracle, build_benchmark, run_benchmark
 from alteryx2python.cli import main
 from alteryx2python.generator.python_generator import PythonGenerator
 from alteryx2python.generator.readable import ReadablePythonGenerator, UnsupportedLowering, read_phase_one
@@ -356,6 +356,8 @@ def test_same_compiled_program_accepts_changed_numeric_input(tmp_path):
     exec(artifact.verification_source, readable)
     baseline = {}
     exec(PythonGenerator().generate(workflow), baseline)
+    input_oracle = _iris_input_oracle(workflow, source)
+    assert len(input_oracle) == 1
     allowed = [sys.executable, str(source.parent / 'before.bat'), str(source.parent / 'after.bat')]
     for value in (5, 6.5, 7):
         expected_dir, actual_dir = tmp_path / f'baseline_{value}', tmp_path / f'readable_{value}'
@@ -369,6 +371,8 @@ def test_same_compiled_program_accepts_changed_numeric_input(tmp_path):
             event_working_dir=actual_dir, command_working_dir=actual_dir, allowed_commands=allowed, checkpoints=checkpoints)
         for node_id, result in expected.node_results.items():
             for anchor, frame in result.outputs.items():
+                if node_id in input_oracle and anchor == 'Output':
+                    frame = input_oracle[node_id]
                 pd.testing.assert_frame_equal(frame, checkpoints[node_id][anchor], check_exact=True)
     with pytest.raises(ValueError, match='maximum'):
         readable['run_workflow'](minimum_sepal_length=11, output_dir=tmp_path/'bad')

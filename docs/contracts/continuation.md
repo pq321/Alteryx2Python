@@ -106,3 +106,16 @@ M3.2 is accepted. XML output is an expected rejection in both engines and in
 the target. Classic JSON requires an explicit code page. Excel 97 `.xls` is
 legacy and out of scope for business migration, which uses `.xlsx`. The raw
 case outcomes are preserved. M3.3 begins with the 14 tools in the base contract.
+
+## M3.3 Batch 1 core tools
+
+Classic and AMP reader entry points have been traced for all 14 Batch 1 tools.
+The GUI audit covers 89 inventory paths and records the disposition of five
+legacy, format-specific, or metadata paths. The front end applies the observed
+Filter and FindReplace rules using the saved engine setting. The target CSV
+scan preserves text and the observed `V_WString` width. Twenty-eight output
+comparisons across Classic, AMP, `-O0` and `-O2` matched byte for byte, including
+leading-zero IDs and downstream numeric conversions. [Batch 1 report](core_tools_batch1.md)
+
+The full regression passed with 1,857 tests and 82.59% coverage.
+[Regression log](../../reports/rea_evidence/m3_tools/batch1/pytest-final.log)

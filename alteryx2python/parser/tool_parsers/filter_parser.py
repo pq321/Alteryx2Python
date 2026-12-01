@@ -6,16 +6,20 @@ from alteryx2python.parser.tool_parsers.common import ToolParserResult, text, ch
 import json
 
 
-def parse_filter_config(raw_config: dict[str, Any]) -> ToolParserResult:
+def parse_filter_config(raw_config: dict[str, Any], *, amp: bool = False) -> ToolParserResult:
     normalized = {
         "expression": text(raw_config.get("Expression"), ""),
         "mode": text(raw_config.get("Mode"), "Unknown"),
     }
-    if normalized['mode'] == 'Simple' and not normalized['expression']:
+    if normalized['mode'].strip() == 'Simple' and 'Simple' in raw_config:
         simple = child(raw_config, 'Simple')
         field = text(child(simple, 'Field'))
         operator = text(child(simple, 'Operator'))
-        operands = [text(item) for item in as_list(child(child(simple, 'Operands'), 'Operand'))]
+        operand_config = child(simple, 'Operands')
+        if not amp and 'Operands' not in simple:
+            operand_config = child(raw_config, 'Operands')
+        operands = [text(item) for item in as_list(child(operand_config, 'Operand'))]
+        normalized['expression'] = ''
         if not field or ']' in field:
             raise ValueError('Simple Filter requires a valid field name')
         if operator in {'=', '!=', '>', '>=', '<', '<='} and len(operands) == 1:

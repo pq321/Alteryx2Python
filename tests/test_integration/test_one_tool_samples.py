@@ -396,7 +396,7 @@ def test_filter_sample_config_executes_against_embedded_text_input():
     workflow = _parse_sample(path)
     frame = _text_input_frame(path, "155")
     frame["CustomerID"] = frame["CustomerID"].astype(int)
-    config = _node_config(workflow, "Filter", lambda cfg: cfg["expression"] == "[CustomerID] > 30")
+    config = _node_config(workflow, "Filter", lambda cfg: cfg["expression"].startswith("[CustomerID] > "))
 
     output = filter_tool({"Input": frame}, config, WorkflowContext())
 

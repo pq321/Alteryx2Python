@@ -721,7 +721,7 @@ def render_io_utils_py(
         add_input_filename, read_structured_file, wildcard_files, write_structured_file,
     )
     from alteryx2python.tools.union import stack_union_rows
-    from alteryx2python.generator.native_io import read_json_table, read_xml_table
+    from alteryx2python.generator.native_io import csv_text_fields, read_json_table, read_xml_table
 
     from alteryx2python.tools.bloboutput import write_blob_rows
     from alteryx2python.yxdb_writer import write_yxdb_table
@@ -744,6 +744,7 @@ def render_io_utils_py(
         from alteryx2python.tools.csv_input import read_delimited_file
 
         csv_reader = io_linker.function(read_delimited_file)
+    csv_schema = io_linker.function(csv_text_fields) if has_csv_in else None
     if has_excel_in:
         from alteryx2python.tools.dbfileinput import read_excel_data
 
@@ -841,13 +842,14 @@ def render_io_utils_py(
                 skiprows = int(entry.get("skip_rows", 0))
                 nrows = entry.get("max_rows")
 
-                csv_options = {"dtype": str} if fmt == "csv" and any(char in path.name for char in "*?") else {}
+                csv_options = {"dtype": str} if fmt == "csv" else {}
                 frames = []
                 for path in __EXPAND_FILES__(path, entry.get("search_subdirs", False),
                                             directory_order=entry.get("directory_order", False)):
             __READ_DISPATCH__
                     if not has_header and fmt in {"csv", "excel"} and not entry.get("sheet_list"):
                         df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
+            __CSV_SCHEMA__
                     frames.append(__FILENAME_FIELD__(df, path, entry.get("filename_mode", "none")))
                 columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))
                 df = frames[0] if len(frames) == 1 else __COMBINE_FILES__(frames, columns)
@@ -856,6 +858,9 @@ def render_io_utils_py(
                 return df
             '''
             ).strip().replace("__READ_DISPATCH__", read_dispatch)
+            .replace("__CSV_SCHEMA__", ("        if fmt == \"csv\":\n"
+                                        f"            df = {csv_schema}(df, entry['field_length'])")
+                     if csv_schema else "")
             .replace("__EXPAND_FILES__", expand_files)
             .replace("__FILENAME_FIELD__", filename_field)
             .replace("__COMBINE_FILES__", combine_files)

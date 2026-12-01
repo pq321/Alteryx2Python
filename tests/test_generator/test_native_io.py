@@ -78,10 +78,11 @@ def test_text_input_matches_runtime(config, tmp_path):
 @pytest.mark.parametrize("limit", [None, "0", "2"])
 def test_csv_headers_delimiters_offsets_and_limits(tmp_path, delimiter, header_options, has_header, limit):
     path = tmp_path / "records.csv"
+    records = [["alpha", "1"], ["beta", "2"], ["gamma", "3"]]
     rows = ["ignored", "ignored"]
     if has_header:
         rows.append(delimiter.join(["name", "amount"]))
-    rows += [delimiter.join(row) for row in [["alpha", "1"], ["beta", "2"], ["gamma", "3"]]]
+    rows += [delimiter.join(row) for row in records]
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     config = {
         "file": "records.csv|||ignored",
@@ -91,7 +92,9 @@ def test_csv_headers_delimiters_offsets_and_limits(tmp_path, delimiter, header_o
             **header_options, "Delimeter": {"text": delimiter}, "ImportLine": {"attributes": {"value": "3"}},
         },
     }
-    expected = dbfileinput_tool({}, config, WorkflowContext())["Output"]
+    columns = ["name", "amount"] if has_header else ["F1", "F2"]
+    expected_rows = records if limit is None else records[:int(limit)]
+    expected = pd.DataFrame(expected_rows, columns=columns, dtype=str)
     actual = _compile("DbFileInput", config)(input_dir=tmp_path, output_dir=tmp_path)
     pd.testing.assert_frame_equal(actual, expected, check_exact=True)
 
@@ -103,7 +106,7 @@ def test_csv_encoding_and_format_override(tmp_path):
         "file": str(path), "base_dir": str(tmp_path), "file_attributes": {"FileFormat": "0"},
         "format_specific_options": {"Delimeter": ";", "CodePage": {"text": "28591"}},
     }
-    expected = dbfileinput_tool({}, config, WorkflowContext())["Output"]
+    expected = pd.DataFrame({"name": ["caf\xe9"], "amount": ["3"]}, dtype=str)
     actual = _compile("DbFileInput", config)(input_dir=tmp_path, output_dir=tmp_path)
     pd.testing.assert_frame_equal(actual, expected, check_exact=True)
 
@@ -120,7 +123,7 @@ def test_input_binding_relocates_files_and_avoids_cwd_shadow(tmp_path, monkeypat
     }
     run = _compile("DbFileInput", config)
     monkeypatch.chdir(cwd)
-    expected = dbfileinput_tool({}, {"file": str(relocated / "data" / "input.csv")}, WorkflowContext())["Output"]
+    expected = pd.DataFrame({"amount": ["9"]}, dtype=str)
     actual = run(input_dir=relocated, output_dir=tmp_path)
     pd.testing.assert_frame_equal(actual, expected, check_exact=True)
 
@@ -333,7 +336,7 @@ def test_limited_csv_keeps_leading_zeroes_in_identifiers(tmp_path):
     path.write_bytes(b'account,amount\r\n"0012",4\r\n12,5\r\nABC,6\r\n')
     config = {"file": path.name, "file_attributes": {"RecordLimit": "2"}}
     frame = _compile("DbFileInput", config)(input_dir=tmp_path, output_dir=tmp_path)
-    assert frame.to_dict("records") == [{"account": "0012", "amount": 4}, {"account": "12", "amount": 5}]
+    assert frame.to_dict("records") == [{"account": "0012", "amount": "4"}, {"account": "12", "amount": "5"}]
 
 
 @pytest.mark.parametrize(

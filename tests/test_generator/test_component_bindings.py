@@ -252,10 +252,17 @@ def test_file_parameter_preserves_format_and_changes_data(tmp_path):
     for node in workflow.nodes:
         node.config['normalized']['base_dir'] = str(tmp_path)
     (tmp_path / 'first.csv').write_text('count\n1\n', encoding='utf-8')
-    (tmp_path / 'second.csv').write_text('count\n8\n9\n', encoding='utf-8')
+    (tmp_path / 'second.csv').write_text('count\n0008\n9\n', encoding='utf-8')
     artifact = ReadablePythonGenerator().generate(workflow)
-    compare(workflow, artifact, {'answer': 'second.csv'}, tmp_path)
     namespace = {'__file__': str(tmp_path / 'business.py')}
+    exec(artifact.verification_source, namespace)
+    checkpoints = {}
+    namespace['run_workflow'](
+        input_dir=tmp_path, output_dir=tmp_path / 'output', checkpoints=checkpoints,
+        answer='second.csv',
+    )
+    expected = pd.DataFrame({'count': ['0008', '9']}, dtype=str)
+    pd.testing.assert_frame_equal(expected, checkpoints[str(source)]['Output'], check_exact=True)
     exec(artifact.source, namespace)
     with pytest.raises(ValueError, match='format'):
         namespace['run_workflow'](input_dir=tmp_path, output_dir=tmp_path / 'bad', answer='other.xlsx')
