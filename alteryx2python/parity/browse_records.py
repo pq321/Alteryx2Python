@@ -55,9 +55,15 @@ def read_scalar_anchors(cache, install_bin, anchors):
         if not capacity or directory_end + count * stride != len(data):
             raise ValueError("Unverified Browse Everywhere cache directory layout")
         keys = struct.unpack_from(f"<{count}Q", data, _FILE_HEADER.size)
-        if len(set(keys)) != count:
-            raise ValueError("Browse Everywhere cache has duplicate anchor keys")
-        slots = {key: index for index, key in enumerate(keys)}
+        slots = {}
+        for index, key in enumerate(keys):
+            start = directory_end + index * stride
+            if not key and not any(data[start:start + header.size]):
+                # Classic reserves zero-filled blocks for outputs which never wrote a schema.
+                continue
+            if key in slots:
+                raise ValueError("Browse Everywhere cache has duplicate populated anchor keys")
+            slots[key] = index
         for item in anchors:
             try:
                 key = hash_anchor(item["node_id"] + item["anchor"])

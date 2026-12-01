@@ -1,7 +1,9 @@
 """Declared field widths for Select and Formula, shared by both compilers."""
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
+from datetime import date, datetime, time
+import re
 import warnings
 
 import pandas as pd
@@ -54,12 +56,42 @@ def _fixed_decimal(value, width, scale):
     try:
         with localcontext() as context:
             context.prec = 60
-            number = Decimal(str(value)).quantize(Decimal(1).scaleb(-scale), rounding=ROUND_HALF_UP)
+            binary_float = pd.api.types.is_float(value)
+            number = Decimal.from_float(float(value)) if binary_float else Decimal(str(value))
+            rounding = ROUND_HALF_EVEN if binary_float else ROUND_HALF_UP
+            number = number.quantize(Decimal(1).scaleb(-scale), rounding=rounding)
         if not number.is_finite() or len(format(number, 'f')) > width:
             raise InvalidOperation
         return number
     except (InvalidOperation, ValueError):
         warnings.warn('FixedDecimal conversion overflow/invalid input; converted to null', RuntimeWarning, stacklevel=2)
+        return None
+
+
+def coerce_bool(value):
+    if pd.isna(value):
+        return pd.NA
+    if pd.api.types.is_number(value) or pd.api.types.is_bool(value):
+        return bool(value)
+    return str(value).strip().lower() in {"true", "1"}
+
+
+def coerce_temporal(value, dtype):
+    if pd.isna(value):
+        return None
+    text = str(value)
+    try:
+        if dtype == 'Time':
+            return time.fromisoformat(text[:8]).isoformat()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text[:10]):
+            return None
+        day = date.fromisoformat(text[:10])
+        if dtype == 'Date':
+            return day.isoformat()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?", text):
+            return datetime.fromisoformat(text).isoformat(sep=" ", timespec="seconds")
+        return f"{day.isoformat()} 00:00:00"
+    except ValueError:
         return None
 
 
@@ -86,7 +118,7 @@ def coerce_field(series, dtype, size=None):
                 continue
             try:
                 number = Decimal(str(value))
-                integer = int(number)
+                integer = int(number.to_integral_value(rounding=ROUND_HALF_UP))
                 if not minimum <= integer <= maximum:
                     raise ValueError('integer overflow')
                 values.append(integer)
@@ -97,13 +129,13 @@ def coerce_field(series, dtype, size=None):
     if dtype == 'FixedDecimal':
         width, scale = map(int, str(size).split('.'))
         return pd.Series([_fixed_decimal(value, width, scale) for value in series], index=series.index, name=series.name, dtype=object)
-    mapping = {'Float': 'float32', 'Double': 'float64', 'Bool': 'boolean',
-               'int64': 'Int64', 'float64': 'float64', 'bool': 'boolean'}
+    if dtype in {'Bool', 'bool'}:
+        return series.map(coerce_bool).astype('boolean')
+    mapping = {'Float': 'float32', 'Double': 'float64', 'int64': 'Int64', 'float64': 'float64'}
     if dtype in mapping:
         return series.astype(mapping[dtype])
     if dtype in {'Date', 'DateTime', 'Time'}:
-        formats = {'Date': '%Y-%m-%d', 'DateTime': '%Y-%m-%d %H:%M:%S', 'Time': '%H:%M:%S'}
-        return pd.to_datetime(series, errors='coerce').dt.strftime(formats[dtype]).astype('string')
+        return series.map(lambda value: coerce_temporal(value, dtype)).astype('string')
     raise ValueError(f'Unsupported declared field type: {dtype}')
 
 

@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from alteryx2python.parity import browse_everywhere
+from alteryx2python.parity import browse_everywhere, browse_records
 from alteryx2python.parity.browse_records import _read_amp, _read_classic
 from alteryx2python.parity.capture_providers import BrowseEverywhereCapture
 from alteryx2python.parity.runner import file_hash, prepare
@@ -115,6 +115,23 @@ def test_scalar_payload_keeps_binary_float_and_null(amp):
     else:
         payload = struct.pack("<dBdB", value, 0, 0, 1)
         assert _read_classic(payload, schema, 2) == [[value], [None]]
+
+
+def test_classic_scalar_cache_allows_reserved_empty_slots(tmp_path, monkeypatch):
+    meta = '<RecordInfo><Field name="value" type="Double" size="8" /></RecordInfo>'.encode("utf-16-le")
+    payload = meta + struct.pack("<dB", 3.25, 0)
+    block = struct.pack("<QQQIQ", 1, len(payload), 1, 0, len(meta)) + payload
+    cache = tmp_path / "engine.yxbe"
+    cache.write_bytes(struct.pack("<QQQQQ", len(payload), 3, 0, 27, 0) + bytes(len(block)) + block + bytes(len(block)))
+    monkeypatch.setattr(browse_records, "_anchor_hash_function", lambda *_: {"4Output": 27}.__getitem__)
+    anchor = {
+        "node_id": "4",
+        "anchor": "Output",
+        "stored_rows": 1,
+        "total_rows": 1,
+        "schema": [{"name": "value", "type": "Double"}],
+    }
+    assert list(browse_records.read_scalar_anchors(cache, tmp_path, [anchor])) == [(anchor, [[3.25]])]
 
 
 def test_exact_values_preserve_float_difference_and_temporal_representation():

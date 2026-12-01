@@ -4,9 +4,40 @@ from calendar import monthrange
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from hashlib import md5
+from numbers import Real
 import re
 
 import pandas as pd
+
+
+def between(value, lower, upper):
+    if any(pd.isna(item) for item in (value, lower, upper)):
+        return None
+    if all(isinstance(item, str) for item in (value, lower, upper)):
+        return lower.casefold() <= value.casefold() <= upper.casefold()
+    if all(isinstance(item, (Real, Decimal)) for item in (value, lower, upper)):
+        return lower <= value <= upper
+    raise TypeError("Between requires comparable numbers or strings")
+
+
+def coalesce(first, *rest):
+    return next((value for value in (first, *rest) if not pd.isna(value)), None)
+
+
+def compare_epsilon(left, right, epsilon):
+    if pd.isna(epsilon):
+        raise ValueError("CompareEpsilon requires a non-null tolerance")
+    if pd.isna(left) or pd.isna(right):
+        return bool(pd.isna(left) and pd.isna(right))
+    return abs(float(left) - float(right)) < max(2.0 ** -52, float(epsilon))
+
+
+def is_lower_case(value):
+    return False if pd.isna(value) else value.islower()
+
+
+def is_upper_case(value):
+    return False if pd.isna(value) else value.isupper()
 
 
 def get_word(value, index):
@@ -17,11 +48,16 @@ def get_word(value, index):
     return words[position] if position < len(words) else None
 
 
-def substring(value, start, length=None):
-    if pd.isna(value) or pd.isna(start):
+def substring(value, start, *lengths):
+    if pd.isna(value):
         return None
-    start = int(start)
-    end = None if pd.isna(length) else max(0, start + int(length))
+    if len(lengths) > 1:
+        raise TypeError("Substring requires two or three arguments")
+    start = 0 if pd.isna(start) else int(start)
+    end = None
+    if lengths:
+        length = 0 if pd.isna(lengths[0]) else int(lengths[0])
+        end = max(0, start + length)
     return str(value)[max(0, start):end]
 
 
@@ -48,9 +84,8 @@ def regex_count_matches(value, pattern, ignore_case=True):
 
 
 def md5_ascii(value):
-    if pd.isna(value):
-        return None
-    return md5(str(value).encode('latin-1', errors='replace')).hexdigest()
+    text = "" if pd.isna(value) else str(value)
+    return md5(text.encode('latin-1', errors='replace')).hexdigest()
 
 
 def _round_multiple(value, multiple, direction, offset=Decimal(0)):
@@ -71,19 +106,83 @@ def floor(value, multiple=1):
 
 
 def round_multiple(value, multiple):
-    step = None if pd.isna(multiple) else abs(Decimal(str(multiple)))
+    if pd.isna(multiple):
+        return None
+    step = Decimal(str(multiple))
+    if step.is_finite() and step < 0 and not pd.isna(value):
+        rounded = _round_multiple(-Decimal(str(value)), -step, ROUND_FLOOR, Decimal('0.5'))
+        return None if rounded is None else -rounded
     return _round_multiple(value, step, ROUND_FLOOR, Decimal('0.5'))
+
+
+def _parse_numeric_datetime(text, pattern, has_time):
+    tokens = re.split(r"(%[YymdHMS])", pattern)
+    if any("%" in literal for literal in tokens[::2]):
+        return None
+    directives = tokens[1::2]
+    unique_fields = set(directives)
+    if not directives or len(unique_fields) != len(directives):
+        return None
+    widths = {"%Y": 4, "%y": 2, "%m": 2, "%d": 2, "%H": 2, "%M": 2, "%S": 2}
+    fragments = []
+    for index, directive in enumerate(directives):
+        literal = tokens[2 * index]
+        if index and literal and not any(char.isalnum() for char in literal):
+            prefix = r"[^\da-zA-Z]+"
+        else:
+            prefix = re.escape(literal)
+        fragment = prefix + rf"([0-9]{{1,{widths[directive]}}})"
+        if not has_time and directive == "%d" and index == len(directives) - 1 and literal:
+            fragment = "(?:" + fragment + ")?"
+        fragments.append(fragment)
+    match = re.match("".join(fragments) + re.escape(tokens[-1]), text)
+    if not match:
+        return None
+    fields = dict(zip(directives, match.groups()))
+    year_text = fields.get("%Y") or fields.get("%y") or "1900"
+    year = int(year_text)
+    if len(year_text) <= 2:
+        limit = datetime.now().year + 33
+        year += (limit - year) // 100 * 100
+    numbers = {key: int(number) for key, number in fields.items() if number is not None}
+    try:
+        return datetime(year, numbers.get("%m", 1), numbers.get("%d", 1),
+                        numbers.get("%H", 0), numbers.get("%M", 0), numbers.get("%S", 0))
+    except ValueError:
+        return None
 
 
 def datetime_parse(value, mask):
     if pd.isna(value) or pd.isna(mask):
         return None
-    aliases = {'%e': '%d', '%h': '%b', '%k': '%H', '%P': '%p', '%T': '%H:%M:%S'}
-    pattern = re.sub(r'%%|%[ehkPT]', lambda match: aliases.get(match[0], match[0]), str(mask))
-    try:
-        parsed = datetime.strptime(str(value), pattern)
-    except ValueError:
+    aliases = {'%e': '%d', '%h': '%b', '%k': '%H', '%P': '%p', '%T': '%H:%M:%S',
+               '%n': ' ', '%t': ' '}
+    pattern = re.sub(r'%%|%[ehkPTnt]', lambda match: aliases.get(match[0], match[0]), str(mask)).strip()
+    directives = set(re.findall(r'%%|%[a-zA-Z]', pattern))
+    if "%%" in directives:
         return None
+    has_date = bool(directives & {'%Y', '%y', '%m', '%d', '%b', '%B', '%j'})
+    has_time = bool(directives & {'%H', '%I', '%M', '%S', '%f'})
+    if not (has_date or has_time):
+        return None
+    text = str(value).strip()
+    if "%Z" in directives and re.search(r"\b(?:UTC|GMT)\b", text, re.IGNORECASE):
+        text = re.sub(r"\b(?:UTC|GMT)\b", "+0000", text, flags=re.IGNORECASE)
+        pattern = pattern.replace("%Z", "%z")
+    parsed = _parse_numeric_datetime(text, pattern, has_time) if "%y" in directives else None
+    if parsed is None:
+        try:
+            parsed = datetime.strptime(text, pattern)
+        except ValueError:
+            parsed = _parse_numeric_datetime(text, pattern, has_time)
+    if parsed is None or (has_date and parsed.year < 1400):
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    if not has_time:
+        return parsed.date().isoformat()
+    if not has_date:
+        return parsed.timetz().isoformat()
     return parsed.isoformat(sep=' ')
 
 
@@ -113,10 +212,8 @@ def datetime_trim(value, unit):
         period = 'month'
     units = ['year', 'month', 'day', 'hour', 'minute', 'second']
     period = datetime_unit(period)
-    precision = {"millisecond": 3, "microsecond": 6, "nanosecond": 9}.get(period)
     if period.isdecimal():
         precision = int(period)
-    if precision is not None:
         if not 0 <= precision <= 18:
             return None
         _, dot, fraction = str(value).partition(".")
@@ -158,7 +255,10 @@ def finance_mirr(finance_rate, reinvest_rate, *values):
 
 
 VERIFIED_FUNCTIONS = {
+    'BETWEEN': between,
     'CEIL': ceil,
+    'COALESCE': coalesce,
+    'COMPAREEPSILON': compare_epsilon,
     'DATETIMEPARSE': datetime_parse,
     'DATETIMETRIM': datetime_trim,
     'ENDSWITH': ends_with,
@@ -167,6 +267,8 @@ VERIFIED_FUNCTIONS = {
     'FINDSTRING': find_string,
     'FLOOR': floor,
     'GETWORD': get_word,
+    'ISLOWERCASE': is_lower_case,
+    'ISUPPERCASE': is_upper_case,
     'MD5_ASCII': md5_ascii,
     'REGEX_COUNTMATCHES': regex_count_matches,
     'ROUND': round_multiple,

@@ -238,7 +238,9 @@ Layer 3: 可插拔真值采集与验证层 (alteryx2python/parity/capture_provid
 
 **验收 Gate**：
 - `reports/rea_evidence/m3_formula2/` 保留完整函数表与 Classic/AMP 差异分析；
-- `expression_semantics.json` 全部矩阵在 Target Python Backend (`-O0` & `-O2`) 100% 匹配 Designer 黄金夹具，全量 `pytest` 通过。
+- `expression_semantics.json` 的确定性用例在 Target Python Backend (`-O0` & `-O2`) 逐值匹配 Designer 黄金夹具，全量 `pytest` 通过。
+- M3.1 按已批准的例外结项。20 条表达式保留原始对拍结果，并在契约记录 16 条运行时异常边界、1 条次正规数格式化边界和 3 条未实现用例。
+- 对未设种子的 `RAND()` 和 `RANDINT(n)` 单独验收。原生复跑和两种目标包均验证返回类型、值域及固定边界。统计摘要保留原始抽样差异，并独立标记随机行为验收结果。 [双引擎复跑](../reports/rea_evidence/m3_formula2/rng-replay/same-engine-diff.json)
 
 #### M3.2 通用文件格式与 I/O 契约（`FileFormat` + `FormatSpecificOptions`）
 

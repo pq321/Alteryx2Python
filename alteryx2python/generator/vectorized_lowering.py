@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass, field
 import math
 from typing import Any, Callable
@@ -14,6 +15,7 @@ from alteryx2python.expressions.ast import (
     FunctionExpression,
     LiteralExpression,
     UnaryExpression,
+    is_predicate,
 )
 from alteryx2python.expressions.numeric import as_formula_series
 from alteryx2python.generator.parameters import ParameterExpression
@@ -41,6 +43,12 @@ class LoweredExpr:
     nullable_bool: bool = False
 
 
+def expression_literal(value: Any) -> str:
+    if isinstance(value, float):
+        return ast.unparse(ast.Constant(value))
+    return repr(value)
+
+
 def _resolve_special_ref(
     node: FieldReference,
     param_names: dict[str, str],
@@ -57,7 +65,7 @@ def _resolve_special_ref(
     if clean in static_constants:
         val = static_constants[clean]
         kind = "string" if isinstance(val, str) else ("bool" if isinstance(val, bool) else ("numeric" if isinstance(val, (int, float)) else "any"))
-        return repr(val), kind
+        return expression_literal(val), kind
     return None
 
 
@@ -75,11 +83,15 @@ def _infer_param_kind(py_name: str, param_meta: dict[str, dict[str, Any]]) -> st
 
 def _ensure_bool_mask(expr: LoweredExpr, *, na_default: bool = False) -> tuple[str, set[str]]:
     if not expr.is_series:
+        if expr.kind == "string":
+            return f"(str({expr.code}).casefold() == 'true')", set(expr.imports)
         return f"bool({expr.code})", set(expr.imports)
     if expr.nullable_bool or expr.kind != "bool":
         code = expr.code
         if not (code.startswith("(") and code.endswith(")")) and " " in code:
             code = f"({code})"
+        if expr.kind == "string":
+            return f'{code}.astype("string").str.casefold().eq("true").fillna({na_default!r})', set(expr.imports)
         return f"{code}.fillna({na_default!r}).astype(bool)", set(expr.imports)
     return expr.code, set(expr.imports)
 
@@ -130,7 +142,7 @@ def try_lower_vectorized(
             if isinstance(val, bool):
                 return LoweredExpr(repr(val), is_series=False, kind="bool")
             if isinstance(val, (int, float)):
-                return LoweredExpr(repr(val), is_series=False, kind="numeric")
+                return LoweredExpr(expression_literal(val), is_series=False, kind="numeric")
             if isinstance(val, str):
                 return LoweredExpr(repr(val), is_series=False, kind="string")
             return LoweredExpr(repr(val), is_series=False, kind="any")
@@ -170,7 +182,8 @@ def try_lower_vectorized(
                 return None
             if node.operator == "!":
                 if not inner.is_series:
-                    code = f"(not {inner.code})" if inner.kind == "bool" else f"(not bool({inner.code}))"
+                    mask, _ = _ensure_bool_mask(inner)
+                    code = f"(not {mask})"
                     return LoweredExpr(code, is_series=False, kind="bool", imports=set(inner.imports))
                 mask, imps = _ensure_bool_mask(inner, na_default=False)
                 return LoweredExpr(f"(~{mask})", is_series=True, kind="bool", imports=imps)
@@ -206,10 +219,16 @@ def try_lower_vectorized(
                 # One Series, one scalar bool parameter!
                 s_side, p_side = (left, right) if left.is_series else (right, left)
                 sm, si = _ensure_bool_mask(s_side)
-                p_bool = p_side.code if p_side.kind == "bool" else f"bool({p_side.code})"
+                p_bool = p_side.code if p_side.kind == "bool" else _ensure_bool_mask(p_side)[0]
                 return LoweredExpr(f"({sm} {bit_op} {p_bool})", is_series=True, kind="bool", imports=imps | si)
 
             if op == "+":
+                if (isinstance(node.left, LiteralExpression) and isinstance(node.right, LiteralExpression)
+                        and type(node.left.value) is int and type(node.right.value) is int):
+                    from alteryx2python.expressions.numeric import add_nullable
+
+                    value = add_nullable(node.left.value, node.right.value)
+                    return LoweredExpr(expression_literal(value), False, "numeric", imps)
                 is_str_concat = left.kind == "string" or right.kind == "string"
                 if is_str_concat:
                     def as_str_part(part: LoweredExpr) -> str:
@@ -221,12 +240,16 @@ def try_lower_vectorized(
                             return f'{part.code}.astype("string")'
                         return f"str({part.code})"
 
-                    return LoweredExpr(
-                        f"({as_str_part(left)} + {as_str_part(right)})",
-                        is_series=either_series,
-                        kind="string",
-                        imports=imps,
-                    )
+                    left_text, right_text = as_str_part(left), as_str_part(right)
+                    if left.is_series and right.is_series:
+                        code = f'{left_text}.add({right_text}, fill_value="")'
+                    elif left.is_series and isinstance(node.right, LiteralExpression) and right.kind == "string":
+                        code = f'({left_text}.fillna("") + {right_text})'
+                    elif right.is_series and isinstance(node.left, LiteralExpression) and left.kind == "string":
+                        code = f'({left_text} + {right_text}.fillna(""))'
+                    else:
+                        code = f"({left_text} + {right_text})"
+                    return LoweredExpr(code, is_series=either_series, kind="string", imports=imps)
             if op in {"+", "-", "*", "/", "^"}:
                 python_op = "**" if op == "^" else op
                 left_code, right_code = arithmetic_code(left), arithmetic_code(right)
@@ -276,6 +299,8 @@ def try_lower_vectorized(
                         code = f'{left.code}.astype("string").str.casefold().{method_map[py_cmp]}({r_cf}).fillna({na_val!r})'
                         return LoweredExpr(code, is_series=True, kind="bool", imports=imps)
                     code = f"{left.code}.{method_map[py_cmp]}({right.code})"
+                    if py_cmp not in {"==", "!="}:
+                        return LoweredExpr(f"{code}.fillna(False)", True, "bool", imps)
                     return LoweredExpr(code, is_series=True, kind="bool", imports=imps, nullable_bool=True)
 
                 if casefold_comparisons and left.is_series and right.is_series:
@@ -289,6 +314,10 @@ def try_lower_vectorized(
 
                             fn = link(compare_series)
                             return LoweredExpr(f"{fn}({left_code}, {right_code}, {py_cmp!r})", True, "bool", imps)
+                if (py_cmp in {"==", "!="} and left.is_series and right.is_series
+                        and left.kind != "string" and right.kind != "string"):
+                    equal = f"(({left.code}.eq({right.code})).fillna(False) | ({left.code}.isna() & {right.code}.isna()))"
+                    return LoweredExpr(f"~{equal}" if py_cmp == "!=" else equal, True, "bool", imps)
                 if casefold_comparisons and (left.kind == "string" or right.kind == "string") and py_cmp in {"==", "!="}:
                     l_cf = f'{left.code}.astype("string").str.casefold()' if left.is_series else f"str({left.code}).casefold()"
                     r_cf = f'{right.code}.astype("string").str.casefold()' if right.is_series else f"str({right.code}).casefold()"
@@ -330,7 +359,7 @@ def try_lower_vectorized(
             # Pure scalar condition chain (e.g., IF detail AND !summary THEN df["amount"] ELSE 0)
             if len(branches) == 1 and not branches[0][0].is_series:
                 c_low, t_low = branches[0]
-                cond_code = c_low.code if c_low.kind == "bool" else f"bool({c_low.code})"
+                cond_code = c_low.code if c_low.kind == "bool" else _ensure_bool_mask(c_low)[0]
                 result_kind = t_low.kind if t_low.kind == else_low.kind else "any"
                 return LoweredExpr(
                     f"({t_low.code} if {cond_code} else {else_low.code})",
@@ -340,13 +369,18 @@ def try_lower_vectorized(
                 )
 
             imps.add("import numpy as np")
+            mixed_types = len({else_low.kind, *(value.kind for _, value in branches)}) > 1
+            default_code = else_low.code
+            if mixed_types:
+                default_code = f"np.asarray({default_code}, dtype=object)"
             if len(branches) == 1:
                 c_low, t_low = branches[0]
                 cm, ci = _ensure_bool_mask(c_low)
                 imps |= ci
                 result_kind = t_low.kind if t_low.kind == else_low.kind else "any"
+                true_code = f"np.asarray({t_low.code}, dtype=object)" if mixed_types else t_low.code
                 return LoweredExpr(
-                    f"pd.Series(np.where({cm}, {t_low.code}, {else_low.code}), index={frame_var}.index)",
+                    f"pd.Series(np.where({cm}, {true_code}, {default_code}), index={frame_var}.index)",
                     is_series=True,
                     kind=result_kind,
                     imports=imps,
@@ -361,9 +395,9 @@ def try_lower_vectorized(
                     cond_codes.append(cm)
                 else:
                     cond_codes.append(f"pd.Series({c_low.code!s}, index={frame_var}.index, dtype=bool)")
-                choice_codes.append(t_low.code)
+                choice_codes.append(f"np.asarray({t_low.code}, dtype=object)" if mixed_types else t_low.code)
             return LoweredExpr(
-                f"pd.Series(np.select([{', '.join(cond_codes)}], [{', '.join(choice_codes)}], default={else_low.code}), index={frame_var}.index)",
+                f"pd.Series(np.select([{', '.join(cond_codes)}], [{', '.join(choice_codes)}], default={default_code}), index={frame_var}.index)",
                 is_series=True,
                 kind="any",
                 imports=imps,
@@ -423,7 +457,7 @@ def try_lower_vectorized(
                 helper = link(membership_series)
                 return LoweredExpr(f"{helper}({args[0].code}, {values!r})", True, "bool", imps)
 
-            if fn in {"TRIM", "TRIMLEFT", "TRIMRIGHT", "UPPERCASE", "LOWERCASE", "TITLECASE"} and len(args) == 1:
+            if fn in {"TRIM", "TRIMLEFT", "TRIMRIGHT", "UPPERCASE", "LOWERCASE"} and len(args) == 1:
                 a0 = args[0]
                 str_method = {
                     "TRIM": "strip()",
@@ -431,7 +465,6 @@ def try_lower_vectorized(
                     "TRIMRIGHT": "rstrip()",
                     "UPPERCASE": "upper()",
                     "LOWERCASE": "lower()",
-                    "TITLECASE": "title()",
                 }[fn]
                 if a0.is_series:
                     base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
@@ -445,21 +478,21 @@ def try_lower_vectorized(
                     return LoweredExpr(f'{a0.code}.astype("string").str.len().fillna(0)', is_series=True, kind="numeric", imports=imps)
                 return LoweredExpr(f"(0 if pd.isna({a0.code}) else len(str({a0.code})))", is_series=False, kind="numeric", imports=imps)
 
-            if fn == "LEFT" and len(args) == 2 and not args[1].is_series:
-                a0, n_arg = args
-                if a0.is_series:
-                    base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
-                    return LoweredExpr(f"{base}.str.slice(0, int({n_arg.code}))", is_series=True, kind="string", imports=imps)
-                return LoweredExpr(f"str({a0.code})[:int({n_arg.code})]", is_series=False, kind="string", imports=imps)
-
-            if fn == "RIGHT" and len(args) == 2 and not args[1].is_series:
-                a0, n_arg = args
-                if a0.is_series:
-                    base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
-                    return LoweredExpr(f"{base}.str.slice(-int({n_arg.code}))", is_series=True, kind="string", imports=imps)
-                return LoweredExpr(f"str({a0.code})[-int({n_arg.code}):]", is_series=False, kind="string", imports=imps)
+            if (fn in {"LEFT", "RIGHT"} and len(args) == 2 and args[0].is_series
+                    and isinstance(node.args[1], LiteralExpression)
+                    and isinstance(node.args[1].value, (int, float))):
+                value = args[0]
+                width = int(node.args[1].value)
+                code = value.code if value.kind == "string" else f'{value.code}.astype("string")'
+                if width == 0 or fn == "LEFT" and width > 0:
+                    code += f".str.slice(stop={width})"
+                elif width > 0:
+                    code += f".str.slice(start={-width})"
+                return LoweredExpr(code, True, "string", imps)
 
             if fn == "SUBSTRING" and len(args) == 3 and not args[1].is_series and not args[2].is_series:
+                if any(arg.code == "None" for arg in args[1:]):
+                    return None
                 a0, start_arg, len_arg = args
                 if a0.is_series:
                     base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
@@ -478,6 +511,9 @@ def try_lower_vectorized(
 
             if fn == "REPLACE" and len(args) == 3 and not args[1].is_series and not args[2].is_series:
                 a0, pat_arg, rep_arg = args
+                if not all(isinstance(arg, LiteralExpression) and isinstance(arg.value, str)
+                           for arg in node.args[1:]) or not node.args[1].value:
+                    return None
                 if a0.is_series:
                     base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
                     return LoweredExpr(
@@ -505,22 +541,17 @@ def try_lower_vectorized(
                     )
                 return None
 
-            if fn in {"STARTSWITH", "ENDSWITH"} and len(args) == 2 and not args[1].is_series:
-                a0, sub_arg = args[0], args[1]
-                m = "startswith" if fn == "STARTSWITH" else "endswith"
-                if a0.is_series:
-                    return LoweredExpr(
-                        f'{a0.code}.astype("string").str.lower().str.{m}(str({sub_arg.code}).lower()).fillna(False)',
-                        is_series=True,
-                        kind="bool",
-                        imports=imps,
-                    )
-                return LoweredExpr(
-                    f"str({a0.code}).lower().{m}(str({sub_arg.code}).lower())",
-                    is_series=False,
-                    kind="bool",
-                    imports=imps,
-                )
+            if (fn in {"STARTSWITH", "ENDSWITH"} and len(args) in {2, 3} and args[0].is_series
+                    and isinstance(node.args[1], LiteralExpression) and isinstance(node.args[1].value, str)):
+                if len(args) == 3 and not isinstance(node.args[2], LiteralExpression):
+                    return None
+                method = "startswith" if fn == "STARTSWITH" else "endswith"
+                text = f'{args[0].code}.astype("string")'
+                target = node.args[1].value
+                if len(args) == 2 or node.args[2].value:
+                    text += ".str.casefold()"
+                    target = target.casefold()
+                return LoweredExpr(f"{text}.str.{method}({target!r}, na=False)", True, "bool", imps)
 
             if fn == "TONUMBER" and len(args) == 1 and args[0].is_series:
                 if link is not None:
@@ -535,7 +566,8 @@ def try_lower_vectorized(
                 if a0.is_series:
                     code = f'{a0.code}.astype("string").fillna("")'
                     if a0.kind != "string" and stringify is not None:
-                        code = f"{stringify()}({a0.code})"
+                        sign = ", boolean_sign=-1" if is_predicate(node.args[0]) else ""
+                        code = f"{stringify()}({a0.code}{sign})"
                     return LoweredExpr(code, is_series=True, kind="string", imports=imps)
                 return None
 
@@ -568,13 +600,13 @@ def try_lower_vectorized(
             ):
                 width = node.args[1].value
                 fill = str(node.args[2].value) if len(args) == 3 else " "
-                if type(width) is not int or len(fill) != 1:
+                if type(width) is not int or not fill:
                     return None
                 method = "rjust" if fn == "PADLEFT" else "ljust"
                 value = args[0]
                 text = value.code if value.kind == "string" else f'{value.code}.astype("string")'
                 return LoweredExpr(
-                    f'{text}.fillna("None").str.{method}({width}, {fill!r})',
+                    f'{text}.fillna("None").str.{method}({width}, {fill[0]!r})',
                     is_series=True, kind="string", imports=imps,
                 )
 
@@ -592,39 +624,42 @@ def try_lower_vectorized(
                         return None
                 return None
 
-            if fn == "DATETIMEFORMAT" and len(args) == 2 and not args[1].is_series:
+            if fn == "DATETIMEFORMAT" and len(args) == 2 and not args[1].is_series and link is not None:
+                from alteryx2python.expressions.functions import FUNCTION_REGISTRY
+
                 a0, fmt_arg = args
+                formatter = link(FUNCTION_REGISTRY[fn])
                 if a0.is_series:
                     return LoweredExpr(
-                        f'pd.to_datetime({a0.code}, errors="coerce").dt.strftime({fmt_arg.code})',
+                        f"{a0.code}.map(lambda value: {formatter}(value, {fmt_arg.code}))",
                         is_series=True,
                         kind="string",
                         imports=imps,
                     )
                 return LoweredExpr(
-                    f'(pd.Timestamp({a0.code}).strftime({fmt_arg.code}) if {a0.code} else None)',
+                    f"{formatter}({a0.code}, {fmt_arg.code})",
                     is_series=False,
                     kind="string",
                     imports=imps,
                 )
 
-            if fn == "FILEADDPATHS" and len(args) == 2:
-                imps.add("import ntpath")
+            if fn == "FILEADDPATHS" and len(args) == 2 and link is not None:
+                from alteryx2python.expressions.functions import _file_join
+
+                join = link(_file_join)
                 a0, a1 = args
-                s0 = a0.code if a0.kind == "string" else f"str({a0.code})"
-                s1 = a1.code if a1.kind == "string" else f"str({a1.code})"
                 if not any_series:
-                    return LoweredExpr(f"ntpath.join({s0}, {s1})", is_series=False, kind="string", imports=imps)
+                    return LoweredExpr(f"{join}({a0.code}, {a1.code})", False, "string", imps)
                 if a0.is_series and not a1.is_series:
                     return LoweredExpr(
-                        f"{a0.code}.map(lambda p: None if pd.isna(p) else ntpath.join(str(p), {s1}))",
+                        f"{a0.code}.map(lambda path: {join}(path, {a1.code}))",
                         is_series=True,
                         kind="string",
                         imports=imps,
                     )
                 if not a0.is_series and a1.is_series:
                     return LoweredExpr(
-                        f"{a1.code}.map(lambda p: None if pd.isna(p) else ntpath.join({s0}, str(p)))",
+                        f"{a1.code}.map(lambda path: {join}({a0.code}, path))",
                         is_series=True,
                         kind="string",
                         imports=imps,

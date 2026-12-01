@@ -36,19 +36,9 @@ def tokenize(expression: str) -> list[str]:
             index = end + 1
             continue
         if char in {'"', "'"}:
-            quote = char
-            end = index + 1
-            escaped = False
-            while end < len(expression):
-                if expression[end] == quote and not escaped:
-                    break
-                escaped = quote == '"' and expression[end] == "\\" and not escaped
-                if expression[end] != "\\":
-                    escaped = False
-                end += 1
-            if end >= len(expression):
-                tokens.append(expression[index:])
-                break
+            end = expression.find(char, index + 1)
+            if end < 0:
+                raise UnsupportedExpressionError("Unterminated string literal")
             tokens.append(expression[index : end + 1])
             index = end + 1
             continue

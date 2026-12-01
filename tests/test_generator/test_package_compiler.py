@@ -27,6 +27,98 @@ def _read_csv(path: Path) -> list[list[str]]:
         return list(csv.reader(f))
 
 
+@pytest.mark.parametrize("optimization_level", [0, 2])
+def test_formula2_string_and_numeric_boundaries(tmp_path, optimization_level):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["word", "digit"], [["Hello", "5"]])
+    nullable = builder.add_formula([("missing", "V_WString", "16", "Null()")])
+    builder.connect(source, nullable)
+    formula = builder.add_formula([
+        ("prefix", "Bool", "1", 'StartsWith([word], "he")'),
+        ("case_sensitive", "Bool", "1", 'StartsWith([word], "he", 0)'),
+        ("padded", "V_WString", "16", 'PadLeft([digit], 3, "ab")'),
+        ("zero", "Double", "8", "ToNumber(Null())"),
+        ("invalid_power", "Double", "8", "Pow(-8, 1.0 / 3)"),
+        ("invalid_arcsine", "Double", "8", "Asin(2)"),
+        ("invalid_arccosine", "Double", "8", "Acos(2)"),
+        ("suffix", "V_WString", "16", '[missing] + "x"'),
+        ("joined", "V_WString", "16", "[word] + [missing]"),
+        ("left", "V_WString", "16", "Left([word], -1)"),
+        ("right", "V_WString", "16", "Right([word], 0)"),
+        ("letter", "V_WString", "16", "CharFromInt(65.7)"),
+        ("remainder", "Int64", "8", "MOD(-7.5, 2.5)"),
+        ("styled", "V_WString", "32", "ToString(0.1 + 0.2)"),
+        ("predicate", "V_WString", "32", 'ToString([word] = "Hello")'),
+        ("nonzero", "Bool", "1", "-2"),
+    ])
+    builder.connect(nullable, formula)
+    builder.connect(formula, builder.add_csv_output("results.csv"))
+    path = tmp_path / "formula2.yxmd"
+    path.write_text(builder.render(), encoding="utf-8")
+
+    package = tmp_path / "package"
+    ir = XmlWorkflowParser().parse(path)
+    ModularPackageGenerator().generate(ir, optimization_level=optimization_level).write(package)
+    output = tmp_path / "output"
+    run = subprocess.run(
+        [sys.executable, "-I", str(package), "--output-dir", str(output)],
+        capture_output=True, encoding="utf-8",
+    )
+    assert run.returncode == 0, run.stderr
+    fields, row = _read_csv(output / "results.csv")
+    actual = dict(zip(fields, row))
+    assert actual["prefix"] == "True"
+    assert actual["case_sensitive"] == "False"
+    assert actual["padded"] == "aa5"
+    assert float(actual["zero"]) == 0
+    assert actual["invalid_power"] == ""
+    assert actual["invalid_arcsine"] == actual["invalid_arccosine"] == ""
+    assert actual["suffix"] == "x"
+    assert actual["joined"] == "Hello"
+    assert actual["left"] == "Hello"
+    assert actual["right"] == ""
+    assert actual["letter"] == "B"
+    assert actual["remainder"] == "-1"
+    assert actual["styled"] == "0.3"
+    assert actual["predicate"] == "-1"
+    assert actual["nonzero"] == "True"
+
+
+@pytest.mark.parametrize("optimization_level", [0, 2])
+def test_generated_unseeded_random_formula_obeys_designer_bounds(tmp_path, optimization_level):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["record"], [[str(i)] for i in range(64)])
+    formula = builder.add_formula([
+        ("unit", "Double", "8", "Rand()"),
+        ("fractional", "Double", "8", "RandInt(2.7)"),
+        ("negative", "Double", "8", "RandInt(-5)"),
+        ("zero", "Double", "8", "RandInt(0)"),
+        ("null", "Double", "8", "RandInt(Null())"),
+    ])
+    builder.connect(source, formula)
+    builder.connect(formula, builder.add_csv_output("results.csv"))
+    path = tmp_path / "random.yxmd"
+    path.write_text(builder.render(), encoding="utf-8")
+
+    package = tmp_path / "package"
+    ir = XmlWorkflowParser().parse(path)
+    ModularPackageGenerator().generate(ir, optimization_level=optimization_level).write(package)
+    output = tmp_path / "output"
+    run = subprocess.run(
+        [sys.executable, "-I", str(package), "--output-dir", str(output)],
+        capture_output=True, encoding="utf-8",
+    )
+    assert run.returncode == 0, run.stderr
+    values = pd.read_csv(output / "results.csv")
+    assert len(values) == 64
+    assert values["unit"].between(0, 1).all()
+    assert values["unit"].nunique() > 1
+    assert values["fractional"].isin(range(4)).all()
+    assert values["negative"].isin(range(-5, 1)).all()
+    assert values["zero"].eq(0).all()
+    assert values["null"].eq(0).all()
+
+
 @pytest.mark.parametrize("engine", ["classic", "amp"])
 def test_package_matches_native_formula_constant_substitution(tmp_path, engine):
     from xml.etree import ElementTree as ET

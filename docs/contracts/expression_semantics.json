@@ -1,0 +1,5768 @@
+{
+  "designer_version": "2025.1.2.165",
+  "status": "accepted_with_documented_exceptions",
+  "fixture": "tests/fixtures/native_contracts/formula_full_2025_1.json",
+  "readable_native_anchors": {
+    "classic": 1182,
+    "amp": 1181
+  },
+  "confidence": "per_rule",
+  "evidence": {
+    "operators": "reports/rea_evidence/m3_formula2/precedence-o2.json",
+    "conversion_classic": "reports/rea_evidence/m3_formula2/classic-conversion-functions-decompile.json",
+    "conversion_amp": "reports/rea_evidence/m3_formula2/amp-conversion-functions-decompile.json",
+    "storage": "reports/rea_evidence/m3_formula2/amp-field-storage-retry-decompile.json",
+    "string": "reports/rea_evidence/m3_formula2/classic-string-boundaries-decompile.json",
+    "rng_classic": "reports/rea_evidence/m3_formula2/classic-rng-decompile.json",
+    "rng_amp": "reports/rea_evidence/m3_formula2/amp-rng-decompile.json",
+    "rng_replay": "reports/rea_evidence/m3_formula2/rng-replay/same-engine-diff.json",
+    "matrix": "reports/rea_evidence/m3_formula2/native-corpus-recovered-diff.json",
+    "targets_before_offline_fixes": "reports/rea_evidence/m3_formula2/dual-targets-recovered/summary.json",
+    "datetime_classic": "reports/rea_evidence/m3_formula2/classic-datetime-batch_decompile.json",
+    "datetime_amp": "reports/rea_evidence/m3_formula2/amp-datetime-batch_decompile.json",
+    "datetime_replay": "reports/rea_evidence/m3_formula2/datetime-offline-final/summary.json"
+  },
+  "rules": [
+    {
+      "id": "logical_precedence",
+      "confidence": "proven",
+      "rule": "AND and OR have equal precedence and associate left to right. Symbolic forms share the same precedence.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/classic-operator-parser-decompile.json"
+      ],
+      "native_evidence": "reports/rea_evidence/m3_formula2/precedence-o2.json"
+    },
+    {
+      "id": "binary_fixed_decimal_storage",
+      "confidence": "proven",
+      "rule": "A binary Double is rounded directly to the declared decimal scale using midpoint-to-even.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/amp-field-storage-retry-decompile.json"
+      ],
+      "native_case_ids": [
+        "f_2d675",
+        "f_1d005",
+        "f_0d125",
+        "f_0d015_19_2",
+        "f_neg0d5_10_0"
+      ]
+    },
+    {
+      "id": "numeric_bool_storage",
+      "confidence": "proven",
+      "rule": "A nonzero numeric result written to a Bool field is true.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/amp-field-storage-retry-decompile.json"
+      ],
+      "native_case_ids": [
+        "raw_bool_from_2",
+        "raw_bool_from_neg1"
+      ]
+    },
+    {
+      "id": "starts_with_case_flag",
+      "confidence": "proven",
+      "rule": "StartsWith is case-insensitive by default. Its third argument 0 selects case-sensitive matching.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/classic-conversion-functions-decompile.json",
+        "reports/rea_evidence/m3_formula2/amp-conversion-functions-decompile.json"
+      ],
+      "native_case_ids": [
+        "s_startswith",
+        "s_startswith_cs"
+      ]
+    },
+    {
+      "id": "pad_character",
+      "confidence": "proven",
+      "rule": "PadLeft takes the first code point of the fill string. PadRight uses the same padding implementation.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/classic-formula-helpers-decompile.json"
+      ],
+      "native_case_ids": [
+        "s_padleft_multi",
+        "s_padleft",
+        "s_padright"
+      ]
+    },
+    {
+      "id": "tonumber_null_default",
+      "confidence": "proven",
+      "rule": "With the default keepNulls argument, ToNumber(NULL()) returns zero.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/classic-conversion-functions-decompile.json",
+        "reports/rea_evidence/m3_formula2/amp-conversion-functions-decompile.json"
+      ],
+      "native_case_ids": [
+        "n_tonumber_null"
+      ]
+    },
+    {
+      "id": "rand_and_randint",
+      "confidence": "proven",
+      "verification": "non_deterministic_range_only",
+      "rule": "Check numeric type and bounds. RandInt rounds the magnitude and includes both bounds. Zero and NULL return zero.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/classic-rng-decompile.json",
+        "reports/rea_evidence/m3_formula2/amp-rng-decompile.json"
+      ],
+      "native_evidence": "reports/rea_evidence/m3_formula2/rng-replay/same-engine-diff.json"
+    },
+    {
+      "id": "datetime_unit_and_display",
+      "confidence": "proven",
+      "rule": "The calibrated DateTimeAdd, DateTimeDiff, DateTimeParse, DateTimeFormat and DateTimeTrim cases retain native nulls, date/time shape and fractional precision.",
+      "static_evidence": [
+        "reports/rea_evidence/m3_formula2/classic-datetime-batch_decompile.json",
+        "reports/rea_evidence/m3_formula2/amp-datetime-batch_decompile.json"
+      ],
+      "native_evidence": "reports/rea_evidence/m3_formula2/datetime-offline-final/summary.json"
+    }
+  ],
+  "registry": {
+    "classic": {
+      "dll": "SrcLib.dll",
+      "sha256": "f9e2beb4037d373f7e733300d4cf2051c270919a12bc48cea27b50ce839253a5",
+      "entries": [
+        {
+          "index": 0,
+          "name": "ABS",
+          "category": "Math",
+          "display_signature": "ABS(x)",
+          "editor_signature": "ABS(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x118b0"
+        },
+        {
+          "index": 1,
+          "name": "ACOS",
+          "category": "Math",
+          "display_signature": "ACOS(x)",
+          "editor_signature": "ACOS(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x119c0"
+        },
+        {
+          "index": 2,
+          "name": "ASIN",
+          "category": "Math",
+          "display_signature": "ASIN(x)",
+          "editor_signature": "ASIN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x11a90"
+        },
+        {
+          "index": 3,
+          "name": "ATAN",
+          "category": "Math",
+          "display_signature": "ATAN(x)",
+          "editor_signature": "ATAN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x11b60"
+        },
+        {
+          "index": 4,
+          "name": "ATAN2",
+          "category": "Math",
+          "display_signature": "ATAN2(y, x)",
+          "editor_signature": "ATAN2(y, x)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x11c30"
+        },
+        {
+          "index": 5,
+          "name": "Average",
+          "category": "Math",
+          "display_signature": "Average(n1, ...)",
+          "editor_signature": "Average(n1)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x11d80"
+        },
+        {
+          "index": 6,
+          "name": "AverageNonNull",
+          "category": "Math",
+          "display_signature": "AverageNonNull(n1, ...)",
+          "editor_signature": "AverageNonNull(n1, ...)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x11fe0"
+        },
+        {
+          "index": 7,
+          "name": "BETWEEN",
+          "category": "Min/Max",
+          "display_signature": "Between(x, min, max)",
+          "editor_signature": "Between(x, min, max)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xaeaa0"
+        },
+        {
+          "index": 8,
+          "name": "BINARYAND",
+          "category": "Math: Integer",
+          "display_signature": "BinaryAnd(n,m)",
+          "editor_signature": "BinaryAnd(n,m)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbdeb0"
+        },
+        {
+          "index": 9,
+          "name": "BINARYNOT",
+          "category": "Math: Integer",
+          "display_signature": "BinaryNot(n)",
+          "editor_signature": "BinaryNot(n)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbe230"
+        },
+        {
+          "index": 10,
+          "name": "BINARYOR",
+          "category": "Math: Integer",
+          "display_signature": "BinaryOr(n,m)",
+          "editor_signature": "BinaryOr(n,m)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbe070"
+        },
+        {
+          "index": 11,
+          "name": "BINARYXOR",
+          "category": "Math: Integer",
+          "display_signature": "BinaryXOr(n,m)",
+          "editor_signature": "BinaryXOr(n,m)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbe2c0"
+        },
+        {
+          "index": 12,
+          "name": "BINTOINT",
+          "category": "Conversion",
+          "display_signature": "BinToInt(s)",
+          "editor_signature": "BinToInt(s)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbda70"
+        },
+        {
+          "index": 13,
+          "name": "BOUND",
+          "category": "Min/Max",
+          "display_signature": "Bound(x, min, max)",
+          "editor_signature": "Bound(x, min, max)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xaeee0"
+        },
+        {
+          "index": 14,
+          "name": "CEIL",
+          "category": "Math",
+          "display_signature": "CEIL(x, [mult])",
+          "editor_signature": "CEIL(x)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x12670"
+        },
+        {
+          "index": 15,
+          "name": "CHARFROMINT",
+          "category": "Conversion",
+          "display_signature": "CharFromInt(x)",
+          "editor_signature": "CharFromInt(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xaf080"
+        },
+        {
+          "index": 16,
+          "name": "CHARTOINT",
+          "category": "Conversion",
+          "display_signature": "CharToInt(s)",
+          "editor_signature": "CharToInt(s)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xaf2c0"
+        },
+        {
+          "index": 17,
+          "name": "COALESCE",
+          "category": "Specialized",
+          "display_signature": "Coalesce(v1, v2, v3, ..., vn)",
+          "editor_signature": "Coalesce(v1, v2, v3, ..., vn)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xaf970"
+        },
+        {
+          "index": 18,
+          "name": "CompareDictionary",
+          "category": "Test",
+          "display_signature": "CompareDictionary(a, b)",
+          "editor_signature": "CompareDictionary(a, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbec50"
+        },
+        {
+          "index": 19,
+          "name": "CompareDigits",
+          "category": "Test",
+          "display_signature": "CompareDigits(a, b, nNumDigits)",
+          "editor_signature": "CompareDigits(a, b, nNumDigits)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbf3c0"
+        },
+        {
+          "index": 20,
+          "name": "CompareEpsilon",
+          "category": "Test",
+          "display_signature": "CompareEpsilon(a, b, epsilon)",
+          "editor_signature": "CompareEpsilon(a, b, epsilon)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbee10"
+        },
+        {
+          "index": 21,
+          "name": "CONTAINS",
+          "category": "String",
+          "display_signature": "Contains(String, Target, CaseInsensitive=1)",
+          "editor_signature": "Contains(String, Target)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc28a0"
+        },
+        {
+          "index": 22,
+          "name": "ConvertFromCodePage",
+          "category": "Conversion",
+          "display_signature": "ConvertFromCodePage(s, codePage)",
+          "editor_signature": "ConvertFromCodePage(s, codePage)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc19b0"
+        },
+        {
+          "index": 23,
+          "name": "ConvertToCodePage",
+          "category": "Conversion",
+          "display_signature": "ConvertToCodePage(s, codePage)",
+          "editor_signature": "ConvertToCodePage(s, codePage)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc1d40"
+        },
+        {
+          "index": 24,
+          "name": "COS",
+          "category": "Math",
+          "display_signature": "COS(x)",
+          "editor_signature": "COS(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x128c0"
+        },
+        {
+          "index": 25,
+          "name": "COSH",
+          "category": "Math",
+          "display_signature": "COSH(x)",
+          "editor_signature": "COSH(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x12990"
+        },
+        {
+          "index": 26,
+          "name": "COUNTWORDS",
+          "category": "String",
+          "display_signature": "CountWords(string)",
+          "editor_signature": "CountWords(string)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc1200"
+        },
+        {
+          "index": 27,
+          "name": "DATETIMEADD",
+          "category": "DateTime",
+          "display_signature": "DateTimeAdd(dt,i,u)",
+          "editor_signature": "DateTimeAdd(dt,i,u)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb0330"
+        },
+        {
+          "index": 28,
+          "name": "DATETIMEDAY",
+          "category": "DateTime",
+          "display_signature": "DateTimeDay(dt)",
+          "editor_signature": "DateTimeDay(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3430"
+        },
+        {
+          "index": 29,
+          "name": "DATETIMEDIFF",
+          "category": "DateTime",
+          "display_signature": "DateTimeDiff(dt1,dt2,u)",
+          "editor_signature": "DateTimeDiff(dt1,dt2,u)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb0860"
+        },
+        {
+          "index": 30,
+          "name": "DATETIMEFIRSTOFMONTH",
+          "category": "DateTime",
+          "display_signature": "DateTimeFirstOfMonth()",
+          "editor_signature": "DateTimeFirstOfMonth()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb0ec0"
+        },
+        {
+          "index": 31,
+          "name": "DATETIMEFORMAT",
+          "category": "DateTime",
+          "display_signature": "DateTimeFormat(dt,f,[Language],[tzName])",
+          "editor_signature": "DateTimeFormat(dt,f)",
+          "argument_count_words": [
+            2,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb0fb0"
+        },
+        {
+          "index": 32,
+          "name": "DATETIMEHOUR",
+          "category": "DateTime",
+          "display_signature": "DateTimeHour(dt)",
+          "editor_signature": "DateTimeHour(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3450"
+        },
+        {
+          "index": 33,
+          "name": "DATETIMELASTOFMONTH",
+          "category": "DateTime",
+          "display_signature": "DateTimeLastOfMonth()",
+          "editor_signature": "DateTimeLastOfMonth()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb1850"
+        },
+        {
+          "index": 34,
+          "name": "DATETIMEMINUTES",
+          "category": "DateTime",
+          "display_signature": "DateTimeMinutes(dt)",
+          "editor_signature": "DateTimeMinutes(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3470"
+        },
+        {
+          "index": 35,
+          "name": "DATETIMEMONTH",
+          "category": "DateTime",
+          "display_signature": "DateTimeMonth(dt)",
+          "editor_signature": "DateTimeMonth(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3410"
+        },
+        {
+          "index": 36,
+          "name": "DATETIMENOW",
+          "category": "DateTime",
+          "display_signature": "DateTimeNow([tz])",
+          "editor_signature": "DateTimeNow([tz])",
+          "argument_count_words": [
+            0,
+            1
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0xb1a40"
+        },
+        {
+          "index": 37,
+          "name": "DATETIMENOWPRECISE",
+          "category": "DateTime",
+          "display_signature": "DateTimeNowPrecise(digits, [tz])",
+          "editor_signature": "DateTimeNowPrecise(digits, [tz])",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0xb1c80"
+        },
+        {
+          "index": 38,
+          "name": "DATETIMEPARSE",
+          "category": "DateTime",
+          "display_signature": "DateTimeParse(string,f,[Language], [tzName])",
+          "editor_signature": "DateTimeParse(string,f)",
+          "argument_count_words": [
+            2,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb1fa0"
+        },
+        {
+          "index": 39,
+          "name": "DATETIMEQUARTER",
+          "category": "DateTime",
+          "display_signature": "DateTimeQuarter(dt, [Q1Start])",
+          "editor_signature": "DateTimeQuarter(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb34b0"
+        },
+        {
+          "index": 40,
+          "name": "DATETIMESECONDS",
+          "category": "DateTime",
+          "display_signature": "DateTimeSeconds(dt)",
+          "editor_signature": "DateTimeSeconds(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3490"
+        },
+        {
+          "index": 41,
+          "name": "DATETIMESTART",
+          "category": "DateTime",
+          "display_signature": "DateTimeStart()",
+          "editor_signature": "DateTimeStart()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xb1f40"
+        },
+        {
+          "index": 42,
+          "name": "DATETIMETODAY",
+          "category": "DateTime",
+          "display_signature": "DateTimeToday()",
+          "editor_signature": "DateTimeToday()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb2770"
+        },
+        {
+          "index": 43,
+          "name": "DATETIMETOLOCAL",
+          "category": "DateTime",
+          "display_signature": "DateTimeToLocal(dt, [TimeZone])",
+          "editor_signature": "DateTimeToLocal(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xb2d30"
+        },
+        {
+          "index": 44,
+          "name": "DATETIMETOUTC",
+          "category": "DateTime",
+          "display_signature": "DateTimeToUTC(dt, [TimeZone])",
+          "editor_signature": "DateTimeToUTC(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xb2d40"
+        },
+        {
+          "index": 45,
+          "name": "DATETIMETRIM",
+          "category": "DateTime",
+          "display_signature": "DateTimeTrim(dt,t)",
+          "editor_signature": "DateTimeTrim(dt,t)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb2d50"
+        },
+        {
+          "index": 46,
+          "name": "DATETIMEWEEKNUM",
+          "category": "DateTime",
+          "display_signature": "DateTimeWeekNum(dt, [StartOfWeek])",
+          "editor_signature": "DateTimeWeekNum(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3940"
+        },
+        {
+          "index": 47,
+          "name": "DATETIMEWORKDAYS",
+          "category": "DateTime",
+          "display_signature": "DateTimeWorkDays(dt1, dt2, [StartOfWeek])",
+          "editor_signature": "DateTimeWorkDays(dt1, dt2)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb3da0"
+        },
+        {
+          "index": 48,
+          "name": "DATETIMEYEAR",
+          "category": "DateTime",
+          "display_signature": "DateTimeYear(dt)",
+          "editor_signature": "DateTimeYear(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb33f0"
+        },
+        {
+          "index": 49,
+          "name": "DECOMPOSEUNICODEFORMATCH",
+          "category": "String",
+          "display_signature": "DecomposeUnicodeForMatch(String)",
+          "editor_signature": "DecomposeUnicodeForMatch(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbf8a0"
+        },
+        {
+          "index": 50,
+          "name": "ENDSWITH",
+          "category": "String",
+          "display_signature": "EndsWith(String, Target, CaseInsensitive=1)",
+          "editor_signature": "EndsWith(String, Target)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc26e0"
+        },
+        {
+          "index": 51,
+          "name": "EQUALSTRINGS",
+          "category": "Test",
+          "display_signature": "EqualStrings(a, b)",
+          "editor_signature": "EqualStrings(a, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbf160"
+        },
+        {
+          "index": 52,
+          "name": "ESCAPEXMLMETACHARACTERS",
+          "category": "Specialized",
+          "display_signature": "EscapeXMLMetacharacters(String)",
+          "editor_signature": "EscapeXMLMetacharacters(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbfbb0"
+        },
+        {
+          "index": 53,
+          "name": "EXP",
+          "category": "Math",
+          "display_signature": "EXP(x)",
+          "editor_signature": "EXP(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x12a60"
+        },
+        {
+          "index": 54,
+          "name": "FACTORIAL",
+          "category": "Math",
+          "display_signature": "Factorial(x)",
+          "editor_signature": "Factorial(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x12b30"
+        },
+        {
+          "index": 55,
+          "name": "FILEADDPATHS",
+          "category": "File",
+          "display_signature": "FileAddPaths(Path1, Path2)",
+          "editor_signature": "FileAddPaths(Path, Path2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xbe6a0"
+        },
+        {
+          "index": 56,
+          "name": "FILEEXISTS",
+          "category": "File",
+          "display_signature": "FileExists(Path)",
+          "editor_signature": "FileExists(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xbe8b0"
+        },
+        {
+          "index": 57,
+          "name": "FILEGETDIR",
+          "category": "File",
+          "display_signature": "FileGetDir(Path)",
+          "editor_signature": "FileGetDir(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xbe980"
+        },
+        {
+          "index": 58,
+          "name": "FILEGETEXT",
+          "category": "File",
+          "display_signature": "FileGetExt(Path)",
+          "editor_signature": "FileGetExt(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xbea70"
+        },
+        {
+          "index": 59,
+          "name": "FILEGETFILENAME",
+          "category": "File",
+          "display_signature": "FileGetFileName(Path)",
+          "editor_signature": "FileGetFileName(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xbeb60"
+        },
+        {
+          "index": 60,
+          "name": "FINANCECAGR",
+          "category": "Finance",
+          "display_signature": "FinanceCAGR(BeginningValue, EndingValue, NumYears)",
+          "editor_signature": "FinanceCAGR(BeginningValue, EndingValue, NumYears)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcb910"
+        },
+        {
+          "index": 61,
+          "name": "FINANCEEFFECTIVERATE",
+          "category": "Finance",
+          "display_signature": "FinanceEffectiveRate(NominalRate, PaymentsPerYear)",
+          "editor_signature": "FinanceEffectiveRate(NominalRate, PaymentsPerYear)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcb600"
+        },
+        {
+          "index": 62,
+          "name": "FINANCEFV",
+          "category": "Finance",
+          "display_signature": "FinanceFV(Rate, NumPayments, PaymentAmount, PresentValue, PayAtPeriodBegin)",
+          "editor_signature": "FinanceFV(Rate, NumPayments, PaymentAmount, PresentValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcae90"
+        },
+        {
+          "index": 63,
+          "name": "FINANCEFVSCHEDULE",
+          "category": "Finance",
+          "display_signature": "FinanceFVSchedule(Principle, Year1Rate, Year2Rate, ...)",
+          "editor_signature": "FinanceFVSchedule(Principle, Year1Rate, Year2Rate)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcd0d0"
+        },
+        {
+          "index": 64,
+          "name": "FINANCEIRR",
+          "category": "Finance",
+          "display_signature": "FinanceIRR(Value1, Value2, ...)",
+          "editor_signature": "FinanceIRR(Value1, Value2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xca000"
+        },
+        {
+          "index": 65,
+          "name": "FINANCEMIRR",
+          "category": "Finance",
+          "display_signature": "FinanceMIRR(FinanceRate, ReinvestRate, Value1, Value2, ..., )",
+          "editor_signature": "FinanceMIRR(FinanceRate, ReinvestRate, Value1, Value2)",
+          "argument_count_words": [
+            4,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcbad0"
+        },
+        {
+          "index": 66,
+          "name": "FINANCEMXIRR",
+          "category": "Finance",
+          "display_signature": "FinanceMXIRR(FinanceRate, ReinvestRate, Value1, Date1, Value2, Date2, ..., )",
+          "editor_signature": "FinanceMXIRR(FinanceRate, ReinvestRate, Value1, Date1, Value2, Date2)",
+          "argument_count_words": [
+            4,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xccad0"
+        },
+        {
+          "index": 67,
+          "name": "FINANCENOMINALRATE",
+          "category": "Finance",
+          "display_signature": "FinanceNominalRate(EffectiveRate, PaymentsPerYear)",
+          "editor_signature": "FinanceNominalRate(EffectiveRate, PaymentsPerYear)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcb780"
+        },
+        {
+          "index": 68,
+          "name": "FINANCENPER",
+          "category": "Finance",
+          "display_signature": "FinanceNPER(Rate, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinanceNPER(Rate, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcb1e0"
+        },
+        {
+          "index": 69,
+          "name": "FINANCENPV",
+          "category": "Finance",
+          "display_signature": "FinanceNPV(Rate, Value1, Value2, ...)",
+          "editor_signature": "FinanceNPV(Rate, Value1, Value2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc9c70"
+        },
+        {
+          "index": 70,
+          "name": "FINANCEPMT",
+          "category": "Finance",
+          "display_signature": "FinancePMT(Rate, NumPayments, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinancePMT(Rate, NumPayments, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcab40"
+        },
+        {
+          "index": 71,
+          "name": "FINANCEPV",
+          "category": "Finance",
+          "display_signature": "FinancePV(Rate, NumPayments, PaymentAmount, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinancePV(Rate, NumPayments, PaymentAmount, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xca460"
+        },
+        {
+          "index": 72,
+          "name": "FINANCERATE",
+          "category": "Finance",
+          "display_signature": "FinanceRate(NumPayments, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinanceRate(NumPayments, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xca740"
+        },
+        {
+          "index": 73,
+          "name": "FINANCEXIRR",
+          "category": "Finance",
+          "display_signature": "FinanceXIRR(Value1, Date1, Value2, Date2, ...)",
+          "editor_signature": "FinanceXIRR(Value1, Date1, Value2, Date2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcc5c0"
+        },
+        {
+          "index": 74,
+          "name": "FINANCEXNPV",
+          "category": "Finance",
+          "display_signature": "FinanceXNPV(Rate, Value1, Date1, Value2, Date2, ...)",
+          "editor_signature": "FinanceXNPV(Rate, Value1, Date1, Value2, Date2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xcbff0"
+        },
+        {
+          "index": 75,
+          "name": "FINDNTH",
+          "category": "String",
+          "display_signature": "FindNth(Initial String, Target, Instance)",
+          "editor_signature": "FindNth(Initial String, Target, Instance)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc07b0"
+        },
+        {
+          "index": 76,
+          "name": "FINDSTRING",
+          "category": "String",
+          "display_signature": "FindString(String, Target)",
+          "editor_signature": "FindString(String, Target)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb94d0"
+        },
+        {
+          "index": 77,
+          "name": "FLOOR",
+          "category": "Math",
+          "display_signature": "FLOOR(x, [mult])",
+          "editor_signature": "FLOOR(x)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x13490"
+        },
+        {
+          "index": 78,
+          "name": "GETENVIRONMENTVARIABLE",
+          "category": "Specialized",
+          "display_signature": "GetEnvironmentVariable(String)",
+          "editor_signature": "GetEnvironmentVariable(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xbfe70"
+        },
+        {
+          "index": 79,
+          "name": "GETLEFT",
+          "category": "String",
+          "display_signature": "GetLeft(String, Delimiter)",
+          "editor_signature": "GetLeft(String, Delimiter)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc0050"
+        },
+        {
+          "index": 80,
+          "name": "GETPART",
+          "category": "String",
+          "display_signature": "GetPart(String, Delimiter, Index)",
+          "editor_signature": "GetPart(String, Delimiter, Index)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc0ac0"
+        },
+        {
+          "index": 81,
+          "name": "GETRIGHT",
+          "category": "String",
+          "display_signature": "GetRight(String, Delimiter)",
+          "editor_signature": "GetRight(String, Delimiter)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc0370"
+        },
+        {
+          "index": 82,
+          "name": "GETVAL",
+          "category": "Specialized",
+          "display_signature": "GetVal(index,v0,...,vn)",
+          "editor_signature": "GetVal(index, v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb47c0"
+        },
+        {
+          "index": 83,
+          "name": "GETWORD",
+          "category": "String",
+          "display_signature": "GetWord(string, n)",
+          "editor_signature": "GetWord(string, n)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc0ec0"
+        },
+        {
+          "index": 84,
+          "name": "HEXTONUMBER",
+          "category": "Conversion",
+          "display_signature": "HexToNumber(x)",
+          "editor_signature": "HexToNumber(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb4f30"
+        },
+        {
+          "index": 85,
+          "name": "IIF",
+          "category": "Conditional",
+          "display_signature": "IIF(bool, x, y)",
+          "editor_signature": "IIF(bool, x, y)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 2,
+          "reserved": 0,
+          "implementation_rva": null
+        },
+        {
+          "index": 86,
+          "name": "INTTOBIN",
+          "category": "Conversion",
+          "display_signature": "IntToBin(x)",
+          "editor_signature": "IntToBin(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbd850"
+        },
+        {
+          "index": 87,
+          "name": "INTTOHEX",
+          "category": "Conversion",
+          "display_signature": "IntToHex(x)",
+          "editor_signature": "IntToHex(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbdc80"
+        },
+        {
+          "index": 88,
+          "name": "ISEMPTY",
+          "category": "Test",
+          "display_signature": "IsEmpty(v)",
+          "editor_signature": "IsEmpty(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb5250"
+        },
+        {
+          "index": 89,
+          "name": "ISINTEGER",
+          "category": "Test",
+          "display_signature": "IsInteger(v)",
+          "editor_signature": "IsInteger(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc13f0"
+        },
+        {
+          "index": 90,
+          "name": "ISLOWERCASE",
+          "category": "Test",
+          "display_signature": "IsLowerCase(String)",
+          "editor_signature": "IsLowerCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb5090"
+        },
+        {
+          "index": 91,
+          "name": "ISNULL",
+          "category": "Test",
+          "display_signature": "IsNull(v)",
+          "editor_signature": "IsNull(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb4b20"
+        },
+        {
+          "index": 92,
+          "name": "ISNUMBER",
+          "category": "Test",
+          "display_signature": "IsNumber(v)",
+          "editor_signature": "IsNumber(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb4ba0"
+        },
+        {
+          "index": 93,
+          "name": "ISSPATIALOBJ",
+          "category": "Test",
+          "display_signature": "IsSpatialObj(v)",
+          "editor_signature": "IsSpatialObj(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xb4c40"
+        },
+        {
+          "index": 94,
+          "name": "ISSTRING",
+          "category": "Test",
+          "display_signature": "IsString(v)",
+          "editor_signature": "IsString(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb4cd0"
+        },
+        {
+          "index": 95,
+          "name": "ISUPPERCASE",
+          "category": "Test",
+          "display_signature": "IsUpperCase(String)",
+          "editor_signature": "IsUpperCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb4d70"
+        },
+        {
+          "index": 96,
+          "name": "LEFT",
+          "category": "String",
+          "display_signature": "Left(String, len)",
+          "editor_signature": "Left(String, len)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb52d0"
+        },
+        {
+          "index": 97,
+          "name": "LENGTH",
+          "category": "String",
+          "display_signature": "Length(String)",
+          "editor_signature": "Length(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb54a0"
+        },
+        {
+          "index": 98,
+          "name": "LOG",
+          "category": "Math",
+          "display_signature": "LOG(x)",
+          "editor_signature": "LOG(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x136e0"
+        },
+        {
+          "index": 99,
+          "name": "LOG10",
+          "category": "Math",
+          "display_signature": "LOG10(x)",
+          "editor_signature": "LOG10(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x137b0"
+        },
+        {
+          "index": 100,
+          "name": "LOWERCASE",
+          "category": "String",
+          "display_signature": "LowerCase(String)",
+          "editor_signature": "LowerCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb5570"
+        },
+        {
+          "index": 101,
+          "name": "MAX",
+          "category": "Min/Max",
+          "display_signature": "Max(v0, v1, ..., vn)",
+          "editor_signature": "Max(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb5aa0"
+        },
+        {
+          "index": 102,
+          "name": "MAXIDX",
+          "category": "Min/Max",
+          "display_signature": "MaxIDX(v0, v1, ..., vn)",
+          "editor_signature": "MaxIDX(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb5d70"
+        },
+        {
+          "index": 103,
+          "name": "MD5_ASCII",
+          "category": "String",
+          "display_signature": "MD5_ASCII(String)",
+          "editor_signature": "MD5_ASCII(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb6860"
+        },
+        {
+          "index": 104,
+          "name": "MD5_UNICODE",
+          "category": "String",
+          "display_signature": "MD5_UNICODE(String)",
+          "editor_signature": "MD5_UNICODE(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb6b80"
+        },
+        {
+          "index": 105,
+          "name": "MD5_UTF8",
+          "category": "String",
+          "display_signature": "MD5_UTF8(String)",
+          "editor_signature": "MD5_UTF8(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb6b90"
+        },
+        {
+          "index": 106,
+          "name": "MEDIAN",
+          "category": "Math",
+          "display_signature": "Median(...)",
+          "editor_signature": "Median(v1, v2, ...)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x13880"
+        },
+        {
+          "index": 107,
+          "name": "MESSAGE",
+          "category": "Specialized",
+          "display_signature": "Message(messageType, message, returnValue)",
+          "editor_signature": "Message(messageType, message, returnValue)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0xc2a10"
+        },
+        {
+          "index": 108,
+          "name": "MIN",
+          "category": "Min/Max",
+          "display_signature": "Min(v0, v1, ..., vn)",
+          "editor_signature": "Min(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb6030"
+        },
+        {
+          "index": 109,
+          "name": "MINIDX",
+          "category": "Min/Max",
+          "display_signature": "MinIDX(v0, v1, ..., vn)",
+          "editor_signature": "MinIDX(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb6300"
+        },
+        {
+          "index": 110,
+          "name": "MOD",
+          "category": "Math",
+          "display_signature": "Mod(n, d)",
+          "editor_signature": "Mod(n, d)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x13c00"
+        },
+        {
+          "index": 111,
+          "name": "NULL",
+          "category": "Specialized",
+          "display_signature": "Null()",
+          "editor_signature": "Null()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb65c0"
+        },
+        {
+          "index": 112,
+          "name": "PADLEFT",
+          "category": "String",
+          "display_signature": "PadLeft(String, len, char)",
+          "editor_signature": "PadLeft(String, len, char)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbd4b0"
+        },
+        {
+          "index": 113,
+          "name": "PADRIGHT",
+          "category": "String",
+          "display_signature": "PadRight(String, len, char)",
+          "editor_signature": "PadRight(String, len, char)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbd4c0"
+        },
+        {
+          "index": 114,
+          "name": "PI",
+          "category": "Math",
+          "display_signature": "PI()",
+          "editor_signature": "PI()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x13e80"
+        },
+        {
+          "index": 115,
+          "name": "POW",
+          "category": "Math",
+          "display_signature": "POW(x, e)",
+          "editor_signature": "POW(x, e)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x13f80"
+        },
+        {
+          "index": 116,
+          "name": "RAND",
+          "category": "Math",
+          "display_signature": "RAND()",
+          "editor_signature": "RAND()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x14180"
+        },
+        {
+          "index": 117,
+          "name": "RANDINT",
+          "category": "Math",
+          "display_signature": "RandInt(n)",
+          "editor_signature": "RandInt(n)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x142b0"
+        },
+        {
+          "index": 118,
+          "name": "RANGEMEDIAN",
+          "category": "Specialized",
+          "display_signature": "RangeMedian(...)",
+          "editor_signature": "RangeMedian(c0, v0, c1, v1, ... cn, vn, {cn+1, true})",
+          "argument_count_words": [
+            6,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb71e0"
+        },
+        {
+          "index": 119,
+          "name": "READREGISTRYSTRING",
+          "category": "Specialized",
+          "display_signature": "ReadRegistryString(Key, ValueName, DefaultValue='')",
+          "editor_signature": "ReadRegistryString('HKEY_LOCAL_MACHINE\\SOFTWARE\\SRC\\Alteryx\\4.1', 'InstallDir')",
+          "argument_count_words": [
+            2,
+            4
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xb7c30"
+        },
+        {
+          "index": 120,
+          "name": "REGEX_COUNTMATCHES",
+          "category": "String",
+          "display_signature": "REGEX_CountMatches(String, pattern, icase=1)",
+          "editor_signature": "REGEX_CountMatches(String, pattern)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb86b0"
+        },
+        {
+          "index": 121,
+          "name": "REGEX_MATCH",
+          "category": "String",
+          "display_signature": "REGEX_Match(String, pattern, icase=1)",
+          "editor_signature": "REGEX_Match(String, pattern)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb76f0"
+        },
+        {
+          "index": 122,
+          "name": "REGEX_REPLACE",
+          "category": "String",
+          "display_signature": "REGEX_Replace(String, pattern, replace, icase=1)",
+          "editor_signature": "REGEX_Replace(String, pattern, replace)",
+          "argument_count_words": [
+            3,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb8c30"
+        },
+        {
+          "index": 123,
+          "name": "REPLACE",
+          "category": "String",
+          "display_signature": "Replace(String, Target, Replacement)",
+          "editor_signature": "Replace(String, Target, Replacement)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9d00"
+        },
+        {
+          "index": 124,
+          "name": "REPLACECHAR",
+          "category": "String",
+          "display_signature": "ReplaceChar(String, y, z)",
+          "editor_signature": "ReplaceChar(String, y, z)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9000"
+        },
+        {
+          "index": 125,
+          "name": "REPLACEFIRST",
+          "category": "String",
+          "display_signature": "ReplaceFirst(String, Target, Replacement)",
+          "editor_signature": "ReplaceFirst(String, Target, Replacement)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9d10"
+        },
+        {
+          "index": 126,
+          "name": "REVERSESTRING",
+          "category": "String",
+          "display_signature": "ReverseString(String)",
+          "editor_signature": "ReverseString(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9d20"
+        },
+        {
+          "index": 127,
+          "name": "RIGHT",
+          "category": "String",
+          "display_signature": "Right(String, len)",
+          "editor_signature": "Right(String, len)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9240"
+        },
+        {
+          "index": 128,
+          "name": "ROUND",
+          "category": "Math",
+          "display_signature": "Round(x, mult)",
+          "editor_signature": "Round(x, mult)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x145e0"
+        },
+        {
+          "index": 129,
+          "name": "SHIFTLEFT",
+          "category": "Math: Integer",
+          "display_signature": "ShiftLeft(n, b)",
+          "editor_signature": "ShiftLeft(n, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbd4d0"
+        },
+        {
+          "index": 130,
+          "name": "SHIFTRIGHT",
+          "category": "Math: Integer",
+          "display_signature": "ShiftRight(n, b)",
+          "editor_signature": "ShiftRight(n, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbd690"
+        },
+        {
+          "index": 131,
+          "name": "SIN",
+          "category": "Math",
+          "display_signature": "SIN(x)",
+          "editor_signature": "SIN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x14750"
+        },
+        {
+          "index": 132,
+          "name": "SINH",
+          "category": "Math",
+          "display_signature": "SINH(x)",
+          "editor_signature": "SINH(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x14820"
+        },
+        {
+          "index": 133,
+          "name": "SMARTROUND",
+          "category": "Math",
+          "display_signature": "SmartRound(x)",
+          "editor_signature": "SmartRound(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x148f0"
+        },
+        {
+          "index": 134,
+          "name": "SOUNDEX",
+          "category": "Specialized",
+          "display_signature": "Soundex(String)",
+          "editor_signature": "Soundex(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbcc00"
+        },
+        {
+          "index": 135,
+          "name": "SOUNDEX_DIGITS",
+          "category": "Specialized",
+          "display_signature": "Soundex_Digits(String)",
+          "editor_signature": "Soundex_Digits(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbcdf0"
+        },
+        {
+          "index": 136,
+          "name": "SQRT",
+          "category": "Math",
+          "display_signature": "SQRT(x)",
+          "editor_signature": "SQRT(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x149c0"
+        },
+        {
+          "index": 137,
+          "name": "ST_Area",
+          "category": "Spatial",
+          "display_signature": "ST_Area(object,units)",
+          "editor_signature": "ST_Area(object,\"SqMi\")",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc51b0"
+        },
+        {
+          "index": 138,
+          "name": "ST_Boundary",
+          "category": "Spatial",
+          "display_signature": "ST_Boundary(object)",
+          "editor_signature": "ST_Boundary(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc93c0"
+        },
+        {
+          "index": 139,
+          "name": "ST_BoundingRectangle",
+          "category": "Spatial",
+          "display_signature": "ST_BoundingRectangle(object,...)",
+          "editor_signature": "ST_BoundingRectangle(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc4820"
+        },
+        {
+          "index": 140,
+          "name": "ST_Centroid",
+          "category": "Spatial",
+          "display_signature": "ST_Centroid(object,...)",
+          "editor_signature": "ST_Centroid(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc36c0"
+        },
+        {
+          "index": 141,
+          "name": "ST_CentroidX",
+          "category": "Spatial",
+          "display_signature": "ST_CentroidX(object,...)",
+          "editor_signature": "ST_CentroidX(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc39c0"
+        },
+        {
+          "index": 142,
+          "name": "ST_CentroidY",
+          "category": "Spatial",
+          "display_signature": "ST_CentroidY(object,...)",
+          "editor_signature": "ST_CentroidY(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc3cc0"
+        },
+        {
+          "index": 143,
+          "name": "ST_Combine",
+          "category": "Spatial",
+          "display_signature": "ST_Combine(object1,object2,...)",
+          "editor_signature": "ST_Combine(object1,object2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc6a80"
+        },
+        {
+          "index": 144,
+          "name": "ST_Contains",
+          "category": "Spatial",
+          "display_signature": "ST_Contains(object1,object2)",
+          "editor_signature": "ST_Contains(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc87f0"
+        },
+        {
+          "index": 145,
+          "name": "ST_ConvexHull",
+          "category": "Spatial",
+          "display_signature": "ST_ConvexHull(object1,...)",
+          "editor_signature": "ST_ConvexHull(object1)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc8fd0"
+        },
+        {
+          "index": 146,
+          "name": "ST_CreateLine",
+          "category": "Spatial",
+          "display_signature": "ST_CreateLine(point1,point2,...)",
+          "editor_signature": "ST_CreateLine(point1,point2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc6080"
+        },
+        {
+          "index": 147,
+          "name": "ST_CreatePoint",
+          "category": "Spatial",
+          "display_signature": "ST_CreatePoint(x,y)",
+          "editor_signature": "ST_CreatePoint(x,y)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5ee0"
+        },
+        {
+          "index": 148,
+          "name": "ST_CreatePolygon",
+          "category": "Spatial",
+          "display_signature": "ST_CreatePolygon(object1,...)",
+          "editor_signature": "ST_CreatePolygon(object1)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc63e0"
+        },
+        {
+          "index": 149,
+          "name": "ST_Cut",
+          "category": "Spatial",
+          "display_signature": "ST_Cut(object1,object2)",
+          "editor_signature": "ST_Cut(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc74b0"
+        },
+        {
+          "index": 150,
+          "name": "ST_Dimension",
+          "category": "Spatial",
+          "display_signature": "ST_Dimension(object)",
+          "editor_signature": "ST_Dimension(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc34e0"
+        },
+        {
+          "index": 151,
+          "name": "ST_Distance",
+          "category": "Spatial",
+          "display_signature": "ST_Distance(object1,object2,units)",
+          "editor_signature": "ST_Distance(object1,object2,\"Mi\")",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc4c20"
+        },
+        {
+          "index": 152,
+          "name": "ST_EndPoint",
+          "category": "Spatial",
+          "display_signature": "ST_EndPoint(object)",
+          "editor_signature": "ST_EndPoint(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc55e0"
+        },
+        {
+          "index": 153,
+          "name": "ST_Intersection",
+          "category": "Spatial",
+          "display_signature": "ST_Intersection(object1,object2,...)",
+          "editor_signature": "ST_Intersection(object1,object2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc6fb0"
+        },
+        {
+          "index": 154,
+          "name": "ST_Intersects",
+          "category": "Spatial",
+          "display_signature": "ST_Intersects(object1,object2)",
+          "editor_signature": "ST_Intersects(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc8220"
+        },
+        {
+          "index": 155,
+          "name": "ST_InverseIntersection",
+          "category": "Spatial",
+          "display_signature": "ST_InverseIntersection(object1,object2,...)",
+          "editor_signature": "ST_InverseIntersection(object1,object2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc7850"
+        },
+        {
+          "index": 156,
+          "name": "ST_Length",
+          "category": "Spatial",
+          "display_signature": "ST_Length(object,units)",
+          "editor_signature": "ST_Length(object,\"Mi\")",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5740"
+        },
+        {
+          "index": 157,
+          "name": "ST_MaxX",
+          "category": "Spatial",
+          "display_signature": "ST_MaxX(object,...)",
+          "editor_signature": "ST_MaxX(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc59a0"
+        },
+        {
+          "index": 158,
+          "name": "ST_MaxY",
+          "category": "Spatial",
+          "display_signature": "ST_MaxY(object,...)",
+          "editor_signature": "ST_MaxY(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5aa0"
+        },
+        {
+          "index": 159,
+          "name": "ST_MD5",
+          "category": "Spatial",
+          "display_signature": "ST_MD5(object)",
+          "editor_signature": "ST_MD5(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xb6ba0"
+        },
+        {
+          "index": 160,
+          "name": "ST_MinX",
+          "category": "Spatial",
+          "display_signature": "ST_MinX(object,...)",
+          "editor_signature": "ST_MinX(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5a20"
+        },
+        {
+          "index": 161,
+          "name": "ST_MinY",
+          "category": "Spatial",
+          "display_signature": "ST_MinY(object,...)",
+          "editor_signature": "ST_MinY(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5b20"
+        },
+        {
+          "index": 162,
+          "name": "ST_NumParts",
+          "category": "Spatial",
+          "display_signature": "ST_NumParts(object)",
+          "editor_signature": "ST_NumParts(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5ba0"
+        },
+        {
+          "index": 163,
+          "name": "ST_NumPoints",
+          "category": "Spatial",
+          "display_signature": "ST_NumPoints(object)",
+          "editor_signature": "ST_NumPoints(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5c40"
+        },
+        {
+          "index": 164,
+          "name": "ST_ObjectType",
+          "category": "Spatial",
+          "display_signature": "ST_ObjectType(object)",
+          "editor_signature": "ST_ObjectType(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc3fc0"
+        },
+        {
+          "index": 165,
+          "name": "ST_PointN",
+          "category": "Spatial",
+          "display_signature": "ST_PointN(object, n)",
+          "editor_signature": "ST_PointN(object, n)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5ce0"
+        },
+        {
+          "index": 166,
+          "name": "ST_RandomPoint",
+          "category": "Spatial",
+          "display_signature": "ST_RandomPoint(object)",
+          "editor_signature": "ST_RandomPoint(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 769,
+          "reserved": 0,
+          "implementation_rva": "0xc9560"
+        },
+        {
+          "index": 167,
+          "name": "ST_Relate",
+          "category": "Spatial",
+          "display_signature": "ST_Relate(object1,object2,relation)",
+          "editor_signature": "ST_Relate(object1,object2,*T*T*****)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc8410"
+        },
+        {
+          "index": 168,
+          "name": "ST_StartPoint",
+          "category": "Spatial",
+          "display_signature": "ST_StartPoint(object)",
+          "editor_signature": "ST_StartPoint(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc5490"
+        },
+        {
+          "index": 169,
+          "name": "ST_Touches",
+          "category": "Spatial",
+          "display_signature": "ST_Touches(object1,object2)",
+          "editor_signature": "ST_Touches(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc8bd0"
+        },
+        {
+          "index": 170,
+          "name": "ST_TouchesOrIntersects",
+          "category": "Spatial",
+          "display_signature": "ST_TouchesOrIntersects(object1,object2)",
+          "editor_signature": "ST_TouchesOrIntersects(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc8dd0"
+        },
+        {
+          "index": 171,
+          "name": "ST_Within",
+          "category": "Spatial",
+          "display_signature": "ST_Within(object1,object2)",
+          "editor_signature": "ST_Within(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0xc89e0"
+        },
+        {
+          "index": 172,
+          "name": "STARTSWITH",
+          "category": "String",
+          "display_signature": "StartsWith(String, Target, CaseInsensitive=1)",
+          "editor_signature": "StartsWith(String, Target)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc2550"
+        },
+        {
+          "index": 173,
+          "name": "STRCSPN",
+          "category": "String",
+          "display_signature": "STRCSPN(String,y)",
+          "editor_signature": "STRCSPN(String,y)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9a70"
+        },
+        {
+          "index": 174,
+          "name": "STRIPQUOTES",
+          "category": "String",
+          "display_signature": "StripQuotes(String)",
+          "editor_signature": "StripQuotes(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9410"
+        },
+        {
+          "index": 175,
+          "name": "STRSPN",
+          "category": "String",
+          "display_signature": "STRSPN(String,y)",
+          "editor_signature": "STRSPN(String,y)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9a80"
+        },
+        {
+          "index": 176,
+          "name": "SUBSTRING",
+          "category": "String",
+          "display_signature": "Substring(String,start,length)",
+          "editor_signature": "Substring(String,start,length)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb9f50"
+        },
+        {
+          "index": 177,
+          "name": "SWITCH",
+          "category": "Conditional",
+          "display_signature": "Switch(Value,Default,Case1,Result1,...,CaseN,ResultN)",
+          "editor_signature": "Switch(Value,Default,Case1,Result1,...,CaseN,ResultN)",
+          "argument_count_words": [
+            4,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xba350"
+        },
+        {
+          "index": 178,
+          "name": "TAN",
+          "category": "Math",
+          "display_signature": "TAN(x)",
+          "editor_signature": "TAN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x14aa0"
+        },
+        {
+          "index": 179,
+          "name": "TANH",
+          "category": "Math",
+          "display_signature": "TANH(x)",
+          "editor_signature": "TANH(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x14b70"
+        },
+        {
+          "index": 180,
+          "name": "TITLECASE",
+          "category": "String",
+          "display_signature": "TitleCase(String)",
+          "editor_signature": "TitleCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbc700"
+        },
+        {
+          "index": 181,
+          "name": "TODATE",
+          "category": "DateTime",
+          "display_signature": "ToDate(x)",
+          "editor_signature": "ToDate(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbaa10"
+        },
+        {
+          "index": 182,
+          "name": "TODATETIME",
+          "category": "DateTime",
+          "display_signature": "ToDateTime(x)",
+          "editor_signature": "ToDateTime(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbae10"
+        },
+        {
+          "index": 183,
+          "name": "ToDegrees",
+          "category": "Conversion",
+          "display_signature": "ToDegrees(x)",
+          "editor_signature": "ToDegrees(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xafcd0"
+        },
+        {
+          "index": 184,
+          "name": "TONUMBER",
+          "category": "Conversion",
+          "display_signature": "ToNumber(x, [bIgnoreErrors], [keepNulls], [decimalSeparator])",
+          "editor_signature": "ToNumber(x)",
+          "argument_count_words": [
+            1,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbb7c0"
+        },
+        {
+          "index": 185,
+          "name": "TOPNIDX",
+          "category": "Specialized",
+          "display_signature": "TOPNIDX(N, v0, v1, ..., vn)",
+          "editor_signature": "TOPNIDX(N, v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xb5630"
+        },
+        {
+          "index": 186,
+          "name": "ToRadians",
+          "category": "Conversion",
+          "display_signature": "ToRadians(x)",
+          "editor_signature": "ToRadians(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xafda0"
+        },
+        {
+          "index": 187,
+          "name": "TOSTRING",
+          "category": "Conversion",
+          "display_signature": "ToString(x, numDec, [thousandsSeparator], [decimalSeparator])",
+          "editor_signature": "ToString(x, numDec)",
+          "argument_count_words": [
+            1,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbba10"
+        },
+        {
+          "index": 188,
+          "name": "TRIM",
+          "category": "String",
+          "display_signature": "Trim(String,y)",
+          "editor_signature": "Trim(String,y)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbbfb0"
+        },
+        {
+          "index": 189,
+          "name": "TRIMLEFT",
+          "category": "String",
+          "display_signature": "TrimLeft(String,y)",
+          "editor_signature": "TrimLeft(String,y)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbc220"
+        },
+        {
+          "index": 190,
+          "name": "TRIMRIGHT",
+          "category": "String",
+          "display_signature": "TrimRight(String,y)",
+          "editor_signature": "TrimRight(String,y)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbc490"
+        },
+        {
+          "index": 191,
+          "name": "UNICODENORMALIZE",
+          "category": "Conversion",
+          "display_signature": "UnicodeNormalize(String,form)",
+          "editor_signature": "UnicodeNormalize(String,form)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xaf4a0"
+        },
+        {
+          "index": 192,
+          "name": "UPPERCASE",
+          "category": "String",
+          "display_signature": "Uppercase(String)",
+          "editor_signature": "Uppercase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xbc7c0"
+        },
+        {
+          "index": 193,
+          "name": "URLENCODE",
+          "category": "Specialized",
+          "display_signature": "UrlEncode(String)",
+          "editor_signature": "UrlEncode(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc1690"
+        },
+        {
+          "index": 194,
+          "name": "URLENCODEUTF8",
+          "category": "Specialized",
+          "display_signature": "UrlEncodeUTF8(String)",
+          "editor_signature": "UrlEncodeUTF8(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0xc17d0"
+        },
+        {
+          "index": 195,
+          "name": "UUIDCREATE",
+          "category": "String",
+          "display_signature": "UuidCreate()",
+          "editor_signature": "UuidCreate()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0xbe480"
+        }
+      ]
+    },
+    "amp": {
+      "dll": "AlteryxE2.dll",
+      "sha256": "781a7d02bb71335fed674a48cd4aa50723120342b8e7721f591c453106c170b7",
+      "entries": [
+        {
+          "index": 0,
+          "name": "ABS",
+          "category": "Math",
+          "display_signature": "ABS(x)",
+          "editor_signature": "ABS(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x378960"
+        },
+        {
+          "index": 1,
+          "name": "ACOS",
+          "category": "Math",
+          "display_signature": "ACOS(x)",
+          "editor_signature": "ACOS(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x378a70"
+        },
+        {
+          "index": 2,
+          "name": "ASIN",
+          "category": "Math",
+          "display_signature": "ASIN(x)",
+          "editor_signature": "ASIN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x378b30"
+        },
+        {
+          "index": 3,
+          "name": "ATAN",
+          "category": "Math",
+          "display_signature": "ATAN(x)",
+          "editor_signature": "ATAN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x378bf0"
+        },
+        {
+          "index": 4,
+          "name": "ATAN2",
+          "category": "Math",
+          "display_signature": "ATAN2(y, x)",
+          "editor_signature": "ATAN2(y, x)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x378cb0"
+        },
+        {
+          "index": 5,
+          "name": "Average",
+          "category": "Math",
+          "display_signature": "Average(n1, ...)",
+          "editor_signature": "Average(n1)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x378df0"
+        },
+        {
+          "index": 6,
+          "name": "AverageNonNull",
+          "category": "Math",
+          "display_signature": "AverageNonNull(n1, ...)",
+          "editor_signature": "AverageNonNull(n1, ...)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x379050"
+        },
+        {
+          "index": 7,
+          "name": "BETWEEN",
+          "category": "Min/Max",
+          "display_signature": "Between(x, min, max)",
+          "editor_signature": "Between(x, min, max)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3592d0"
+        },
+        {
+          "index": 8,
+          "name": "BINARYAND",
+          "category": "Math: Integer",
+          "display_signature": "BinaryAnd(n,m)",
+          "editor_signature": "BinaryAnd(n,m)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366df0"
+        },
+        {
+          "index": 9,
+          "name": "BINARYNOT",
+          "category": "Math: Integer",
+          "display_signature": "BinaryNot(n)",
+          "editor_signature": "BinaryNot(n)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x367050"
+        },
+        {
+          "index": 10,
+          "name": "BINARYOR",
+          "category": "Math: Integer",
+          "display_signature": "BinaryOr(n,m)",
+          "editor_signature": "BinaryOr(n,m)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366f20"
+        },
+        {
+          "index": 11,
+          "name": "BINARYXOR",
+          "category": "Math: Integer",
+          "display_signature": "BinaryXOr(n,m)",
+          "editor_signature": "BinaryXOr(n,m)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3670d0"
+        },
+        {
+          "index": 12,
+          "name": "BINTOINT",
+          "category": "Conversion",
+          "display_signature": "BinToInt(s)",
+          "editor_signature": "BinToInt(s)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366ac0"
+        },
+        {
+          "index": 13,
+          "name": "BOUND",
+          "category": "Min/Max",
+          "display_signature": "Bound(x, min, max)",
+          "editor_signature": "Bound(x, min, max)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3595c0"
+        },
+        {
+          "index": 14,
+          "name": "CEIL",
+          "category": "Math",
+          "display_signature": "CEIL(x, [mult])",
+          "editor_signature": "CEIL(x)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x379540"
+        },
+        {
+          "index": 15,
+          "name": "CHARFROMINT",
+          "category": "Conversion",
+          "display_signature": "CharFromInt(x)",
+          "editor_signature": "CharFromInt(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x359760"
+        },
+        {
+          "index": 16,
+          "name": "CHARTOINT",
+          "category": "Conversion",
+          "display_signature": "CharToInt(s)",
+          "editor_signature": "CharToInt(s)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x359860"
+        },
+        {
+          "index": 17,
+          "name": "COALESCE",
+          "category": "Specialized",
+          "display_signature": "Coalesce(v1, v2, v3, ..., vn)",
+          "editor_signature": "Coalesce(v1, v2, v3, ..., vn)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x359dd0"
+        },
+        {
+          "index": 18,
+          "name": "CompareDictionary",
+          "category": "Test",
+          "display_signature": "CompareDictionary(a, b)",
+          "editor_signature": "CompareDictionary(a, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x367960"
+        },
+        {
+          "index": 19,
+          "name": "CompareDigits",
+          "category": "Test",
+          "display_signature": "CompareDigits(a, b, nNumDigits)",
+          "editor_signature": "CompareDigits(a, b, nNumDigits)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x368040"
+        },
+        {
+          "index": 20,
+          "name": "CompareEpsilon",
+          "category": "Test",
+          "display_signature": "CompareEpsilon(a, b, epsilon)",
+          "editor_signature": "CompareEpsilon(a, b, epsilon)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x367b10"
+        },
+        {
+          "index": 21,
+          "name": "CONTAINS",
+          "category": "String",
+          "display_signature": "Contains(String, Target, CaseInsensitive=1)",
+          "editor_signature": "Contains(String, Target)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36b440"
+        },
+        {
+          "index": 22,
+          "name": "ConvertFromCodePage",
+          "category": "Conversion",
+          "display_signature": "ConvertFromCodePage(s, codePage)",
+          "editor_signature": "ConvertFromCodePage(s, codePage)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36a380"
+        },
+        {
+          "index": 23,
+          "name": "ConvertToCodePage",
+          "category": "Conversion",
+          "display_signature": "ConvertToCodePage(s, codePage)",
+          "editor_signature": "ConvertToCodePage(s, codePage)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36a810"
+        },
+        {
+          "index": 24,
+          "name": "COS",
+          "category": "Math",
+          "display_signature": "COS(x)",
+          "editor_signature": "COS(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x379770"
+        },
+        {
+          "index": 25,
+          "name": "COSH",
+          "category": "Math",
+          "display_signature": "COSH(x)",
+          "editor_signature": "COSH(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x379830"
+        },
+        {
+          "index": 26,
+          "name": "COUNTWORDS",
+          "category": "String",
+          "display_signature": "CountWords(string)",
+          "editor_signature": "CountWords(string)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x369bd0"
+        },
+        {
+          "index": 27,
+          "name": "DATETIMEADD",
+          "category": "DateTime",
+          "display_signature": "DateTimeAdd(dt,i,u)",
+          "editor_signature": "DateTimeAdd(dt,i,u)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35a740"
+        },
+        {
+          "index": 28,
+          "name": "DATETIMEDAY",
+          "category": "DateTime",
+          "display_signature": "DateTimeDay(dt)",
+          "editor_signature": "DateTimeDay(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d1b0"
+        },
+        {
+          "index": 29,
+          "name": "DATETIMEDIFF",
+          "category": "DateTime",
+          "display_signature": "DateTimeDiff(dt1,dt2,u)",
+          "editor_signature": "DateTimeDiff(dt1,dt2,u)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35ab50"
+        },
+        {
+          "index": 30,
+          "name": "DATETIMEFIRSTOFMONTH",
+          "category": "DateTime",
+          "display_signature": "DateTimeFirstOfMonth()",
+          "editor_signature": "DateTimeFirstOfMonth()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35b130"
+        },
+        {
+          "index": 31,
+          "name": "DATETIMEFORMAT",
+          "category": "DateTime",
+          "display_signature": "DateTimeFormat(dt,f,[Language],[tzName])",
+          "editor_signature": "DateTimeFormat(dt,f)",
+          "argument_count_words": [
+            2,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35b210"
+        },
+        {
+          "index": 32,
+          "name": "DATETIMEHOUR",
+          "category": "DateTime",
+          "display_signature": "DateTimeHour(dt)",
+          "editor_signature": "DateTimeHour(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d1d0"
+        },
+        {
+          "index": 33,
+          "name": "DATETIMELASTOFMONTH",
+          "category": "DateTime",
+          "display_signature": "DateTimeLastOfMonth()",
+          "editor_signature": "DateTimeLastOfMonth()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35b940"
+        },
+        {
+          "index": 34,
+          "name": "DATETIMEMINUTES",
+          "category": "DateTime",
+          "display_signature": "DateTimeMinutes(dt)",
+          "editor_signature": "DateTimeMinutes(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d1f0"
+        },
+        {
+          "index": 35,
+          "name": "DATETIMEMONTH",
+          "category": "DateTime",
+          "display_signature": "DateTimeMonth(dt)",
+          "editor_signature": "DateTimeMonth(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d190"
+        },
+        {
+          "index": 36,
+          "name": "DATETIMENOW",
+          "category": "DateTime",
+          "display_signature": "DateTimeNow([tz])",
+          "editor_signature": "DateTimeNow([tz])",
+          "argument_count_words": [
+            0,
+            1
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x35baf0"
+        },
+        {
+          "index": 37,
+          "name": "DATETIMENOWPRECISE",
+          "category": "DateTime",
+          "display_signature": "DateTimeNowPrecise(digits, [tz])",
+          "editor_signature": "DateTimeNowPrecise(digits, [tz])",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x35bd30"
+        },
+        {
+          "index": 38,
+          "name": "DATETIMEPARSE",
+          "category": "DateTime",
+          "display_signature": "DateTimeParse(string,f,[Language], [tzName])",
+          "editor_signature": "DateTimeParse(string,f)",
+          "argument_count_words": [
+            2,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35c040"
+        },
+        {
+          "index": 39,
+          "name": "DATETIMEQUARTER",
+          "category": "DateTime",
+          "display_signature": "DateTimeQuarter(dt, [Q1Start])",
+          "editor_signature": "DateTimeQuarter(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d230"
+        },
+        {
+          "index": 40,
+          "name": "DATETIMESECONDS",
+          "category": "DateTime",
+          "display_signature": "DateTimeSeconds(dt)",
+          "editor_signature": "DateTimeSeconds(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d210"
+        },
+        {
+          "index": 41,
+          "name": "DATETIMESTART",
+          "category": "DateTime",
+          "display_signature": "DateTimeStart()",
+          "editor_signature": "DateTimeStart()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x35bfe0"
+        },
+        {
+          "index": 42,
+          "name": "DATETIMETODAY",
+          "category": "DateTime",
+          "display_signature": "DateTimeToday()",
+          "editor_signature": "DateTimeToday()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35c710"
+        },
+        {
+          "index": 43,
+          "name": "DATETIMETOLOCAL",
+          "category": "DateTime",
+          "display_signature": "DateTimeToLocal(dt, [TimeZone])",
+          "editor_signature": "DateTimeToLocal(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x35cb80"
+        },
+        {
+          "index": 44,
+          "name": "DATETIMETOUTC",
+          "category": "DateTime",
+          "display_signature": "DateTimeToUTC(dt, [TimeZone])",
+          "editor_signature": "DateTimeToUTC(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x35cb90"
+        },
+        {
+          "index": 45,
+          "name": "DATETIMETRIM",
+          "category": "DateTime",
+          "display_signature": "DateTimeTrim(dt,t)",
+          "editor_signature": "DateTimeTrim(dt,t)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35cba0"
+        },
+        {
+          "index": 46,
+          "name": "DATETIMEWEEKNUM",
+          "category": "DateTime",
+          "display_signature": "DateTimeWeekNum(dt, [StartOfWeek])",
+          "editor_signature": "DateTimeWeekNum(dt)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d5d0"
+        },
+        {
+          "index": 47,
+          "name": "DATETIMEWORKDAYS",
+          "category": "DateTime",
+          "display_signature": "DateTimeWorkDays(dt1, dt2, [StartOfWeek])",
+          "editor_signature": "DateTimeWorkDays(dt1, dt2)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d900"
+        },
+        {
+          "index": 48,
+          "name": "DATETIMEYEAR",
+          "category": "DateTime",
+          "display_signature": "DateTimeYear(dt)",
+          "editor_signature": "DateTimeYear(dt)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35d170"
+        },
+        {
+          "index": 49,
+          "name": "DECOMPOSEUNICODEFORMATCH",
+          "category": "String",
+          "display_signature": "DecomposeUnicodeForMatch(String)",
+          "editor_signature": "DecomposeUnicodeForMatch(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x368510"
+        },
+        {
+          "index": 50,
+          "name": "ENDSWITH",
+          "category": "String",
+          "display_signature": "EndsWith(String, Target, CaseInsensitive=1)",
+          "editor_signature": "EndsWith(String, Target)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36b290"
+        },
+        {
+          "index": 51,
+          "name": "EQUALSTRINGS",
+          "category": "Test",
+          "display_signature": "EqualStrings(a, b)",
+          "editor_signature": "EqualStrings(a, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x367df0"
+        },
+        {
+          "index": 52,
+          "name": "ESCAPEXMLMETACHARACTERS",
+          "category": "Specialized",
+          "display_signature": "EscapeXMLMetacharacters(String)",
+          "editor_signature": "EscapeXMLMetacharacters(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x368850"
+        },
+        {
+          "index": 53,
+          "name": "EXP",
+          "category": "Math",
+          "display_signature": "EXP(x)",
+          "editor_signature": "EXP(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3798f0"
+        },
+        {
+          "index": 54,
+          "name": "FACTORIAL",
+          "category": "Math",
+          "display_signature": "Factorial(x)",
+          "editor_signature": "Factorial(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3799b0"
+        },
+        {
+          "index": 55,
+          "name": "FILEADDPATHS",
+          "category": "File",
+          "display_signature": "FileAddPaths(Path1, Path2)",
+          "editor_signature": "FileAddPaths(Path, Path2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x3673f0"
+        },
+        {
+          "index": 56,
+          "name": "FILEEXISTS",
+          "category": "File",
+          "display_signature": "FileExists(Path)",
+          "editor_signature": "FileExists(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x3675d0"
+        },
+        {
+          "index": 57,
+          "name": "FILEGETDIR",
+          "category": "File",
+          "display_signature": "FileGetDir(Path)",
+          "editor_signature": "FileGetDir(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x367690"
+        },
+        {
+          "index": 58,
+          "name": "FILEGETEXT",
+          "category": "File",
+          "display_signature": "FileGetExt(Path)",
+          "editor_signature": "FileGetExt(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x367780"
+        },
+        {
+          "index": 59,
+          "name": "FILEGETFILENAME",
+          "category": "File",
+          "display_signature": "FileGetFileName(Path)",
+          "editor_signature": "FileGetFileName(Path)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x367870"
+        },
+        {
+          "index": 60,
+          "name": "FINANCECAGR",
+          "category": "Finance",
+          "display_signature": "FinanceCAGR(BeginningValue, EndingValue, NumYears)",
+          "editor_signature": "FinanceCAGR(BeginningValue, EndingValue, NumYears)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x372cd0"
+        },
+        {
+          "index": 61,
+          "name": "FINANCEEFFECTIVERATE",
+          "category": "Finance",
+          "display_signature": "FinanceEffectiveRate(NominalRate, PaymentsPerYear)",
+          "editor_signature": "FinanceEffectiveRate(NominalRate, PaymentsPerYear)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3729e0"
+        },
+        {
+          "index": 62,
+          "name": "FINANCEFV",
+          "category": "Finance",
+          "display_signature": "FinanceFV(Rate, NumPayments, PaymentAmount, PresentValue, PayAtPeriodBegin)",
+          "editor_signature": "FinanceFV(Rate, NumPayments, PaymentAmount, PresentValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x372320"
+        },
+        {
+          "index": 63,
+          "name": "FINANCEFVSCHEDULE",
+          "category": "Finance",
+          "display_signature": "FinanceFVSchedule(Principle, Year1Rate, Year2Rate, ...)",
+          "editor_signature": "FinanceFVSchedule(Principle, Year1Rate, Year2Rate)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3743c0"
+        },
+        {
+          "index": 64,
+          "name": "FINANCEIRR",
+          "category": "Finance",
+          "display_signature": "FinanceIRR(Value1, Value2, ...)",
+          "editor_signature": "FinanceIRR(Value1, Value2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x371600"
+        },
+        {
+          "index": 65,
+          "name": "FINANCEMIRR",
+          "category": "Finance",
+          "display_signature": "FinanceMIRR(FinanceRate, ReinvestRate, Value1, Value2, ..., )",
+          "editor_signature": "FinanceMIRR(FinanceRate, ReinvestRate, Value1, Value2)",
+          "argument_count_words": [
+            4,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x372e80"
+        },
+        {
+          "index": 66,
+          "name": "FINANCEMXIRR",
+          "category": "Finance",
+          "display_signature": "FinanceMXIRR(FinanceRate, ReinvestRate, Value1, Date1, Value2, Date2, ..., )",
+          "editor_signature": "FinanceMXIRR(FinanceRate, ReinvestRate, Value1, Date1, Value2, Date2)",
+          "argument_count_words": [
+            4,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x373dc0"
+        },
+        {
+          "index": 67,
+          "name": "FINANCENOMINALRATE",
+          "category": "Finance",
+          "display_signature": "FinanceNominalRate(EffectiveRate, PaymentsPerYear)",
+          "editor_signature": "FinanceNominalRate(EffectiveRate, PaymentsPerYear)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x372b50"
+        },
+        {
+          "index": 68,
+          "name": "FINANCENPER",
+          "category": "Finance",
+          "display_signature": "FinanceNPER(Rate, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinanceNPER(Rate, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x372660"
+        },
+        {
+          "index": 69,
+          "name": "FINANCENPV",
+          "category": "Finance",
+          "display_signature": "FinanceNPV(Rate, Value1, Value2, ...)",
+          "editor_signature": "FinanceNPV(Rate, Value1, Value2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x371280"
+        },
+        {
+          "index": 70,
+          "name": "FINANCEPMT",
+          "category": "Finance",
+          "display_signature": "FinancePMT(Rate, NumPayments, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinancePMT(Rate, NumPayments, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x371fe0"
+        },
+        {
+          "index": 71,
+          "name": "FINANCEPV",
+          "category": "Finance",
+          "display_signature": "FinancePV(Rate, NumPayments, PaymentAmount, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinancePV(Rate, NumPayments, PaymentAmount, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3719b0"
+        },
+        {
+          "index": 72,
+          "name": "FINANCERATE",
+          "category": "Finance",
+          "display_signature": "FinanceRate(NumPayments, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "editor_signature": "FinanceRate(NumPayments, PaymentAmount, PresentValue, FutureValue, PayAtPeriodBegin)",
+          "argument_count_words": [
+            5,
+            5
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x371c80"
+        },
+        {
+          "index": 73,
+          "name": "FINANCEXIRR",
+          "category": "Finance",
+          "display_signature": "FinanceXIRR(Value1, Date1, Value2, Date2, ...)",
+          "editor_signature": "FinanceXIRR(Value1, Date1, Value2, Date2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3738c0"
+        },
+        {
+          "index": 74,
+          "name": "FINANCEXNPV",
+          "category": "Finance",
+          "display_signature": "FinanceXNPV(Rate, Value1, Date1, Value2, Date2, ...)",
+          "editor_signature": "FinanceXNPV(Rate, Value1, Date1, Value2, Date2)",
+          "argument_count_words": [
+            3,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3732f0"
+        },
+        {
+          "index": 75,
+          "name": "FINDNTH",
+          "category": "String",
+          "display_signature": "FindNth(Initial String, Target, Instance)",
+          "editor_signature": "FindNth(Initial String, Target, Instance)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x369290"
+        },
+        {
+          "index": 76,
+          "name": "FINDSTRING",
+          "category": "String",
+          "display_signature": "FindString(String, Target)",
+          "editor_signature": "FindString(String, Target)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x362b80"
+        },
+        {
+          "index": 77,
+          "name": "FLOOR",
+          "category": "Math",
+          "display_signature": "FLOOR(x, [mult])",
+          "editor_signature": "FLOOR(x)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x379ed0"
+        },
+        {
+          "index": 78,
+          "name": "GETENVIRONMENTVARIABLE",
+          "category": "Specialized",
+          "display_signature": "GetEnvironmentVariable(String)",
+          "editor_signature": "GetEnvironmentVariable(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x368ad0"
+        },
+        {
+          "index": 79,
+          "name": "GETLEFT",
+          "category": "String",
+          "display_signature": "GetLeft(String, Delimiter)",
+          "editor_signature": "GetLeft(String, Delimiter)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x368cc0"
+        },
+        {
+          "index": 80,
+          "name": "GETPART",
+          "category": "String",
+          "display_signature": "GetPart(String, Delimiter, Index)",
+          "editor_signature": "GetPart(String, Delimiter, Index)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3695f0"
+        },
+        {
+          "index": 81,
+          "name": "GETRIGHT",
+          "category": "String",
+          "display_signature": "GetRight(String, Delimiter)",
+          "editor_signature": "GetRight(String, Delimiter)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x368f60"
+        },
+        {
+          "index": 82,
+          "name": "GETVAL",
+          "category": "Specialized",
+          "display_signature": "GetVal(index,v0,...,vn)",
+          "editor_signature": "GetVal(index, v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e1c0"
+        },
+        {
+          "index": 83,
+          "name": "GETWORD",
+          "category": "String",
+          "display_signature": "GetWord(string, n)",
+          "editor_signature": "GetWord(string, n)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x369940"
+        },
+        {
+          "index": 84,
+          "name": "HEXTONUMBER",
+          "category": "Conversion",
+          "display_signature": "HexToNumber(x)",
+          "editor_signature": "HexToNumber(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e900"
+        },
+        {
+          "index": 85,
+          "name": "IIF",
+          "category": "Conditional",
+          "display_signature": "IIF(bool, x, y)",
+          "editor_signature": "IIF(bool, x, y)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 2,
+          "reserved": 0,
+          "implementation_rva": null
+        },
+        {
+          "index": 86,
+          "name": "INTTOBIN",
+          "category": "Conversion",
+          "display_signature": "IntToBin(x)",
+          "editor_signature": "IntToBin(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366960"
+        },
+        {
+          "index": 87,
+          "name": "INTTOHEX",
+          "category": "Conversion",
+          "display_signature": "IntToHex(x)",
+          "editor_signature": "IntToHex(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366c80"
+        },
+        {
+          "index": 88,
+          "name": "ISEMPTY",
+          "category": "Test",
+          "display_signature": "IsEmpty(v)",
+          "editor_signature": "IsEmpty(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35eb90"
+        },
+        {
+          "index": 89,
+          "name": "ISINTEGER",
+          "category": "Test",
+          "display_signature": "IsInteger(v)",
+          "editor_signature": "IsInteger(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x369dc0"
+        },
+        {
+          "index": 90,
+          "name": "ISLOWERCASE",
+          "category": "Test",
+          "display_signature": "IsLowerCase(String)",
+          "editor_signature": "IsLowerCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e9f0"
+        },
+        {
+          "index": 91,
+          "name": "ISNULL",
+          "category": "Test",
+          "display_signature": "IsNull(v)",
+          "editor_signature": "IsNull(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e510"
+        },
+        {
+          "index": 92,
+          "name": "ISNUMBER",
+          "category": "Test",
+          "display_signature": "IsNumber(v)",
+          "editor_signature": "IsNumber(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e590"
+        },
+        {
+          "index": 93,
+          "name": "ISSPATIALOBJ",
+          "category": "Test",
+          "display_signature": "IsSpatialObj(v)",
+          "editor_signature": "IsSpatialObj(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x35e630"
+        },
+        {
+          "index": 94,
+          "name": "ISSTRING",
+          "category": "Test",
+          "display_signature": "IsString(v)",
+          "editor_signature": "IsString(v)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e6c0"
+        },
+        {
+          "index": 95,
+          "name": "ISUPPERCASE",
+          "category": "Test",
+          "display_signature": "IsUpperCase(String)",
+          "editor_signature": "IsUpperCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35e760"
+        },
+        {
+          "index": 96,
+          "name": "LEFT",
+          "category": "String",
+          "display_signature": "Left(String, len)",
+          "editor_signature": "Left(String, len)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35ec50"
+        },
+        {
+          "index": 97,
+          "name": "LENGTH",
+          "category": "String",
+          "display_signature": "Length(String)",
+          "editor_signature": "Length(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35edf0"
+        },
+        {
+          "index": 98,
+          "name": "LOG",
+          "category": "Math",
+          "display_signature": "LOG(x)",
+          "editor_signature": "LOG(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37a100"
+        },
+        {
+          "index": 99,
+          "name": "LOG10",
+          "category": "Math",
+          "display_signature": "LOG10(x)",
+          "editor_signature": "LOG10(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37a1c0"
+        },
+        {
+          "index": 100,
+          "name": "LOWERCASE",
+          "category": "String",
+          "display_signature": "LowerCase(String)",
+          "editor_signature": "LowerCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35eeb0"
+        },
+        {
+          "index": 101,
+          "name": "MAX",
+          "category": "Min/Max",
+          "display_signature": "Max(v0, v1, ..., vn)",
+          "editor_signature": "Max(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35f3d0"
+        },
+        {
+          "index": 102,
+          "name": "MAXIDX",
+          "category": "Min/Max",
+          "display_signature": "MaxIDX(v0, v1, ..., vn)",
+          "editor_signature": "MaxIDX(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35f690"
+        },
+        {
+          "index": 103,
+          "name": "MD5_ASCII",
+          "category": "String",
+          "display_signature": "MD5_ASCII(String)",
+          "editor_signature": "MD5_ASCII(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x360040"
+        },
+        {
+          "index": 104,
+          "name": "MD5_UNICODE",
+          "category": "String",
+          "display_signature": "MD5_UNICODE(String)",
+          "editor_signature": "MD5_UNICODE(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x360340"
+        },
+        {
+          "index": 105,
+          "name": "MD5_UTF8",
+          "category": "String",
+          "display_signature": "MD5_UTF8(String)",
+          "editor_signature": "MD5_UTF8(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x360350"
+        },
+        {
+          "index": 106,
+          "name": "MEDIAN",
+          "category": "Math",
+          "display_signature": "Median(...)",
+          "editor_signature": "Median(v1, v2, ...)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37a280"
+        },
+        {
+          "index": 107,
+          "name": "MESSAGE",
+          "category": "Specialized",
+          "display_signature": "Message(messageType, message, returnValue)",
+          "editor_signature": "Message(messageType, message, returnValue)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x36b5a0"
+        },
+        {
+          "index": 108,
+          "name": "MIN",
+          "category": "Min/Max",
+          "display_signature": "Min(v0, v1, ..., vn)",
+          "editor_signature": "Min(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35f930"
+        },
+        {
+          "index": 109,
+          "name": "MINIDX",
+          "category": "Min/Max",
+          "display_signature": "MinIDX(v0, v1, ..., vn)",
+          "editor_signature": "MinIDX(v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35fbf0"
+        },
+        {
+          "index": 110,
+          "name": "MOD",
+          "category": "Math",
+          "display_signature": "Mod(n, d)",
+          "editor_signature": "Mod(n, d)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37a5e0"
+        },
+        {
+          "index": 111,
+          "name": "NULL",
+          "category": "Specialized",
+          "display_signature": "Null()",
+          "editor_signature": "Null()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35fe90"
+        },
+        {
+          "index": 112,
+          "name": "PADLEFT",
+          "category": "String",
+          "display_signature": "PadLeft(String, len, char)",
+          "editor_signature": "PadLeft(String, len, char)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366700"
+        },
+        {
+          "index": 113,
+          "name": "PADRIGHT",
+          "category": "String",
+          "display_signature": "PadRight(String, len, char)",
+          "editor_signature": "PadRight(String, len, char)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366710"
+        },
+        {
+          "index": 114,
+          "name": "PI",
+          "category": "Math",
+          "display_signature": "PI()",
+          "editor_signature": "PI()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37a740"
+        },
+        {
+          "index": 115,
+          "name": "POW",
+          "category": "Math",
+          "display_signature": "POW(x, e)",
+          "editor_signature": "POW(x, e)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37a850"
+        },
+        {
+          "index": 116,
+          "name": "RAND",
+          "category": "Math",
+          "display_signature": "RAND()",
+          "editor_signature": "RAND()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x37a980"
+        },
+        {
+          "index": 117,
+          "name": "RANDINT",
+          "category": "Math",
+          "display_signature": "RandInt(n)",
+          "editor_signature": "RandInt(n)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x37aac0"
+        },
+        {
+          "index": 118,
+          "name": "RANGEMEDIAN",
+          "category": "Specialized",
+          "display_signature": "RangeMedian(...)",
+          "editor_signature": "RangeMedian(c0, v0, c1, v1, ... cn, vn, {cn+1, true})",
+          "argument_count_words": [
+            6,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3609a0"
+        },
+        {
+          "index": 119,
+          "name": "READREGISTRYSTRING",
+          "category": "Specialized",
+          "display_signature": "ReadRegistryString(Key, ValueName, DefaultValue='')",
+          "editor_signature": "ReadRegistryString('HKEY_LOCAL_MACHINE\\SOFTWARE\\SRC\\Alteryx\\4.1', 'InstallDir')",
+          "argument_count_words": [
+            2,
+            4
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x361330"
+        },
+        {
+          "index": 120,
+          "name": "REGEX_COUNTMATCHES",
+          "category": "String",
+          "display_signature": "REGEX_CountMatches(String, pattern, icase=1)",
+          "editor_signature": "REGEX_CountMatches(String, pattern)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x361d70"
+        },
+        {
+          "index": 121,
+          "name": "REGEX_MATCH",
+          "category": "String",
+          "display_signature": "REGEX_Match(String, pattern, icase=1)",
+          "editor_signature": "REGEX_Match(String, pattern)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x360e90"
+        },
+        {
+          "index": 122,
+          "name": "REGEX_REPLACE",
+          "category": "String",
+          "display_signature": "REGEX_Replace(String, pattern, replace, icase=1)",
+          "editor_signature": "REGEX_Replace(String, pattern, replace)",
+          "argument_count_words": [
+            3,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x362230"
+        },
+        {
+          "index": 123,
+          "name": "REPLACE",
+          "category": "String",
+          "display_signature": "Replace(String, Target, Replacement)",
+          "editor_signature": "Replace(String, Target, Replacement)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3633d0"
+        },
+        {
+          "index": 124,
+          "name": "REPLACECHAR",
+          "category": "String",
+          "display_signature": "ReplaceChar(String, y, z)",
+          "editor_signature": "ReplaceChar(String, y, z)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3626d0"
+        },
+        {
+          "index": 125,
+          "name": "REPLACEFIRST",
+          "category": "String",
+          "display_signature": "ReplaceFirst(String, Target, Replacement)",
+          "editor_signature": "ReplaceFirst(String, Target, Replacement)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3633e0"
+        },
+        {
+          "index": 126,
+          "name": "REVERSESTRING",
+          "category": "String",
+          "display_signature": "ReverseString(String)",
+          "editor_signature": "ReverseString(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3633f0"
+        },
+        {
+          "index": 127,
+          "name": "RIGHT",
+          "category": "String",
+          "display_signature": "Right(String, len)",
+          "editor_signature": "Right(String, len)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x362900"
+        },
+        {
+          "index": 128,
+          "name": "ROUND",
+          "category": "Math",
+          "display_signature": "Round(x, mult)",
+          "editor_signature": "Round(x, mult)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37ada0"
+        },
+        {
+          "index": 129,
+          "name": "SHIFTLEFT",
+          "category": "Math: Integer",
+          "display_signature": "ShiftLeft(n, b)",
+          "editor_signature": "ShiftLeft(n, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366720"
+        },
+        {
+          "index": 130,
+          "name": "SHIFTRIGHT",
+          "category": "Math: Integer",
+          "display_signature": "ShiftRight(n, b)",
+          "editor_signature": "ShiftRight(n, b)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366840"
+        },
+        {
+          "index": 131,
+          "name": "SIN",
+          "category": "Math",
+          "display_signature": "SIN(x)",
+          "editor_signature": "SIN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37af10"
+        },
+        {
+          "index": 132,
+          "name": "SINH",
+          "category": "Math",
+          "display_signature": "SINH(x)",
+          "editor_signature": "SINH(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37afd0"
+        },
+        {
+          "index": 133,
+          "name": "SMARTROUND",
+          "category": "Math",
+          "display_signature": "SmartRound(x)",
+          "editor_signature": "SmartRound(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37b090"
+        },
+        {
+          "index": 134,
+          "name": "SOUNDEX",
+          "category": "Specialized",
+          "display_signature": "Soundex(String)",
+          "editor_signature": "Soundex(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x365e80"
+        },
+        {
+          "index": 135,
+          "name": "SOUNDEX_DIGITS",
+          "category": "Specialized",
+          "display_signature": "Soundex_Digits(String)",
+          "editor_signature": "Soundex_Digits(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x366050"
+        },
+        {
+          "index": 136,
+          "name": "SQRT",
+          "category": "Math",
+          "display_signature": "SQRT(x)",
+          "editor_signature": "SQRT(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37b150"
+        },
+        {
+          "index": 137,
+          "name": "ST_Area",
+          "category": "Spatial",
+          "display_signature": "ST_Area(object,units)",
+          "editor_signature": "ST_Area(object,\"SqMi\")",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36d550"
+        },
+        {
+          "index": 138,
+          "name": "ST_Boundary",
+          "category": "Spatial",
+          "display_signature": "ST_Boundary(object)",
+          "editor_signature": "ST_Boundary(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x3709f0"
+        },
+        {
+          "index": 139,
+          "name": "ST_BoundingRectangle",
+          "category": "Spatial",
+          "display_signature": "ST_BoundingRectangle(object,...)",
+          "editor_signature": "ST_BoundingRectangle(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36cc30"
+        },
+        {
+          "index": 140,
+          "name": "ST_Centroid",
+          "category": "Spatial",
+          "display_signature": "ST_Centroid(object,...)",
+          "editor_signature": "ST_Centroid(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36c1c0"
+        },
+        {
+          "index": 141,
+          "name": "ST_CentroidX",
+          "category": "Spatial",
+          "display_signature": "ST_CentroidX(object,...)",
+          "editor_signature": "ST_CentroidX(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36c400"
+        },
+        {
+          "index": 142,
+          "name": "ST_CentroidY",
+          "category": "Spatial",
+          "display_signature": "ST_CentroidY(object,...)",
+          "editor_signature": "ST_CentroidY(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36c630"
+        },
+        {
+          "index": 143,
+          "name": "ST_Combine",
+          "category": "Spatial",
+          "display_signature": "ST_Combine(object1,object2,...)",
+          "editor_signature": "ST_Combine(object1,object2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36e7b0"
+        },
+        {
+          "index": 144,
+          "name": "ST_Contains",
+          "category": "Spatial",
+          "display_signature": "ST_Contains(object1,object2)",
+          "editor_signature": "ST_Contains(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36ff90"
+        },
+        {
+          "index": 145,
+          "name": "ST_ConvexHull",
+          "category": "Spatial",
+          "display_signature": "ST_ConvexHull(object1,...)",
+          "editor_signature": "ST_ConvexHull(object1)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x370690"
+        },
+        {
+          "index": 146,
+          "name": "ST_CreateLine",
+          "category": "Spatial",
+          "display_signature": "ST_CreateLine(point1,point2,...)",
+          "editor_signature": "ST_CreateLine(point1,point2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36e320"
+        },
+        {
+          "index": 147,
+          "name": "ST_CreatePoint",
+          "category": "Spatial",
+          "display_signature": "ST_CreatePoint(x,y)",
+          "editor_signature": "ST_CreatePoint(x,y)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36e1e0"
+        },
+        {
+          "index": 148,
+          "name": "ST_CreatePolygon",
+          "category": "Spatial",
+          "display_signature": "ST_CreatePolygon(object1,...)",
+          "editor_signature": "ST_CreatePolygon(object1)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36e4f0"
+        },
+        {
+          "index": 149,
+          "name": "ST_Cut",
+          "category": "Spatial",
+          "display_signature": "ST_Cut(object1,object2)",
+          "editor_signature": "ST_Cut(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36f060"
+        },
+        {
+          "index": 150,
+          "name": "ST_Dimension",
+          "category": "Spatial",
+          "display_signature": "ST_Dimension(object)",
+          "editor_signature": "ST_Dimension(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36c030"
+        },
+        {
+          "index": 151,
+          "name": "ST_Distance",
+          "category": "Spatial",
+          "display_signature": "ST_Distance(object1,object2,units)",
+          "editor_signature": "ST_Distance(object1,object2,\"Mi\")",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36d120"
+        },
+        {
+          "index": 152,
+          "name": "ST_EndPoint",
+          "category": "Spatial",
+          "display_signature": "ST_EndPoint(object)",
+          "editor_signature": "ST_EndPoint(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36d8f0"
+        },
+        {
+          "index": 153,
+          "name": "ST_Intersection",
+          "category": "Spatial",
+          "display_signature": "ST_Intersection(object1,object2,...)",
+          "editor_signature": "ST_Intersection(object1,object2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36ec20"
+        },
+        {
+          "index": 154,
+          "name": "ST_Intersects",
+          "category": "Spatial",
+          "display_signature": "ST_Intersects(object1,object2)",
+          "editor_signature": "ST_Intersects(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36fa20"
+        },
+        {
+          "index": 155,
+          "name": "ST_InverseIntersection",
+          "category": "Spatial",
+          "display_signature": "ST_InverseIntersection(object1,object2,...)",
+          "editor_signature": "ST_InverseIntersection(object1,object2)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36f2d0"
+        },
+        {
+          "index": 156,
+          "name": "ST_Length",
+          "category": "Spatial",
+          "display_signature": "ST_Length(object,units)",
+          "editor_signature": "ST_Length(object,\"Mi\")",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36da00"
+        },
+        {
+          "index": 157,
+          "name": "ST_MaxX",
+          "category": "Spatial",
+          "display_signature": "ST_MaxX(object,...)",
+          "editor_signature": "ST_MaxX(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36dbf0"
+        },
+        {
+          "index": 158,
+          "name": "ST_MaxY",
+          "category": "Spatial",
+          "display_signature": "ST_MaxY(object,...)",
+          "editor_signature": "ST_MaxY(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36dcf0"
+        },
+        {
+          "index": 159,
+          "name": "ST_MD5",
+          "category": "Spatial",
+          "display_signature": "ST_MD5(object)",
+          "editor_signature": "ST_MD5(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x360360"
+        },
+        {
+          "index": 160,
+          "name": "ST_MinX",
+          "category": "Spatial",
+          "display_signature": "ST_MinX(object,...)",
+          "editor_signature": "ST_MinX(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36dc70"
+        },
+        {
+          "index": 161,
+          "name": "ST_MinY",
+          "category": "Spatial",
+          "display_signature": "ST_MinY(object,...)",
+          "editor_signature": "ST_MinY(object)",
+          "argument_count_words": [
+            1,
+            32766
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36dd70"
+        },
+        {
+          "index": 162,
+          "name": "ST_NumParts",
+          "category": "Spatial",
+          "display_signature": "ST_NumParts(object)",
+          "editor_signature": "ST_NumParts(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36ddf0"
+        },
+        {
+          "index": 163,
+          "name": "ST_NumPoints",
+          "category": "Spatial",
+          "display_signature": "ST_NumPoints(object)",
+          "editor_signature": "ST_NumPoints(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36df20"
+        },
+        {
+          "index": 164,
+          "name": "ST_ObjectType",
+          "category": "Spatial",
+          "display_signature": "ST_ObjectType(object)",
+          "editor_signature": "ST_ObjectType(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36c860"
+        },
+        {
+          "index": 165,
+          "name": "ST_PointN",
+          "category": "Spatial",
+          "display_signature": "ST_PointN(object, n)",
+          "editor_signature": "ST_PointN(object, n)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36e050"
+        },
+        {
+          "index": 166,
+          "name": "ST_RandomPoint",
+          "category": "Spatial",
+          "display_signature": "ST_RandomPoint(object)",
+          "editor_signature": "ST_RandomPoint(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 769,
+          "reserved": 0,
+          "implementation_rva": "0x370be0"
+        },
+        {
+          "index": 167,
+          "name": "ST_Relate",
+          "category": "Spatial",
+          "display_signature": "ST_Relate(object1,object2,relation)",
+          "editor_signature": "ST_Relate(object1,object2,*T*T*****)",
+          "argument_count_words": [
+            3,
+            3
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36fbd0"
+        },
+        {
+          "index": 168,
+          "name": "ST_StartPoint",
+          "category": "Spatial",
+          "display_signature": "ST_StartPoint(object)",
+          "editor_signature": "ST_StartPoint(object)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x36d7f0"
+        },
+        {
+          "index": 169,
+          "name": "ST_Touches",
+          "category": "Spatial",
+          "display_signature": "ST_Touches(object1,object2)",
+          "editor_signature": "ST_Touches(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x370310"
+        },
+        {
+          "index": 170,
+          "name": "ST_TouchesOrIntersects",
+          "category": "Spatial",
+          "display_signature": "ST_TouchesOrIntersects(object1,object2)",
+          "editor_signature": "ST_TouchesOrIntersects(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x3704d0"
+        },
+        {
+          "index": 171,
+          "name": "ST_Within",
+          "category": "Spatial",
+          "display_signature": "ST_Within(object1,object2)",
+          "editor_signature": "ST_Within(object1,object2)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 513,
+          "reserved": 0,
+          "implementation_rva": "0x370150"
+        },
+        {
+          "index": 172,
+          "name": "STARTSWITH",
+          "category": "String",
+          "display_signature": "StartsWith(String, Target, CaseInsensitive=1)",
+          "editor_signature": "StartsWith(String, Target)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36b110"
+        },
+        {
+          "index": 173,
+          "name": "STRCSPN",
+          "category": "String",
+          "display_signature": "STRCSPN(String,y)",
+          "editor_signature": "STRCSPN(String,y)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x363120"
+        },
+        {
+          "index": 174,
+          "name": "STRIPQUOTES",
+          "category": "String",
+          "display_signature": "StripQuotes(String)",
+          "editor_signature": "StripQuotes(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x362ac0"
+        },
+        {
+          "index": 175,
+          "name": "STRSPN",
+          "category": "String",
+          "display_signature": "STRSPN(String,y)",
+          "editor_signature": "STRSPN(String,y)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x363130"
+        },
+        {
+          "index": 176,
+          "name": "SUBSTRING",
+          "category": "String",
+          "display_signature": "Substring(String,start,length)",
+          "editor_signature": "Substring(String,start,length)",
+          "argument_count_words": [
+            2,
+            3
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x363610"
+        },
+        {
+          "index": 177,
+          "name": "SWITCH",
+          "category": "Conditional",
+          "display_signature": "Switch(Value,Default,Case1,Result1,...,CaseN,ResultN)",
+          "editor_signature": "Switch(Value,Default,Case1,Result1,...,CaseN,ResultN)",
+          "argument_count_words": [
+            4,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x363960"
+        },
+        {
+          "index": 178,
+          "name": "TAN",
+          "category": "Math",
+          "display_signature": "TAN(x)",
+          "editor_signature": "TAN(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37b230"
+        },
+        {
+          "index": 179,
+          "name": "TANH",
+          "category": "Math",
+          "display_signature": "TANH(x)",
+          "editor_signature": "TANH(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x37b2f0"
+        },
+        {
+          "index": 180,
+          "name": "TITLECASE",
+          "category": "String",
+          "display_signature": "TitleCase(String)",
+          "editor_signature": "TitleCase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x365930"
+        },
+        {
+          "index": 181,
+          "name": "TODATE",
+          "category": "DateTime",
+          "display_signature": "ToDate(x)",
+          "editor_signature": "ToDate(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x364010"
+        },
+        {
+          "index": 182,
+          "name": "TODATETIME",
+          "category": "DateTime",
+          "display_signature": "ToDateTime(x)",
+          "editor_signature": "ToDateTime(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3642e0"
+        },
+        {
+          "index": 183,
+          "name": "ToDegrees",
+          "category": "Conversion",
+          "display_signature": "ToDegrees(x)",
+          "editor_signature": "ToDegrees(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35a120"
+        },
+        {
+          "index": 184,
+          "name": "TONUMBER",
+          "category": "Conversion",
+          "display_signature": "ToNumber(x, [bIgnoreErrors], [keepNulls], [decimalSeparator])",
+          "editor_signature": "ToNumber(x)",
+          "argument_count_words": [
+            1,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x364a40"
+        },
+        {
+          "index": 185,
+          "name": "TOPNIDX",
+          "category": "Specialized",
+          "display_signature": "TOPNIDX(N, v0, v1, ..., vn)",
+          "editor_signature": "TOPNIDX(N, v0, v1)",
+          "argument_count_words": [
+            2,
+            32766
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35ef70"
+        },
+        {
+          "index": 186,
+          "name": "ToRadians",
+          "category": "Conversion",
+          "display_signature": "ToRadians(x)",
+          "editor_signature": "ToRadians(x)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x35a1f0"
+        },
+        {
+          "index": 187,
+          "name": "TOSTRING",
+          "category": "Conversion",
+          "display_signature": "ToString(x, numDec, [thousandsSeparator], [decimalSeparator])",
+          "editor_signature": "ToString(x, numDec)",
+          "argument_count_words": [
+            1,
+            4
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x364c80"
+        },
+        {
+          "index": 188,
+          "name": "TRIM",
+          "category": "String",
+          "display_signature": "Trim(String,y)",
+          "editor_signature": "Trim(String,y)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x365210"
+        },
+        {
+          "index": 189,
+          "name": "TRIMLEFT",
+          "category": "String",
+          "display_signature": "TrimLeft(String,y)",
+          "editor_signature": "TrimLeft(String,y)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x365470"
+        },
+        {
+          "index": 190,
+          "name": "TRIMRIGHT",
+          "category": "String",
+          "display_signature": "TrimRight(String,y)",
+          "editor_signature": "TrimRight(String,y)",
+          "argument_count_words": [
+            1,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3656d0"
+        },
+        {
+          "index": 191,
+          "name": "UNICODENORMALIZE",
+          "category": "Conversion",
+          "display_signature": "UnicodeNormalize(String,form)",
+          "editor_signature": "UnicodeNormalize(String,form)",
+          "argument_count_words": [
+            2,
+            2
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x359980"
+        },
+        {
+          "index": 192,
+          "name": "UPPERCASE",
+          "category": "String",
+          "display_signature": "Uppercase(String)",
+          "editor_signature": "Uppercase(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x3659f0"
+        },
+        {
+          "index": 193,
+          "name": "URLENCODE",
+          "category": "Specialized",
+          "display_signature": "UrlEncode(String)",
+          "editor_signature": "UrlEncode(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36a010"
+        },
+        {
+          "index": 194,
+          "name": "URLENCODEUTF8",
+          "category": "Specialized",
+          "display_signature": "UrlEncodeUTF8(String)",
+          "editor_signature": "UrlEncodeUTF8(String)",
+          "argument_count_words": [
+            1,
+            1
+          ],
+          "flags": 1,
+          "reserved": 0,
+          "implementation_rva": "0x36a1e0"
+        },
+        {
+          "index": 195,
+          "name": "UUIDCREATE",
+          "category": "String",
+          "display_signature": "UuidCreate()",
+          "editor_signature": "UuidCreate()",
+          "argument_count_words": [
+            0,
+            0
+          ],
+          "flags": 257,
+          "reserved": 0,
+          "implementation_rva": "0x367200"
+        }
+      ]
+    }
+  },
+  "verification": {
+    "status": "accepted_with_documented_exceptions",
+    "raw_target_comparison": "reports/rea_evidence/m3_formula2/dual-targets-final/summary.json",
+    "final_function_replays": "reports/rea_evidence/m3_formula2/offline-standard-helpers/summary.json",
+    "deterministic_gate": "reports/rea_evidence/m3_formula2/offline-gate.json",
+    "counts": {
+      "amp_O0": {
+        "match": 1159,
+        "native_incomplete": 247,
+        "mismatch": 17,
+        "target_parse_error": 3,
+        "non_deterministic_range_only": 2
+      },
+      "amp_O2": {
+        "match": 1159,
+        "native_incomplete": 247,
+        "mismatch": 17,
+        "target_parse_error": 3,
+        "non_deterministic_range_only": 2
+      },
+      "classic_O0": {
+        "match": 1160,
+        "native_incomplete": 246,
+        "mismatch": 17,
+        "target_parse_error": 3,
+        "non_deterministic_range_only": 2
+      },
+      "classic_O2": {
+        "match": 1160,
+        "native_incomplete": 246,
+        "mismatch": 17,
+        "target_parse_error": 3,
+        "non_deterministic_range_only": 2
+      }
+    },
+    "deterministic_gaps": 20,
+    "pytest": {
+      "passed": 1834,
+      "coverage_percent": 83.28,
+      "receipt": "reports/rea_evidence/m3_formula2/stable-offline-regression.log"
+    },
+    "exceptions": [
+      {
+        "case": "d_1_0",
+        "expression": "1 / 0",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "d_i32_0",
+        "expression": "[i32] / 0",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "d_d_0",
+        "expression": "[d] / 0",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "d_0_0",
+        "expression": "0 / 0",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "d_1_dz",
+        "expression": "1 / [dz]",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_and_sc",
+        "expression": "[dz] = 0 AND 1/[dz] > 1",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_or_sc",
+        "expression": "[dz] != 0 OR 1/[dz] > 1",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_and_sc3",
+        "expression": "1=1 AND IsNull(1/0)",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_or_sc3",
+        "expression": "1=2 OR IsNull(1/0)",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_if_elseif_lazy",
+        "expression": "IF 1=2 THEN \"x\" ELSEIF 1=1 THEN ToString(1/0) ELSE \"y\" ENDIF",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_switch_str_num",
+        "expression": "SWITCH(\"1\", \"d\", 1, \"int\", \"1\", \"str\")",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "b_switch_alt",
+        "expression": "SWITCH(2, 1, \"one\", 2, \"two\", \"d\")",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "m_number_long_double3",
+        "expression": "4.9e-324",
+        "status": "known_subnormal_formatting_edge"
+      },
+      {
+        "case": "m_smart_round",
+        "expression": "SMARTROUND(2.5)",
+        "status": "unimplemented"
+      },
+      {
+        "case": "m_getval",
+        "expression": "GETVAL(1, 2)",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "m_mod_func_0",
+        "expression": "MOD(7, 0)",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "m_getenv_missing",
+        "expression": "GETENVIRONMENTVARIABLE(\"__NO_SUCH_VAR_SEMANTICS_PROBE__\")",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "m_getenv_null",
+        "expression": "GETENVIRONMENTVARIABLE(NULL())",
+        "status": "known_runtime_error_boundary"
+      },
+      {
+        "case": "m_convert_cp",
+        "expression": "ConvertFromCodePage(ConvertToCodePage(\"abc\", 65001), 65001)",
+        "status": "unimplemented"
+      },
+      {
+        "case": "m_convert_cp_null",
+        "expression": "ConvertToCodePage(NULL(), 65001)",
+        "status": "unimplemented"
+      }
+    ]
+  }
+}

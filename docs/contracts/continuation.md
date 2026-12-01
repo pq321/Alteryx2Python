@@ -73,7 +73,19 @@ rejects its compilation until it can preserve those file effects.
 [Node comparison](../../reports/browse-everywhere-20261201/regex/after.json) · [Package acceptance](../../reports/browse-everywhere-20261201/regex/delivery-case/delivery/acceptance.json)
 
 ## AppendFields CartesianMode calibration
-
 The Classic Designer matrix uses `Allow`, `Warn` and `Error` at five Targets × Source sizes (`2×2`, `2×16`, `2×17`, `16×2` and `17×2`). Only `Warn` and `Error` with 17 Source records issue a diagnostic. The message is `There were more than 16 records in the source.` With `CancelOnError=False`, Designer writes all 34 rows for the error branch and reports a failed run. [Case matrix](../../reports/appendfields-cartesian-evidence-20261201/appendfields-original/cartesian-cases.json) · [Designer capture](../../reports/appendfields-cartesian-evidence-20261201/appendfields-original/native/designer-result.png)
 
 In the installed Classic engine, `AlteryxBasePluginsEngine.dll` (SHA-256 `5eb07b83e3ee955ecfb211fe59ba58b27ba7098c26fea1c3dc0ce2ce1da33000`), the instruction at `0x180036f95` compares the Source count with 16. The branch near `0x180036fdf` emits the warning or error severity. The Phase 1 execution and both Phase 2 exports reproduce the 15 saved Classic CSV outputs in order, including the outputs written on the failed run. [Python comparison](../../reports/appendfields-cartesian-evidence-20261201/verified-python-20261201/comparisons.json)
+
+## Formula2 offline calibration status
+
+The versioned Formula2 registry and fixture are available in
+[expression_semantics.md](expression_semantics.md) and
+[formula_full_2025_1.json](../../tests/fixtures/native_contracts/formula_full_2025_1.json).
+The offline comparator reuses the 94 captured batches. Deterministic outputs
+have 1,160 Classic and 1,159 AMP matches at both optimization levels. The gate
+records 20 distinct expressions with remaining differences or incomplete
+implementations. It also retains 246 Classic and 247 AMP cases without
+readable output anchors. [Gate report](../../reports/rea_evidence/m3_formula2/offline-gate.json)
+
+M3.1 was accepted with the 20 documented exceptions and a full regression of 1,834 passed tests at 83.28% coverage. The next milestone is M3.2 file format and I/O calibration.

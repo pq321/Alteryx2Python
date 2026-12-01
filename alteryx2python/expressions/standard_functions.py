@@ -6,8 +6,11 @@ import ntpath
 import os
 import random
 import re
+import statistics
 import uuid
+import warnings
 from datetime import datetime, timezone
+from decimal import Decimal
 from numbers import Number
 
 import pandas as pd
@@ -17,22 +20,86 @@ from alteryx2python.expressions.verified_functions import datetime_trim
 
 
 def is_number(value):
-    return isinstance(value, Number) and not isinstance(value, (bool, complex)) and not pd.isna(value)
+    return pd.isna(value) or pd.api.types.is_bool(value) or (
+        isinstance(value, Number) and not isinstance(value, complex)
+    )
 
 
 def is_integer(value):
+    if pd.isna(value):
+        return True
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return False
     return is_number(value) and math.isfinite(value) and value == int(value)
 
 
 def is_string(value):
-    return isinstance(value, str)
+    return pd.isna(value) or isinstance(value, (str, datetime))
+
+
+def is_spatial_object(value):
+    return pd.isna(value) or hasattr(value, "__geo_interface__")
+
+
+def get_value(index, *values):
+    if pd.isna(index):
+        return None
+    position = int(index)
+    return values[position] if 0 <= position < len(values) else None
+
+
+def compare_dictionary(left, right):
+    number = r"(?:(?<!\S)[+-])?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?"
+
+    def key(value):
+        if pd.isna(value):
+            return ()
+        if not isinstance(value, str):
+            raise TypeError("CompareDictionary requires string arguments")
+        parts = re.split(f"({number})", value.casefold())
+        return tuple(
+            (1, Decimal(part)) if index % 2 else (0, part)
+            for index, part in enumerate(parts)
+        )
+
+    a, b = key(left), key(right)
+    return (a > b) - (a < b)
+
+
+def soundex(value):
+    if pd.isna(value) or not value:
+        return None
+    text = str(value).upper()
+    consonants = str.maketrans("BFPVCGJKQSXZDTLMNR", "111122222222334556")
+    codes = [text[0]]
+    previous = text[0].translate(consonants)
+    for char in text[1:]:
+        if char in "HW":
+            continue
+        digit = char.translate(consonants)
+        if digit != char and digit != previous:
+            codes.append(digit)
+            if len(codes) == 4:
+                break
+        previous = digit
+    return "".join(codes).ljust(4, "0")
+
+
+def soundex_digits(value):
+    if pd.isna(value):
+        return None
+    digits = re.sub(r"[^0-9]", "", str(value))
+    return digits[:4] if digits else soundex(value)
 
 
 def predicate_for_field_type(field_type):
     label = str(field_type).lower()
-    if "string" in label:
+    if "string" in label or label in {"date", "datetime", "datetime64", "time"}:
         return "ISSTRING"
-    if label in {"byte", "int16", "int32", "int64", "float", "double", "fixeddecimal",
+    if label in {"bool", "boolean", "byte", "int16", "int32", "int64", "float", "double", "fixeddecimal",
                  "integer", "floating", "decimal", "mixed-integer-float"}:
         return "ISNUMBER"
     return None
@@ -88,7 +155,10 @@ def count_words(value):
 
 
 def char_to_int(value):
-    return ord(str(value)[0]) if not pd.isna(value) and str(value) else None
+    if pd.isna(value):
+        return None
+    text = str(value)
+    return ord(text[0]) if text else 0
 
 
 def md5_utf8(value):
@@ -114,15 +184,27 @@ def to_datetime(value):
 
 
 def bin_to_int(value):
-    return None if pd.isna(value) else int(str(value), 2)
+    if pd.isna(value):
+        return None
+    try:
+        return int(str(value), 2)
+    except ValueError:
+        return 0
 
 
 def int_to_bin(value):
-    return None if pd.isna(value) else format(int(value), "b")
+    return None if pd.isna(value) else format(int(value) % (1 << 64), "b")
 
 
 def hex_to_number(value):
-    return None if pd.isna(value) else int(str(value), 16)
+    if pd.isna(value):
+        return None
+    digits = str(value).strip()
+    return int(digits, 16) if re.fullmatch(r"[0-9A-Fa-f]+", digits) else 0
+
+
+def int_to_hex(value):
+    return None if pd.isna(value) else format(int(value) % (1 << 64), "X")
 
 
 def number_to_hex(value):
@@ -180,15 +262,71 @@ def datetime_to_utc(value):
 
 
 def pow_number(base, exponent):
-    return None if pd.isna(base) or pd.isna(exponent) else math.pow(base, exponent)
+    if pd.isna(base) or pd.isna(exponent):
+        return None
+    try:
+        value = math.pow(base, exponent)
+    except (ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def sqrt(value):
     return None if pd.isna(value) or value < 0 else math.sqrt(value)
 
 
+def asin(value):
+    return None if pd.isna(value) or not -1 <= value <= 1 else math.asin(value)
+
+
+def acos(value):
+    return None if pd.isna(value) or not -1 <= value <= 1 else math.acos(value)
+
+
+def _finite_math_result(operation, *values):
+    if any(pd.isna(value) for value in values):
+        return None
+    try:
+        result = operation(*values)
+    except (ValueError, OverflowError):
+        return None
+    return result if math.isfinite(result) else None
+
+
 def exp(value):
-    return None if pd.isna(value) else math.exp(value)
+    return _finite_math_result(math.exp, value)
+
+
+def sin(value):
+    return _finite_math_result(math.sin, value)
+
+
+def cos(value):
+    return _finite_math_result(math.cos, value)
+
+
+def tan(value):
+    return _finite_math_result(math.tan, value)
+
+
+def atan(value):
+    return _finite_math_result(math.atan, value)
+
+
+def atan2(y, x):
+    return _finite_math_result(math.atan2, y, x)
+
+
+def sinh(value):
+    return _finite_math_result(math.sinh, value)
+
+
+def cosh(value):
+    return _finite_math_result(math.cosh, value)
+
+
+def tanh(value):
+    return _finite_math_result(math.tanh, value)
 
 
 def log(value):
@@ -212,7 +350,13 @@ def rand():
 
 
 def rand_int(maximum):
-    return None if pd.isna(maximum) else random.randint(0, int(maximum))
+    value = 0.0 if pd.isna(maximum) else float(maximum)
+    limit = 2**31 - 1
+    if abs(value) > limit:
+        warnings.warn("RandInt bound exceeds the supported range", RuntimeWarning, stacklevel=2)
+    bound = int(min(abs(value), limit) + 0.5)
+    draw = random.randint(0, bound)
+    return float(-draw if value < 0 else draw)
 
 
 def minimum(*values):
@@ -221,6 +365,27 @@ def minimum(*values):
 
 def maximum(*values):
     return max((value for value in values if not pd.isna(value)), default=None)
+
+
+def median(*values):
+    present = [value for value in values if not pd.isna(value)]
+    return statistics.median(present) if present else None
+
+
+def binary_and(left, right):
+    return None if pd.isna(left) or pd.isna(right) else int(left) & int(right)
+
+
+def binary_or(left, right):
+    return None if pd.isna(left) or pd.isna(right) else int(left) | int(right)
+
+
+def binary_xor(left, right):
+    return None if pd.isna(left) or pd.isna(right) else int(left) ^ int(right)
+
+
+def binary_not(value):
+    return None if pd.isna(value) else ~int(value)
 
 
 def min_index(*values):
@@ -238,7 +403,7 @@ def bound(value, lower, upper):
 
 
 def environment_variable(name):
-    return None if pd.isna(name) else os.environ.get(str(name), "")
+    return None if pd.isna(name) else os.environ.get(str(name))
 
 
 def file_name_with_ext(path):
@@ -247,18 +412,23 @@ def file_name_with_ext(path):
 
 STANDARD_FUNCTIONS = {
     "ISNUMBER": is_number, "ISINTEGER": is_integer, "ISSTRING": is_string,
+    "ISSPATIALOBJ": is_spatial_object, "GETVAL": get_value,
+    "COMPAREDICTIONARY": compare_dictionary, "SOUNDEX": soundex, "SOUNDEX_DIGITS": soundex_digits,
     "TRIMLEFT": trim_left, "TRIMRIGHT": trim_right, "STRIPQUOTES": strip_quotes,
     "REPLACECHAR": replace_char, "REPLACEFIRST": replace_first, "REVERSESTRING": reverse_string,
     "COUNTWORDS": count_words, "CHARTOINT": char_to_int,
     "MD5_UTF8": md5_utf8, "MD5_UNICODE": md5_unicode, "UUIDCREATE": uuid_create,
     "TODATE": to_date, "TODATETIME": to_datetime, "BINTOINT": bin_to_int, "INTTOBIN": int_to_bin,
-    "HEXTONUMBER": hex_to_number, "NUMBERTOHEX": number_to_hex,
+    "HEXTONUMBER": hex_to_number, "INTTOHEX": int_to_hex, "NUMBERTOHEX": number_to_hex,
     "DATETIMEYEAR": datetime_year, "DATETIMEMONTH": datetime_month, "DATETIMEDAY": datetime_day,
     "DATETIMEHOUR": datetime_hour, "DATETIMEMINUTES": datetime_minutes, "DATETIMESECONDS": datetime_seconds,
     "DATETIMEFIRSTOFMONTH": datetime_first_of_month, "DATETIMELASTOFMONTH": datetime_last_of_month,
     "DATETIMETOLOCAL": datetime_to_local, "DATETIMETOUTC": datetime_to_utc,
-    "MOD": modulo, "POW": pow_number, "SQRT": sqrt, "EXP": exp, "LOG": log, "LOG10": log10,
-    "SIGN": sign, "PI": pi, "RAND": rand, "RANDINT": rand_int, "MIN": minimum, "MAX": maximum,
+    "MOD": modulo, "POW": pow_number, "SQRT": sqrt, "ASIN": asin, "ACOS": acos,
+    "EXP": exp, "LOG": log, "LOG10": log10, "SIN": sin, "COS": cos, "TAN": tan,
+    "ATAN": atan, "ATAN2": atan2, "SINH": sinh, "COSH": cosh, "TANH": tanh,
+    "BINARYAND": binary_and, "BINARYOR": binary_or, "BINARYXOR": binary_xor, "BINARYNOT": binary_not,
+    "SIGN": sign, "PI": pi, "RAND": rand, "RANDINT": rand_int, "MIN": minimum, "MAX": maximum, "MEDIAN": median,
     "MINIDX": min_index, "MAXIDX": max_index, "BOUND": bound,
     "GETENVIRONMENTVARIABLE": environment_variable, "FILEGETFILENAMEWITHEXT": file_name_with_ext,
 }

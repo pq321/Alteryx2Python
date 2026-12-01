@@ -32,6 +32,13 @@ def test_unicode_width_and_decimal_scale():
     assert numbers.iloc[2:].isna().all()
 
 
+def test_fixed_decimal_binary_float_keeps_native_ties_and_sign():
+    values = coerce_field(pd.Series([2.675, 0.015, 0.125, -0.005]), 'FixedDecimal', '19.2')
+    assert [str(value) for value in values] == ['2.67', '0.01', '0.12', '-0.01']
+    zero = coerce_field(pd.Series([-0.5]), 'FixedDecimal', '10.0')
+    assert str(zero.iloc[0]) == '-0'
+
+
 def test_select_formula_and_fieldinfo_keep_declared_size():
     context = WorkflowContext()
     with pytest.warns(RuntimeWarning, match='truncated'):

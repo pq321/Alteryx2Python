@@ -3,6 +3,7 @@ import pytest
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.evaluator import evaluate_expression
 from alteryx2python.expressions.parser import parse_expression
+from alteryx2python.generator.vectorized_lowering import try_lower_vectorized
 
 
 def eval_expr(expression, row):
@@ -15,6 +16,13 @@ def test_expression_evaluates_literals_fields_and_arithmetic():
     assert eval_expr('"Alteryx Sample Data"', row) == "Alteryx Sample Data"
     assert eval_expr("[Spend]/[Visits]", row) == pytest.approx(4.9875)
     assert eval_expr("ROUND([Spend]/[Visits], 1)", row) == pytest.approx(5.0)
+
+
+def test_designer_logical_operators_have_equal_precedence():
+    row = {"x": 2}
+    assert eval_expr("[x] = 2 OR [x] = 3 AND [x] = 4", row) is False
+    assert eval_expr("[x] = 3 AND [x] = 4 OR [x] = 2", row) is True
+    assert eval_expr("[x] = 2 OR ([x] = 3 AND [x] = 4)", row) is True
 
 
 @pytest.mark.parametrize(("expression", "expected"), [
@@ -60,7 +68,8 @@ def test_expression_evaluates_filter_functions_and_boolean_logic():
 
 
 def test_expression_accepts_symbolic_boolean_operators():
-    assert eval_expr("True||False&&[Missing]>0", {}) is True
+    assert eval_expr("True||False&&False", {}) is False
+    assert eval_expr("True||(False&&[Missing]>0)", {}) is True
     assert eval_expr('IF !IsEmpty(Begin)&&!IsEmpty(Dash) THEN "range||" ELSE "" ENDIF',
                      {"Begin": "3", "Dash": "+"}) == "range||"
 
@@ -84,6 +93,38 @@ def test_expression_evaluates_multirow_sample_functions():
 def test_expression_evaluates_dynamicselect_name_helpers():
     assert eval_expr("LEFT([Name],6)=='datum_'", {"Name": "datum_price"}) is True
     assert eval_expr("RIGHT([Name],4) != 'type'", {"Name": "datum_price"}) is True
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    (r'FileGetDir("C:\a\b\")', "C:\\a\\b\\"),
+    ('FileGetDir("C:/a/b/c.txt")', "C:/a/b/"),
+    ('FileGetDir(Null())', ""),
+    (r'FileGetExt("C:\a\.bashrc")', ".bashrc"),
+    (r'FileGetExt("C:\a\c.")', ""),
+    (r'FileGetFileName("C:\a\.bashrc")', ""),
+    (r'FileGetFileName("C:\a\b\")', ""),
+    (r'FileAddPaths("C:\a\", "b.txt")', r"C:\a\b.txt"),
+    (r'FileAddPaths("C:\a", "D:\b.txt")', r"C:\a\D:\b.txt"),
+    (r'FileAddPaths("C:\a", Null())', r"C:\a"),
+    (r'FileAddPaths(Null(), "b.txt")', "b.txt"),
+])
+def test_designer_windows_path_expressions(expression, expected):
+    assert eval_expr(expression, {}) == expected
+
+
+def test_designer_promotes_integer_literals_past_int64():
+    int64_max = parse_expression("9223372036854775807").value
+    above_int64 = parse_expression("9223372036854775808").value
+    assert type(int64_max) is int
+    assert type(above_int64) is float
+
+
+@pytest.mark.parametrize("expression", ["1e309", "-1e309"])
+def test_designer_exponent_overflow_lowers_as_a_python_number(expression):
+    from ast import literal_eval
+
+    lowered = try_lower_vectorized(parse_expression(expression), "df")
+    assert literal_eval(lowered.code) == float(expression)
 
 
 def test_expression_rejects_unsupported_functions_explicitly():

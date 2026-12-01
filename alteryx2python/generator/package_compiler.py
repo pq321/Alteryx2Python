@@ -19,6 +19,7 @@ from xml.etree import ElementTree as ET
 
 import pandas as pd
 
+from alteryx2python.expressions.ast import FieldReference
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.functions import to_string_series
 from alteryx2python.expressions.parser import parse_expression
@@ -45,7 +46,7 @@ from alteryx2python.generator.source_linker import (
     simplify_template,
     strip_annotations,
 )
-from alteryx2python.generator.vectorized_lowering import LoweredExpr, _ensure_bool_mask, try_lower_vectorized
+from alteryx2python.generator.vectorized_lowering import LoweredExpr, _ensure_bool_mask, expression_literal, try_lower_vectorized
 from alteryx2python.expressions.fields import field_value as resolve_record_field
 from alteryx2python.ir.models import NodeIR, WorkflowIR
 from alteryx2python.tools.field_contracts import INTEGER_BYTES, STRING_TYPES, field_contract
@@ -188,15 +189,18 @@ class _SubgraphEmitter:
             FunctionExpression,
             LiteralExpression,
             UnaryExpression,
+            is_predicate,
         )
         from alteryx2python.expressions.functions import FUNCTION_REGISTRY
-        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, divide, modulo
+        from alteryx2python.expressions.numeric import (
+            add_nullable, arithmetic_operand, compare_values, divide, formula_truth, modulo,
+        )
 
         def render(node) -> str:
             if isinstance(node, ParameterExpression):
                 return param_names.get(node.name, node.name)
             if isinstance(node, LiteralExpression):
-                return repr(node.value)
+                return expression_literal(node.value)
             if isinstance(node, FieldReference):
                 clean = node.name.strip("%")
                 if clean.startswith(("Question.", "User.", "Engine.")):
@@ -208,9 +212,10 @@ class _SubgraphEmitter:
                         return f"row.get({node.name!r}, {static_consts[clean]!r})"
                 return f"{self.linker.function(resolve_record_field)}(row, {node.name!r})"
             if isinstance(node, ConditionalExpression):
-                return f"({render(node.true_value)} if bool({render(node.condition)}) else {render(node.false_value)})"
+                truth = self.linker.function(formula_truth)
+                return f"({render(node.true_value)} if {truth}({render(node.condition)}) else {render(node.false_value)})"
             if isinstance(node, UnaryExpression) and node.operator == "!":
-                return f"(not bool({render(node.operand)}))"
+                return f"(not {self.linker.function(formula_truth)}({render(node.operand)}))"
             if isinstance(node, UnaryExpression) and node.operator in {"-", "+"}:
                 return f"({node.operator}{self.linker.function(arithmetic_operand)}({render(node.operand)}))"
             if isinstance(node, FunctionExpression):
@@ -225,12 +230,16 @@ class _SubgraphEmitter:
                 if fn_up in {"DATETIMENOW", "DATETIMETODAY", "DATETIMESTART"}:
                     as_of_var = param_names.get("__as_of__", "None")
                     return f"{h_name}({as_of_var} or None)"
-                return f"{h_name}(" + ", ".join(render(a) for a in node.args) + ")"
+                arguments = [render(arg) for arg in node.args]
+                if fn_up == "TOSTRING" and node.args and is_predicate(node.args[0]):
+                    arguments.append("boolean_sign=-1")
+                return f"{h_name}(" + ", ".join(arguments) + ")"
             if isinstance(node, BinaryExpression):
                 left, right = render(node.left), render(node.right)
                 op = node.operator
                 if op in {"AND", "OR"}:
-                    return f"(bool({left}) {op.lower()} bool({right}))"
+                    truth = self.linker.function(formula_truth)
+                    return f"({truth}({left}) {op.lower()} {truth}({right}))"
                 if op == "+":
                     return f"{self.linker.function(add_nullable)}({left}, {right})"
                 if op == "%":
@@ -326,14 +335,16 @@ class _SubgraphEmitter:
             return f"pd.Series([{h_dec}(v, {prec}, {scale}) for v in {series_code}], index={series_code}.index, dtype=object)", "decimal"
 
         if dtype in {"Bool", "bool"}:
-            return (
-                f"{series_code}.map(lambda v: pd.NA if pd.isna(v) else (v if isinstance(v, bool) else str(v).strip().lower() in ('true', '1'))).astype('boolean')",
-                "bool",
-            )
+            from alteryx2python.tools.field_contracts import coerce_bool
 
-        formats = {"Date": "%Y-%m-%d", "DateTime": "%Y-%m-%d %H:%M:%S", "Time": "%H:%M:%S"}
-        if dtype in formats:
-            return f'pd.to_datetime({series_code}, errors="coerce").dt.strftime({formats[dtype]!r}).astype("string")', "string"
+            helper = self.linker.function(coerce_bool)
+            return f"{series_code}.map({helper}).astype('boolean')", "bool"
+
+        if dtype in {"Date", "DateTime", "Time"}:
+            from alteryx2python.tools.field_contracts import coerce_temporal
+
+            helper = self.linker.function(coerce_temporal)
+            return f'{series_code}.map(lambda value: {helper}(value, {dtype!r})).astype("string")', "string"
 
         raise UnsupportedLowering(f"Unsupported declared field type: {dtype}")
 
@@ -464,6 +475,10 @@ class _SubgraphEmitter:
 
                 f_type = f_entry.get("type")
                 if f_type:
+                    if f_type in STRING_TYPES and isinstance(parsed, FieldReference):
+                        field = f"out[{target_col!r}]"
+                        stringify = self.linker.function(to_string_series)
+                        lines.append(f"{field} = {stringify}({field}).mask({field}.isna())")
                     cast_code, k_tag = self._native_cast_expr(
                         f"out[{target_col!r}]", f_type, f_entry.get("size")
                     )

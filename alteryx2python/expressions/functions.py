@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import re
-import ntpath
 from datetime import datetime, timedelta
+from decimal import Decimal
+from math import floor, isfinite, isinf
 from pathlib import Path
 from typing import Any
+from unicodedata import combining, normalize
+from urllib.parse import quote
 from xml.sax.saxutils import escape as _escape_xml
 
 import pandas as pd
@@ -25,11 +28,16 @@ def _is_empty(value: Any) -> bool:
 
 
 def _replace(value: Any, old: Any, new: Any) -> str:
-    return ("" if value is None else str(value)).replace(str(old), str(new))
+    text = "" if _is_null(value) else str(value)
+    if _is_null(old) or old == "":
+        return text
+    return text.replace(str(old), "" if _is_null(new) else str(new))
 
 
-def _escape_xml_metacharacters(value: Any) -> str:
-    return _escape_xml("" if value is None else str(value), {'"': "&quot;", "'": "&apos;"})
+def _escape_xml_metacharacters(value: Any) -> str | None:
+    if _is_null(value):
+        return None
+    return _escape_xml(str(value), {'"': "&quot;", "'": "&apos;"})
 
 
 def _length(value: Any) -> int:
@@ -37,7 +45,12 @@ def _length(value: Any) -> int:
 
 
 def _char_from_int(value: Any) -> str | None:
-    return None if _is_null(value) else chr(int(value))
+    if _is_null(value) or not isfinite(number := float(value)):
+        return None
+    point = floor(number + 0.5)
+    if not 0 < point <= 0x10FFFF or 0xD800 <= point <= 0xDFFF or (point & 0xFFFF) >= 0xFFFE:
+        return None
+    return chr(point)
 
 
 def _filter_operand(value, text):
@@ -58,13 +71,20 @@ def _filter_operand(value, text):
     return text
 
 
-def _left(value: Any, count: Any) -> str:
-    return ("" if value is None else str(value))[: int(count)]
+def _left(value: Any, count: Any) -> str | None:
+    if _is_null(value):
+        return None
+    text = str(value)
+    width = 0 if _is_null(count) else int(count)
+    return text if width < 0 else text[:width]
 
 
-def _right(value: Any, count: Any) -> str:
-    text = "" if value is None else str(value)
-    return text[-int(count):]
+def _right(value: Any, count: Any) -> str | None:
+    if _is_null(value):
+        return None
+    text = str(value)
+    width = 0 if _is_null(count) else int(count)
+    return text if width < 0 else text[max(0, len(text) - width):]
 
 
 def _regex_replace(value: Any, pattern: str, replacement: str) -> str:
@@ -82,13 +102,18 @@ def normalize_regex_pattern(pattern: str) -> str:
     return pattern.replace("[[:punct:]]", r"[!-/:-@\[-`{-~]")
 
 
-def _regex_match(value: Any, pattern: str, case_insensitive: Any = False) -> bool:
+def _regex_match(value: Any, pattern: str, case_insensitive: Any = True) -> bool:
+    if _is_null(value) or _is_null(pattern):
+        return False
     flags = re.IGNORECASE if case_insensitive else 0
-    return re.match(normalize_regex_pattern(pattern), "" if _is_null(value) else str(value), flags) is not None
+    return re.fullmatch(normalize_regex_pattern(pattern), str(value), flags) is not None
 
 
-def _starts_with(value: Any, prefix: Any) -> bool:
-    return ("" if value is None else str(value)).startswith(str(prefix))
+def _starts_with(value: Any, prefix: Any, ignore_case: Any = True) -> bool:
+    if _is_null(value) or _is_null(prefix):
+        return False
+    text, prefix = str(value), str(prefix)
+    return text.casefold().startswith(prefix.casefold()) if ignore_case else text.startswith(prefix)
 
 
 def _contains(value: Any, substring: Any, case_insensitive: Any = True) -> bool:
@@ -98,33 +123,46 @@ def _contains(value: Any, substring: Any, case_insensitive: Any = True) -> bool:
     return part.casefold() in text.casefold() if case_insensitive else part in text
 
 
-def _to_string(value: Any, decimals=None, thousands=False, decimal_separator=".") -> str:
+def _to_string(value: Any, decimals=None, thousands=False, decimal_separator=".", *, boolean_sign=1) -> str:
     if value is None or bool(pd.isna(value)):
         return ""
-    if decimals is not None:
+    if pd.api.types.is_bool(value):
+        value = boolean_sign * int(value)
+    if pd.api.types.is_float(value) and isinf(value):
+        return "-1.#INF" if value < 0 else "1.#INF"
+    if decimals is not None and int(decimals) >= 0:
+        if int(decimals) > 100:
+            raise UnsupportedExpressionError("ToString precision cannot exceed 100 digits")
         grouping = "," if thousands else ""
-        rendered = format(float(value), f"{grouping}.{max(0, int(decimals))}f")
+        rendered = format(float(value), f"{grouping}.{int(decimals)}f")
         if decimal_separator == ",":
             return rendered.translate(str.maketrans(",.", ".,"))
         return rendered
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
+    if pd.api.types.is_float(value) and isfinite(value):
+        rounded = Decimal(format(value, ".15g"))
+        if abs(value) < 1e15 and (abs(value) >= 0.1 or rounded.as_tuple().exponent >= -14):
+            return format(rounded, "f")
+        mantissa, exponent = format(value, ".14e").split("e")
+        return f"{mantissa.rstrip('0')}e{exponent}"
     return str(value)
 
 
-def _to_number(value: Any, ignore_errors=False, keep_nulls=None, decimal_separator=".") -> float | None:
+def _to_number(value: Any, ignore_errors=False, keep_nulls=False, decimal_separator=".") -> float | None:
     if _is_null(value):
-        return None if keep_nulls is None or keep_nulls else 0.0
+        return None if keep_nulls else 0.0
     if isinstance(value, (int, float)):
         return float(value)
     text = str(value).strip()
     if not text:
         return None if keep_nulls else 0.0
     separator = "." if decimal_separator != "," else ","
-    text = text.replace("," if separator == "." else ".", "").replace(separator, ".")
+    whole, radix, fraction = text.partition(separator)
+    grouping = "," if separator == "." else "."
+    text = whole.replace(grouping, "") + ("." + fraction if radix else "")
     match = re.match(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text)
     if match:
-        return float(match[0])
+        number = float(match[0])
+        return number if isfinite(number) else None
     if not ignore_errors:
         import warnings
 
@@ -132,28 +170,35 @@ def _to_number(value: Any, ignore_errors=False, keep_nulls=None, decimal_separat
     return None if keep_nulls else 0.0
 
 
-def to_string_series(values: pd.Series) -> pd.Series:
-    text = values.astype("string").fillna("")
-    if pd.api.types.is_float_dtype(values):
-        text = text.str.replace(r"^(-?[0-9]+)\.0$", r"\1", regex=True)
-        large_integers = values.abs().ge(1e16) & values.mod(1).eq(0)
-        text.loc[large_integers] = values.loc[large_integers].map(_to_string)
-    elif pd.api.types.infer_dtype(values, skipna=True) in {"mixed", "mixed-integer", "mixed-integer-float", "floating"}:
-        text = values.map(_to_string).astype("string")
-    return text
+def to_string_series(values: pd.Series, *, boolean_sign=1) -> pd.Series:
+    kind = pd.api.types.infer_dtype(values, skipna=True)
+    if kind == "decimal":
+        return values.map(lambda value: "" if pd.isna(value) else _to_string(float(value))).astype("string")
+    if kind in {"boolean", "mixed", "mixed-integer", "mixed-integer-float", "floating"}:
+        return values.map(lambda value: _to_string(value, boolean_sign=boolean_sign)).astype("string")
+    return values.astype("string").fillna("")
 
 
 def _pad_left(value: Any, width: Any, fill: Any = " ") -> str:
     fill_text = str(fill)
-    if len(fill_text) != 1:
-        raise UnsupportedExpressionError("PadLeft fill argument must be one character")
-    return str(value).rjust(int(width), fill_text)
+    if not fill_text:
+        raise UnsupportedExpressionError("PadLeft fill argument must contain a character")
+    return str(value).rjust(int(width), fill_text[0])
 
 
 def _titlecase(value: Any) -> str | None:
-    if value is None:
+    if _is_null(value):
         return None
-    return str(value).title()
+    return re.sub(r"\S+", lambda word: word[0].capitalize(), str(value))
+
+
+def _url_encode(value):
+    return None if _is_null(value) else quote(str(value), safe="")
+
+
+def _decompose_unicode_for_match(value):
+    text = "" if _is_null(value) else normalize("NFD", str(value))
+    return "".join(character for character in text if not combining(character))
 
 
 def _uppercase(value: Any) -> str | None:
@@ -169,25 +214,36 @@ def _lowercase(value: Any) -> str | None:
 
 
 def _datetime_add(value: Any, amount: Any, unit: Any) -> str | None:
-    if any(pd.isna(item) for item in (value, amount, unit)):
+    if pd.isna(value) or pd.isna(unit):
         return None
+    if not isinstance(unit, str):
+        raise UnsupportedExpressionError("DateTimeAdd requires a string unit for this implementation")
     parsed = pd.to_datetime(value, errors="coerce")
     if pd.isna(parsed):
         return None
-    units = {"years", "months", "weeks", "days", "hours", "minutes", "seconds",
+    units = {"years", "months", "days", "hours", "minutes", "seconds",
              "milliseconds", "microseconds", "nanoseconds"}
     normalized_unit = datetime_unit(unit) + "s"
     if normalized_unit not in units:
-        raise UnsupportedExpressionError(f"Unsupported DateTimeAdd unit: {unit}")
-    result = parsed + pd.DateOffset(**{normalized_unit: int(amount)})
-    return result.isoformat(sep=" ")
-
-
-def _datetime_diff(end_value: Any, start_value: Any, unit: Any) -> int | None:
-    if end_value is None or start_value is None or bool(pd.isna(end_value)) or bool(pd.isna(start_value)):
         return None
-    end = pd.to_datetime(end_value)
-    start = pd.to_datetime(start_value)
+    steps = 0 if pd.isna(amount) else int(amount)
+    try:
+        result = parsed + pd.DateOffset(**{normalized_unit: steps})
+    except (OverflowError, pd.errors.OutOfBoundsDatetime):
+        return None
+    precision = normalized_unit if normalized_unit in {"milliseconds", "microseconds"} else "auto"
+    return result.isoformat(sep=" ", timespec=precision)
+
+
+def _datetime_diff(end_value: Any, start_value: Any, unit: Any) -> float | None:
+    if any(pd.isna(item) for item in (end_value, start_value, unit)):
+        return None
+    if not isinstance(unit, str):
+        raise UnsupportedExpressionError("DateTimeDiff requires a string unit for this implementation")
+    end = pd.to_datetime(end_value, errors="coerce")
+    start = pd.to_datetime(start_value, errors="coerce")
+    if pd.isna(end) or pd.isna(start):
+        return None
     normalized_unit = datetime_unit(unit)
     if normalized_unit in {"month", "year"}:
         early, late = sorted((start, end))
@@ -195,22 +251,71 @@ def _datetime_diff(end_value: Any, start_value: Any, unit: Any) -> int | None:
         if late.day < early.day:
             months -= 1
         periods = months // 12 if normalized_unit == "year" else months
-        return periods if end >= start else -periods
-    seconds_per_unit = {"week": 604800, "day": 86400, "hour": 3600, "minute": 60, "second": 1}
-    if normalized_unit in seconds_per_unit:
+        return float(periods) if end >= start else -float(periods)
+    nanoseconds_per_unit = {
+        "day": 86400 * 10**9, "hour": 3600 * 10**9, "minute": 60 * 10**9, "second": 10**9,
+        "millisecond": 10**6, "microsecond": 10**3, "nanosecond": 1,
+    }
+    if normalized_unit in nanoseconds_per_unit:
         nanoseconds = (end - start).value
-        whole = abs(nanoseconds) // (seconds_per_unit[normalized_unit] * 10**9)
-        return whole if nanoseconds >= 0 else -whole
-    fractional = {"millisecond": 10**6, "microsecond": 1000, "nanosecond": 1}
-    if normalized_unit in fractional:
-        nanoseconds = (end - start).value
-        whole = abs(nanoseconds) // fractional[normalized_unit]
-        return whole if nanoseconds >= 0 else -whole
-    raise UnsupportedExpressionError(f"Unsupported DateTimeDiff unit: {unit}")
+        whole = abs(nanoseconds) // nanoseconds_per_unit[normalized_unit]
+        return float(whole) if nanoseconds >= 0 else -float(whole)
+    return None
 
 
 def _datetime_format(value, pattern):
-    return None if pd.isna(value) else pd.Timestamp(value).strftime(str(pattern))
+    if pd.isna(value) or pd.isna(pattern) or not pattern:
+        return None
+    value = str(value)
+    date_part = r"\d{4}-\d{2}-\d{2}"
+    time_part = r"\d{2}:\d{2}:\d{2}(?:\.[0-9]+)?"
+    if not re.fullmatch(rf"(?:{date_part}(?:[ T]{time_part})?|{time_part})", value):
+        return None
+    try:
+        moment = datetime.fromisoformat(value if "-" in value else f"1900-01-01 {value}")
+    except ValueError:
+        return None
+    if moment.year < 1400:
+        return None
+    fraction = value.partition(".")[2]
+    hour12 = moment.hour % 12 or 12
+    clock = f"{hour12}:{moment.minute:02d}:{moment.second:02d} {'PM' if moment.hour >= 12 else 'AM'}"
+    date = f"{moment.month}/{moment.day}/{moment.year}"
+    custom = {
+        "%e": f"{moment.day:2d}", "%k": f"{moment.hour:2d}", "%l": f"{hour12:2d}",
+        "%P": "pm" if moment.hour >= 12 else "am", "%u": str(moment.isoweekday()),
+        "%h": moment.strftime("%b"), "%T": moment.strftime("%H:%M:%S"),
+        "%D": moment.strftime("%m/%d/%y"), "%C": str(moment.year // 100),
+        "%x": date, "%X": clock, "%c": f"{date} {clock}",
+        "%n": "\n", "%t": "\t", "%%": "%",
+    }
+    if re.search(r"%[zZ]", pattern):
+        local = moment.astimezone()
+        offset = int(local.utcoffset().total_seconds() / 60)
+        sign = "-" if offset < 0 else "+"
+        hours, minutes = divmod(abs(offset), 60)
+        custom.update({"%z": f"{sign}{hours}{minutes:02d}", "%Z": local.tzname()})
+
+    def render(match):
+        token = match[0]
+        directive = token.removeprefix("%")
+        if directive and directive in "123456789":
+            return fraction.ljust(int(directive), "0")[:int(directive)]
+        strip_padding = directive.startswith("-")
+        key = "%" + directive.removeprefix("-")
+        if key in custom:
+            rendered = custom[key]
+        elif key in {"%a", "%A", "%b", "%B", "%d", "%H", "%I", "%j", "%m", "%M",
+                     "%p", "%S", "%U", "%w", "%W", "%y", "%Y"}:
+            rendered = moment.strftime(key)
+        else:
+            raise ValueError(token)
+        return (rendered.lstrip(" 0") or "0") if strip_padding else rendered
+
+    try:
+        return re.sub(r"%(?:-?[a-zA-Z]|[1-9%]|.)?", render, pattern)
+    except ValueError:
+        return None
 
 
 def _datetime_now(as_of=None):
@@ -223,7 +328,9 @@ def _datetime_today(as_of=None):
 
 
 def _file_directory(path):
-    return None if pd.isna(path) else ntpath.dirname(str(path))
+    text = "" if pd.isna(path) else str(path)
+    separator = max(text.rfind("\\"), text.rfind("/"))
+    return text[:separator + 1]
 
 
 def _file_exists(path):
@@ -231,15 +338,24 @@ def _file_exists(path):
 
 
 def _file_extension(path):
-    return None if pd.isna(path) else ntpath.splitext(str(path))[1]
+    text = "" if pd.isna(path) else str(path)
+    basename = text[len(_file_directory(text)):]
+    _, dot, suffix = basename.rpartition(".")
+    return dot + suffix if suffix and dot else ""
 
 
 def _file_name(path):
-    return None if pd.isna(path) else ntpath.splitext(ntpath.basename(str(path)))[0]
+    text = "" if pd.isna(path) else str(path)
+    basename = text[len(_file_directory(text)):]
+    stem, dot, _ = basename.rpartition(".")
+    return stem if dot else basename
 
 
 def _file_join(directory, name):
-    return None if pd.isna(directory) or pd.isna(name) else ntpath.join(str(directory), str(name))
+    directory = "" if pd.isna(directory) else str(directory)
+    name = "" if pd.isna(name) else str(name)
+    separator = "\\" if directory and name and not directory.endswith(("\\", "/")) else ""
+    return directory + separator + name
 
 
 def _average(*values: Any) -> float | None:
@@ -268,12 +384,15 @@ def _absolute(value):
 
 def _pad_right(value, width, fill=" "):
     fill = str(fill)
-    if len(fill) != 1:
-        raise UnsupportedExpressionError("PadRight fill argument must be one character")
-    return str(value).ljust(int(width), fill)
+    if not fill:
+        raise UnsupportedExpressionError("PadRight fill argument must contain a character")
+    return str(value).ljust(int(width), fill[0])
 
 
 FUNCTION_REGISTRY = {
+    "URLENCODE": _url_encode,
+    "URLENCODEUTF8": _url_encode,
+    "DECOMPOSEUNICODEFORMATCH": _decompose_unicode_for_match,
     "ABS": _absolute,
     "PADRIGHT": _pad_right,
     **VERIFIED_FUNCTIONS,

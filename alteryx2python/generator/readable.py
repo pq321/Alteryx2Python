@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.generator.source_linker import SourceLinker, UnsupportedLowering, strip_annotations, RemoveTracing, simplify_template
+from alteryx2python.generator.vectorized_lowering import expression_literal
 from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 
 
@@ -274,7 +275,7 @@ class ReadablePythonGenerator:
         if isinstance(expression, ParameterExpression):
             return self.parameter_names[expression.name]
         if isinstance(expression, LiteralExpression):
-            return (literal_names or {}).get(id(expression), repr(expression.value))
+            return (literal_names or {}).get(id(expression), expression_literal(expression.value))
         if isinstance(expression, FieldReference):
             constant = expression.name.strip('%')
             parameters = getattr(self, 'current_parameter_names', {})

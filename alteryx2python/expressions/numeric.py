@@ -1,6 +1,8 @@
 """Numeric coercion shared by the expression evaluator and generated Python."""
 
+from datetime import date, datetime
 from decimal import Decimal
+from numbers import Integral
 import operator
 
 import pandas as pd
@@ -27,14 +29,23 @@ def arithmetic_operand(value):
     return float('nan') if value is None else as_formula_value(value)
 
 
+def formula_truth(value):
+    if isinstance(value, str):
+        return value.casefold() == "true"
+    return (pd.api.types.is_bool(value) or pd.api.types.is_number(value)) and pd.notna(value) and bool(value)
+
+
 def add_nullable(left, right):
     left, right = as_formula_value(left), as_formula_value(right)
-    if left is None and isinstance(right, str):
+    if pd.isna(left) and isinstance(right, str):
         return right
-    if right is None and isinstance(left, str):
+    if pd.isna(right) and isinstance(left, str):
         return left
-    if left is None or right is None:
+    if pd.isna(left) or pd.isna(right):
         return None
+    if isinstance(left, Integral) and isinstance(right, Integral):
+        total = int(left) + int(right)
+        return total if -(1 << 63) <= total < (1 << 63) else float(total)
     return left + right
 
 
@@ -49,6 +60,12 @@ def compare_values(left, right, operation):
     right = None if pd.isna(right) else as_formula_value(right)
     if isinstance(left, str) and isinstance(right, str):
         left, right = left.casefold(), right.casefold()
+    elif isinstance(left, date) or isinstance(right, date):
+        try:
+            left = datetime.fromisoformat(str(left))
+            right = datetime.fromisoformat(str(right))
+        except ValueError:
+            return operation == "!="
     if operation in {"=", "=="}:
         return left == right
     if operation == "!=":
@@ -59,11 +76,14 @@ def compare_values(left, right, operation):
 
 
 def modulo(left, right):
-    import math
-
-    if pd.isna(left) or pd.isna(right) or not right:
+    if pd.isna(left) or pd.isna(right):
         return None
-    return math.fmod(left, right)
+    divisor = int(right)
+    if not divisor:
+        return None
+    dividend = int(left)
+    remainder = abs(dividend) % abs(divisor)
+    return -remainder if dividend < 0 else remainder
 
 
 def compare_series(left, right, operation):

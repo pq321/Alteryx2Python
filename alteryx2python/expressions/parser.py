@@ -25,7 +25,7 @@ class _ExpressionParser:
         self.position = 0
 
     def parse(self):
-        node = self._parse_or()
+        node = self._parse_logical()
         if self._peek() is not None:
             raise UnsupportedExpressionError(f"Unexpected expression token: {self._peek()}")
         return node
@@ -36,26 +36,22 @@ class _ExpressionParser:
         return conditional
 
     def _parse_if_tail(self):
-        condition = self._parse_or()
+        condition = self._parse_logical()
         self._expect_keyword("THEN")
-        true_value = self._parse_or(stop_keywords={"ELSE", "ELSEIF"})
+        true_value = self._parse_logical(stop_keywords={"ELSE", "ELSEIF"})
         if self._match_keyword("ELSEIF"):
             false_value = self._parse_if_tail()
         else:
             self._expect_keyword("ELSE")
-            false_value = self._parse_or(stop_keywords={"ENDIF"})
+            false_value = self._parse_logical(stop_keywords={"ENDIF"})
         return ConditionalExpression(condition=condition, true_value=true_value, false_value=false_value)
 
-    def _parse_or(self, stop_keywords: set[str] | None = None):
-        node = self._parse_and(stop_keywords)
-        while self._match_keyword("OR", stop_keywords):
-            node = BinaryExpression(node, "OR", self._parse_and(stop_keywords))
-        return node
-
-    def _parse_and(self, stop_keywords: set[str] | None = None):
+    def _parse_logical(self, stop_keywords: set[str] | None = None):
+        # Formula2 gives AND and OR the same precedence and groups from the left.
         node = self._parse_comparison(stop_keywords)
-        while self._match_keyword("AND", stop_keywords):
-            node = BinaryExpression(node, "AND", self._parse_comparison(stop_keywords))
+        while (self._peek() or "").upper() in {"AND", "OR"}:
+            operator = self._advance().upper()
+            node = BinaryExpression(node, operator, self._parse_comparison(stop_keywords))
         return node
 
     def _parse_comparison(self, stop_keywords: set[str] | None = None):
@@ -67,10 +63,10 @@ class _ExpressionParser:
             self._advance()
         if self._match_keyword("IN", stop_keywords):
             self._expect("(")
-            options = [self._parse_or()]
+            options = [self._parse_logical()]
             while self._peek() == ",":
                 self._advance()
-                options.append(self._parse_or())
+                options.append(self._parse_logical())
             self._expect(")")
             membership = FunctionExpression("In", [node, *options])
             return UnaryExpression("!", membership) if negate_membership else membership
@@ -95,7 +91,11 @@ class _ExpressionParser:
 
     def _parse_unary(self, stop_keywords: set[str] | None = None):
         if self._peek() in {"!", "-"}:
-            return UnaryExpression(self._advance(), self._parse_unary(stop_keywords))
+            operator = self._advance()
+            operand = self._parse_unary(stop_keywords)
+            if operator == "-" and isinstance(operand, LiteralExpression) and isinstance(operand.value, float) and operand.value == 0:
+                return LiteralExpression(0.0)
+            return UnaryExpression(operator, operand)
         if self._match_keyword("NOT", stop_keywords):
             return UnaryExpression("!", self._parse_unary(stop_keywords))
         if self._peek() == "+":
@@ -117,7 +117,7 @@ class _ExpressionParser:
             return self._parse_if()
         if token == "(":
             self._advance()
-            node = self._parse_or()
+            node = self._parse_logical()
             self._expect(")")
             return node
         if token.startswith("[") and token.endswith("]"):
@@ -125,14 +125,16 @@ class _ExpressionParser:
             return FieldReference(token[1:-1])
         if (token.startswith('"') and token.endswith('"')) or (token.startswith("'") and token.endswith("'")):
             self._advance()
-            content = token[1:-1]
-            return LiteralExpression(content.replace('\\"', '"') if token.startswith('"') else content)
+            return LiteralExpression(token[1:-1])
         if token.upper() in {'TRUE', 'FALSE'} and not self._looks_like_function():
             self._advance()
             return LiteralExpression(token.upper() == 'TRUE')
         if _is_number(token):
             self._advance()
-            return LiteralExpression(float(token) if any(marker in token.lower() for marker in ".e") else int(token))
+            if any(marker in token.lower() for marker in ".e"):
+                return LiteralExpression(float(token))
+            integer = int(token)
+            return LiteralExpression(integer if integer <= (1 << 63) - 1 else float(token))
         if token.startswith("#"):
             self._advance()
             value = token[1:-1]
@@ -156,7 +158,7 @@ class _ExpressionParser:
         args = []
         if self._peek() != ")":
             while True:
-                args.append(self._parse_or())
+                args.append(self._parse_logical())
                 if self._peek() != ",":
                     break
                 self._advance()
