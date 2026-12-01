@@ -3,6 +3,8 @@ import sys
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
+import pytest
+
 from alteryx2python.cli import main
 from alteryx2python.parity.samples import generate_container_macro_samples
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
@@ -111,3 +113,81 @@ def test_audit_lists_multiple_action_and_event_gaps_after_binding_fails(tmp_path
     assert {item['node_id'] for item in report['inventory'] if item['code'] == 'unsupported_action_mode'} == {'10', '11'}
     assert {item['event_id'] for item in report['inventory'] if item['code'] == 'unsupported_workflow_event'} == {'0', '1'}
     assert report['execution']['status'] == 'blocked_by_app_configuration'
+
+
+def _audit_inventory(builder, tmp_path, engine='classic'):
+    root = ET.fromstring(builder.render())
+    ET.SubElement(root.find('Properties'), 'RunWithE2', value=str(engine == 'amp'))
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding='unicode'), tmp_path / 'contract.yxmd')
+    return audit_workflow(workflow)['inventory']
+
+
+def test_audit_uses_declared_enums_and_preserves_unknown_paths(tmp_path):
+    builder = WorkflowBuilder()
+    find = builder._node(
+        'FindReplace', '<FindMode>FindEnd</FindMode><ExtraConfig>1</ExtraConfig>',
+        (140, 180),
+    )
+    issues = [item for item in _audit_inventory(builder, tmp_path) if item['node_id'] == str(find)]
+    by_code = {item['code']: item for item in issues}
+    bad_enum = by_code['unsupported_configuration_value']
+    assert bad_enum['field'] == 'Configuration/FindMode'
+    assert bad_enum['declared'] == ['FindAny', 'FindBegin', 'FindWhole']
+    assert bad_enum['confidence'] == 'static_only'
+    new_shape = by_code['unverified_configuration_path']
+    assert new_shape['field'] == 'Configuration/ExtraConfig'
+    assert new_shape['confidence'] == 'unresolved'
+
+
+def test_audit_reports_unsupported_format_and_unimplemented_options(tmp_path):
+    builder = WorkflowBuilder()
+    unknown = builder._node('DbFileInput', '<File FileFormat="2">sample.dbf</File>', (100, 100))
+    csv = builder._node('DbFileInput',
+                       '<File FileFormat="0">sample.csv</File><FormatSpecificOptions>'
+                       '<Delimeter>|</Delimeter><HeaderRow>Perhaps</HeaderRow><IgnoreErrors>True</IgnoreErrors>'
+                       '<FutureOption>1</FutureOption></FormatSpecificOptions>', (100, 180))
+    issues = _audit_inventory(builder, tmp_path)
+    unsupported = next(item for item in issues if item['node_id'] == str(unknown))
+    assert unsupported['code'] == 'unsupported_file_format'
+    assert unsupported['confidence'] == 'static_only'
+    csv_issues = {
+        item['field'].rsplit('/', 1)[-1]: (item['code'], item['confidence'])
+        for item in issues if item['node_id'] == str(csv)
+    }
+    assert csv_issues == {
+        'HeaderRow': ('unsupported_format_option_value', 'static_only'),
+        'IgnoreErrors': ('unimplemented_format_option', 'static_only'),
+        'FutureOption': ('unimplemented_format_option', 'unresolved'),
+    }
+
+
+@pytest.mark.parametrize('engine', ['classic', 'amp'])
+def test_audit_selects_native_engine_boundaries(tmp_path, engine):
+    builder = WorkflowBuilder()
+    builder._node('DbFileInput', '<File FileFormat="54">data.json</File>', (100, 100))
+    builder._node('DbFileOutput', '<File FileFormat="37">data.xml</File>', (340, 100))
+    builder._node('JSONParse', '<JSON_Field>Value</JSON_Field><Mode>Flatten</Mode>', (240, 220))
+    builder.add_rank('rank')
+    rules = {
+        item['rule']: item['confidence'] for item in _audit_inventory(builder, tmp_path, engine)
+        if item['code'] == 'target_contract_boundary'
+    }
+    expected = {'xml_output': 'proven'}
+    if engine == 'classic':
+        expected.update(classic_json_code_page='observed_only', jsonparse_mode_resolution='proven',
+                        rank_classic_requires_amp='proven')
+    assert rules == expected
+
+
+def test_audit_reads_expression_registry_and_explicit_boundaries(tmp_path):
+    builder = WorkflowBuilder()
+    node = builder.add_formula([
+        ('a', 'Int32', '4', 'SmartRound([x])'),
+        ('b', 'Double', '8', '1 / 0'),
+        ('c', 'Double', '8', 'Abs([x])'),
+    ])
+    issues = {item['field']: item for item in _audit_inventory(builder, tmp_path)
+              if item['node_id'] == str(node)}
+    assert issues['formula_fields[0].expression']['native_only_functions'] == ['SMARTROUND']
+    assert issues['formula_fields[1].expression']['boundary'] == 'known_runtime_error_boundary'
+    assert 'formula_fields[2].expression' not in issues

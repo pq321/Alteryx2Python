@@ -1,8 +1,12 @@
 # IR Notes
 
-The canonical intermediate representation is the contract between parsing, validation, runtime execution, and generation.
+The compiler converts source `WorkflowIR` into a `CanonicalPlan` for target
+lowering. Each operator has a category, a variant, named relations for its
+anchors and bound Formula2 expression trees. A column declaration keeps its
+original name, type, width and scale. Unavailable declarations remain absent.
+The generated package includes `canonical.ir.json` for review.
 
-Current initial models:
+Source models:
 
 - `WorkflowIR`
 - `NodeIR`

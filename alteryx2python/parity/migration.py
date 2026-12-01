@@ -32,6 +32,7 @@ from .local_adapters import field_reference, formula_text, insert_input_formula
 from .manual import attest_native
 from .path_access import PathAccessError, record_path_issue
 from .runner import _dynamic_local_tools, file_hash, prepare, verify_manifest, write_json
+from .target_delivery import TARGET_WORKFLOW_FILE, save_target_workflow
 
 
 def prompt_answers(questions, read=None, display=None):
@@ -200,7 +201,32 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
     return entries
 
 
-def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templates, allow_missing, as_of):
+def _target_path_snapshot(workflow, predecessors, edge, as_of):
+    from .browse_everywhere import _capture_debug_package
+
+    # The slice shares the staged file bindings but cannot run workflow lifecycle events.
+    root = ET.fromstring(workflow.source_xml)
+    events = root.find("Properties/Events")
+    if events is not None:
+        root.find("Properties").remove(events)
+    for parent in root.iter():
+        for node in parent.findall("Node"):
+            if node.get("ToolID") not in predecessors:
+                parent.remove(node)
+    connections = root.find("Connections")
+    if connections is not None:
+        for connection in connections.findall("Connection"):
+            if any(connection.find(tag).get("ToolID") not in predecessors for tag in ("Origin", "Destination")):
+                connections.remove(connection)
+    source = Path(workflow.source_file)
+    sliced = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), source)
+    checkpoint = {"node_id": edge.source_node_id, "anchor": edge.source_anchor}
+    result = _capture_debug_package(source, sliced, [checkpoint], as_of=as_of)
+    return result["nodes"].get(edge.source_node_id, {}).get("outputs", {}).get(edge.source_anchor)
+
+
+def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templates, allow_missing, as_of, *,
+                          target_backend=False):
     """Freeze the file list for this case before opening Designer."""
     workflow = XmlWorkflowParser().parse(staged)
     nodes = {node.node_id: node for node in workflow.nodes}
@@ -212,6 +238,8 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
     }
     if not selected:
         return {}
+    if target_backend and answers is not None:
+        raise ValueError("Direct target Dynamic Input preflight requires a workflow without App answers")
     configured, _ = configure_workflow(document, answers) if answers is not None else (document, {})
     configured_nodes = {node.get("ToolID"): node for node in configured.iter("Node")}
     elements = {node.get("ToolID"): node for node in document.iter("Node")}
@@ -243,19 +271,28 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
         }
         if unsupported:
             raise ValueError(f"Dynamic Input {node_id} file-list preflight has no adapter for: {', '.join(sorted(unsupported))}")
-        context = WorkflowContext(runtime_config={
-            "answers": answers, "_workflow_audit": True, "execute_commands": False, "as_of": as_of,
-        })
-        run = run_workflow_graph(current, context, target_node_ids=targets)
-        result = run.node_results.get(edge.source_node_id)
-        frame = result.outputs.get(edge.source_anchor) if result is not None else None
-        if frame is None or field not in frame:
-            raise ValueError(f"Dynamic Input {node_id} preflight could not read path field {field!r}")
+        if target_backend:
+            snapshot = _target_path_snapshot(current, predecessors, edge, as_of)
+            columns = snapshot["columns"] if snapshot else []
+            if field not in columns:
+                raise ValueError(f"Dynamic Input {node_id} preflight could not read path field {field!r}")
+            index = columns.index(field)
+            values = [row[index]["value"] for row in snapshot["rows"] if row[index]["kind"] == "string"]
+        else:
+            context = WorkflowContext(runtime_config={
+                "answers": answers, "_workflow_audit": True, "execute_commands": False, "as_of": as_of,
+            })
+            run = run_workflow_graph(current, context, target_node_ids=targets)
+            result = run.node_results.get(edge.source_node_id)
+            frame = result.outputs.get(edge.source_anchor) if result is not None else None
+            if frame is None or field not in frame:
+                raise ValueError(f"Dynamic Input {node_id} preflight could not read path field {field!r}")
+            columns, values = frame.columns, frame[field]
         frozen = {}
         consumer = {"tool": "Dynamic Input", "node_id": node_id, "field": field}
         configured_template = reference
         reference = _resolve_path(reference, variables, f"Dynamic Input {node_id} template")
-        for value in sorted({value for value in frame[field] if isinstance(value, str) and value.strip()}):
+        for value in sorted({value for value in values if isinstance(value, str) and value.strip()}):
             name = _resolve_path(value, variables, f"Dynamic Input {node_id}")
             try:
                 path = dynamic_source_reference(name, reference, action)
@@ -295,7 +332,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
         template_path = (staged.parent / template).as_posix()
         config.find("InputConfiguration/Configuration/File").text = template_path
         copy_field = f"__a2p_path_{node_id}"
-        if copy_field in frame:
+        if copy_field in columns:
             raise ValueError(f"Dynamic Input {node_id} has a conflicting isolation field {copy_field!r}")
         missing = (staged.parent / "inputs" / f"unbound-{node_id}{Path(raw).suffix}").as_posix()
         branches = [f"{field_reference(field)} == {formula_text(value)} THEN {formula_text(path)}"
@@ -314,7 +351,8 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
 
 
 def prepare_migration(source, directory, *, supplied=None, interactive=False, allow_missing=False, event_commands=(),
-                      instrumented_filename=None, log_event_ids=(), include_probes=True, tool_commands=None):
+                      instrumented_filename=None, log_event_ids=(), include_probes=True, tool_commands=None,
+                      target_backend=False):
     log_event_ids = tuple(log_event_ids)
     source, directory = source.resolve(), directory.resolve()
     workflow = XmlWorkflowParser().parse(source)
@@ -325,21 +363,27 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
         raise ValueError("Provide a workflow or analytic app. Test macros through a calling workflow.")
     if (supplied is not None or interactive) and not is_app:
         raise ValueError("Question answers require an analytic app (.yxwz)")
+    if target_backend and include_probes:
+        raise ValueError("Direct target preparation requires outputs-only capture")
     directory.mkdir(parents=True, exist_ok=False)
-    phase_one = directory / "phase_one.py"
-    phase_one.write_text(PythonGenerator().generate(workflow), encoding="utf-8", newline="")
-    phase_one_sha256 = file_hash(phase_one)
+    if target_backend:
+        frozen_path = directory / TARGET_WORKFLOW_FILE
+        receipt = {"target_workflow_sha256": save_target_workflow(frozen_path, workflow)}
+    else:
+        phase_one = directory / "phase_one.py"
+        phase_one.write_text(PythonGenerator().generate(workflow), encoding="utf-8", newline="")
+        receipt = {"phase_one_file": "phase_one.py", "phase_one_sha256": file_hash(phase_one)}
     candidate = directory / "phase-two-candidate"
     result = {"source": str(source), "source_sha256": workflow.source_hash}
     validation_error = None
     try:
         result.update(_prepare_validation(
-            source, directory, workflow, document, questions, phase_one_sha256,
+            source, directory, workflow, document, questions, receipt,
             supplied=supplied, interactive=interactive, allow_missing=allow_missing,
             event_commands=event_commands, instrumented_filename=instrumented_filename,
             log_event_ids=log_event_ids, include_probes=include_probes, tool_commands=tool_commands,
         ))
-    except (ValueError, OSError, RuntimeError, KeyError, EOFError) as error:
+    except (ValueError, OSError, RuntimeError, KeyError, EOFError, subprocess.TimeoutExpired) as error:
         validation_error = error
         result.update(status="incomplete", failure={"type": type(error).__name__, "message": str(error)})
 
@@ -348,8 +392,9 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
                 if any(char in value.partition("|||")[0] for char in "*?")}
     try:
         write_phase_two_candidate(
-            read_phase_one(phase_one), candidate,
-            phase_one_sha256=phase_one_sha256, log_event_ids=log_event_ids, input_bindings=patterns,
+            workflow if target_backend else read_phase_one(phase_one), candidate,
+            **{key: value for key, value in receipt.items() if key.endswith("_sha256")},
+            log_event_ids=log_event_ids, input_bindings=patterns,
         )
     except (ValueError, OSError, RuntimeError, KeyError, SyntaxError, ExpressionError) as error:
         result.update(phase_two_generation="failed", phase_two_failure={
@@ -366,7 +411,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
     return result
 
 
-def _prepare_validation(source, directory, workflow, document, questions, phase_one_sha256, *,
+def _prepare_validation(source, directory, workflow, document, questions, frozen_receipt, *,
                         supplied, interactive, allow_missing, event_commands, instrumented_filename, log_event_ids,
                         include_probes=True, tool_commands=()):
     is_app = source.suffix.lower() == ".yxwz"
@@ -423,7 +468,10 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
     ET.ElementTree(document).write(staged, encoding="utf-8", xml_declaration=True)
     as_of = datetime.now().isoformat(sep=" ", timespec="seconds")
     templates = {}
-    dynamic_inputs = _stage_dynamic_inputs(staged, source.parent, document, answers, entries, templates, allow_missing, as_of)
+    dynamic_inputs = _stage_dynamic_inputs(
+        staged, source.parent, document, answers, entries, templates, allow_missing, as_of,
+        target_backend="target_workflow_sha256" in frozen_receipt,
+    )
     write_json(directory / "inputs.json", list(entries.values()))
     staged_workflow = XmlWorkflowParser().parse(staged)
     has_render = any(node.tool_type == "PortfolioComposerRender" for node in staged_workflow.nodes)
@@ -439,7 +487,7 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
                        capture_reference=False, allow_missing_inputs=allow_missing,
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
-                       as_of=as_of if dynamic_inputs or has_render else None,
+                       as_of=as_of if dynamic_inputs or has_render or "target_workflow_sha256" in frozen_receipt else None,
                        include_probes=include_probes, tool_commands=tool_commands, command_base=source.parent)
     if answers is not None:
         instrumented = native / manifest["instrumented_file"]
@@ -470,8 +518,7 @@ def _prepare_validation(source, directory, workflow, document, questions, phase_
         item["snapshot"]: {"source": item["source"], "consumers": item["consumers"]}
         for snapshots in (entries, templates) for item in snapshots.values()
     }
-    manifest["phase_one_file"] = "phase_one.py"
-    manifest["phase_one_sha256"] = phase_one_sha256
+    manifest.update(frozen_receipt)
     manifest["original_source"] = str(source)
     manifest["original_source_sha256"] = workflow.source_hash
     manifest["staged_input_nodes"] = staged_input_nodes

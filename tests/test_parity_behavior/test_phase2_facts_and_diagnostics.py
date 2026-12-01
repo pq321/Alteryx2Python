@@ -81,8 +81,8 @@ def test_phase2_union_numeric_and_text_promotion_sorts_without_type_error(tmp_pa
         pkg_dir = tmp_path / f"pkg_{tag}"
         artifact = ModularPackageGenerator().generate(workflow, runtime_facts=rf)
         artifact.write(pkg_dir)
-        pipeline_src = (pkg_dir / "pipeline.py").read_text(encoding="utf-8")
-        assert "stack_union_rows" in pipeline_src
+        transforms = (pkg_dir / "transforms.py").read_text(encoding="utf-8")
+        assert "stack_union_rows" in transforms
         p2_out = tmp_path / f"p2_out_{tag}"
         proc = _run_package(pkg_dir, tmp_path, p2_out)
         assert proc.returncode == 0, proc.stderr
@@ -150,12 +150,12 @@ def test_phase2_runtime_facts_optimizes_homogeneous_union_and_folds_param_table(
     artifact = ModularPackageGenerator().generate(workflow, runtime_facts=facts)
     artifact.write(pkg_dir)
     assert artifact.manifest["runtime_facts_used"] is True
-    pipeline_src = (pkg_dir / "pipeline.py").read_text(encoding="utf-8")
+    transforms = (pkg_dir / "transforms.py").read_text(encoding="utf-8")
     # Homogeneous Union uses clean pd.concat instead of stack_union_rows.
-    assert "pd.concat" in pipeline_src
-    assert "stack_union_rows" not in pipeline_src
+    assert "pd.concat" in transforms
+    assert "stack_union_rows" not in transforms
     # 1-row parameter table was folded into direct column assignment.
-    assert "append_fields_tables" not in pipeline_src
+    assert "append_fields_tables" not in transforms
     # CSV-only workflow omits YXDB and Excel readers/writers in io_utils.py.
     io_src = (pkg_dir / "io_utils.py").read_text(encoding="utf-8")
     assert "read_yxdb_frame" not in io_src
@@ -275,17 +275,14 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(
 
     assert main(["demo", "compare"]) == 0
     summary = capsys.readouterr().out
-    assert len(summary.strip().splitlines()) == 3
-    acceptance = json.loads((case / "delivery/acceptance.json").read_text(encoding="utf-8"))
+    assert "Designer / Target: match" in summary
+    report = json.loads((case / "presentation-result.json").read_text(encoding="utf-8"))["report"]
+    acceptance = json.loads(Path(report).read_text(encoding="utf-8"))
     assert acceptance["status"] == "match"
-    assert acceptance["native_vs_phase_one"] == "match"
-    assert acceptance["phase_one_vs_phase_two"] == "match"
-    assert acceptance["standalone_execution"] == "match"
-    assert (case / "delivery/observed-facts.json").is_file()
-    brief = (case / "delivery/diagnostic-brief.md").read_text(encoding="utf-8")
-    assert "`verified_match`" in brief
+    assert acceptance["verification"] == "designer-target"
+    assert set(acceptance["targets"]) == {"o0", "o2"}
+    assert not (case / "phase_one.py").exists()
     assert main(["demo", "deliver", "--paths-only"]) == 0
-    assert (case / "delivery/side-by-side").is_dir()
 
 
 def test_skip_amp_probes_and_amp_batch_preserves_valid_files_on_not_idle(tmp_path, monkeypatch, capsys):

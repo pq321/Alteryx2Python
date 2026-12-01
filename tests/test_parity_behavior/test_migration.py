@@ -673,7 +673,7 @@ def test_external_input_snapshots_reach_standalone_package(tmp_path, monkeypatch
     ET.ElementTree(root).write(source, encoding="utf-8", xml_declaration=True)
 
     assert main(["demo", "inspect", str(source)]) == 0
-    assert main(["demo", "designer", "--prepare-only"]) == 0
+    assert main(["demo", "designer", "--prepare-only", "--legacy"]) == 0
     state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     case = Path(state["case"])
     migration = json.loads((case / "migration.json").read_text(encoding="utf-8"))

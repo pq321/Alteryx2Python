@@ -97,10 +97,10 @@ def test_delivery_attributes_a_standalone_error_to_the_failing_formula(tmp_path,
 
     def inject_failure(generator, workflow, **kwargs):
         artifact = real_generate(generator, workflow, **kwargs)
-        original = artifact.files["pipeline.py"]
+        original = artifact.files["transforms.py"]
         header = "def compute_amount(df: pd.DataFrame) -> pd.DataFrame:\n"
         assert header in original
-        artifact.files["pipeline.py"] = original.replace(
+        artifact.files["transforms.py"] = original.replace(
             header, header + '    raise TypeError("Exercise Phase 2 failure reporting")\n', 1,
         )
         return artifact
@@ -114,11 +114,12 @@ def test_delivery_attributes_a_standalone_error_to_the_failing_formula(tmp_path,
     failure = result["phase_two_stage_failure"]
     assert failure["node_id"] == str(formula)
     assert failure["type"] == "TypeError"
-    assert "raise TypeError" in (destination / "package/pipeline.py").read_text(encoding="utf-8").splitlines()[failure["line"] - 1]
+    assert failure["file"] == "transforms.py"
+    assert "raise TypeError" in (destination / "package/transforms.py").read_text(encoding="utf-8").splitlines()[failure["line"] - 1]
     report = json.loads((destination / "phase-one-vs-phase-two.json").read_text(encoding="utf-8"))
     assert report["phase_two_stage_failure"] == failure
 
     receipt = {"report": str(destination / "acceptance.json"), "node": "999"}
     (case / "presentation-result.json").write_text(json.dumps(receipt), encoding="utf-8")
     assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 1
-    assert f'pipeline.py:{failure["line"]} (node {formula})' in capsys.readouterr().out
+    assert f'transforms.py:{failure["line"]} (node {formula})' in capsys.readouterr().out

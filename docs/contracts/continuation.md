@@ -144,3 +144,35 @@ The report records the remaining implementation and evidence boundaries.
 
 The full regression passed with 1,916 tests and 82.15% coverage.
 [Regression log](../../reports/rea_evidence/m3_tools/batch3/pytest-verified.log)
+
+## M4 single compiler and Designer delivery
+
+The Python compiler emits a versioned canonical operator plan with declared
+column types and bound Formula2 trees, alongside the standalone package. The
+package separates computation, orchestration and configurable table I/O.
+The Local FS adapter is executable. The OneLake adapter defines the interface
+for a later backend integration. The preflight audit reads the versioned
+configuration, file format and expression contracts.
+[IR](../ir.md) · [Architecture](../architecture.md) · [CLI](../cli.md)
+
+The default demo route stages one Designer case and compares its attested
+final files directly with `-O0` and `-O2`. The integrated backend replayed
+the Classic wildcard and Formula XLSM case, the Classic App with two nested
+Standard Macros, and an AMP final-output case. Both optimization levels
+matched all three. The XLSM comparison includes the VBA project hash.
+[XLSM](../../reports/rea_evidence/m4_demo/designer-e2e/inspections/inspect-51ca03cca95e/case/target-delivery-57af10ccc217/acceptance.json) ·
+[App](../../reports/rea_evidence/m4_demo/designer-e2e/app-inspections/inspect-510433b7ea51/case/target-delivery-69870a96760a/acceptance.json) ·
+[AMP](../../reports/rea_evidence/m4_demo/NativeAMP/target-delivery-92e40155fa0f/acceptance.json)
+
+The grouped M3.3 evidence remains scoped to the recorded tool configurations.
+The audit preserves confidence and unresolved options. Selected anchor
+evidence uses the M2 capture providers. App Dynamic Input preflight, broad
+replacement XPath in nested Macro Actions, and direct verification of command,
+email and event artifacts remain open. The frozen compatibility path serves
+historical cases. [Coverage matrix](../coverage/m33_target_calibration.csv)
+
+The full regression passed with 1,928 tests and 82.30% coverage. An offline
+wheel installation loaded the packaged audit contracts and generated
+standalone packages that retained the leading zeros in a CSV identifier.
+[Regression log](../../reports/rea_evidence/m4_demo/pytest-verified.log) ·
+[Wheel verification](../../reports/rea_evidence/m4_demo/wheel-smoke.log)

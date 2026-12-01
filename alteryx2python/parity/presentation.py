@@ -25,6 +25,7 @@ from .output_comparison import build_output_comparison
 from .path_access import PathAccessError, format_path_issue, record_path_issue
 from .runner import file_hash, read_yxdb, verify_manifest, write_json
 from .table_reports import checkpoint_tool_label
+from .target_delivery import verify_target_delivery, verify_target_receipt
 
 
 def add_parser(subparsers, handler):
@@ -44,29 +45,36 @@ def add_parser(subparsers, handler):
     designer.add_argument("--designer-launcher", type=Path)
     designer.add_argument("--app-launch", choices=["auto", "wand", "options"], default="auto")
     designer.add_argument("--prepare-only", action="store_true")
+    mode = designer.add_mutually_exclusive_group()
+    mode.add_argument("--target", action="store_true",
+                      help="Prepare an output-only case for direct target comparison (default)")
+    mode.add_argument("--legacy", action="store_true",
+                      help="Prepare a case for the frozen Phase 1 comparison path")
+    mode.add_argument("--probes", action="store_true",
+                      help="Prepare a legacy comparison case with intermediate YXDB probes")
     designer.add_argument("--fast", action="store_true",
                           help="Default mode: skip intermediate node probes and compare final outputs directly")
-    designer.add_argument("--probes", action="store_true",
-                          help="Capture intermediate node probes in Designer for node-level debugging")
     designer.add_argument("--reprompt", action="store_true",
                           help="Re-enter App answers and logging event choices instead of reusing the saved profile")
     designer.add_argument("--archive", action="store_true",
                           help="Use a uniquely named case folder even for the first run")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
-    compare = steps.add_parser("compare", help="Collect Designer evidence, compare Phase 1, and verify Phase 2")
+    compare = steps.add_parser("compare", help="Compare Designer output with the standalone target")
     compare.add_argument("node", nargs="?", help="Alteryx Tool ID to highlight")
     compare.add_argument("--anchor", help="Anchor to highlight for the selected node")
     compare.add_argument("--outcome", choices=["success", "failed"])
     compare.add_argument("--failed-node", action="append", default=[])
     compare.add_argument("--skipped-node", action="append", default=[])
     compare.add_argument("--case", type=Path)
+    compare.add_argument("--target", action="store_true",
+                         help="Use direct target comparison with a previously prepared case")
     compare.add_argument("--skip-amp-probes", action="store_true",
                          help="Skip AMP node probes and compare final outputs directly")
     compare.add_argument("--archive", action="store_true",
                          help="Keep prior delivery/ folders (creating delivery-2, etc.) instead of updating delivery/ in place")
     compare.add_argument("--amp-timeout", type=int, default=600, metavar="SECONDS",
                          help="Designer timeout per AMP export batch (5 to 3600 seconds)")
-    deliver = steps.add_parser("deliver", help="Show the verified Phase 2 script and open an output")
+    deliver = steps.add_parser("deliver", help="Show the verified target package and open an output")
     deliver.add_argument("node", nargs="?", help="Node ID to locate in the generated script")
     deliver.add_argument("--paths-only", action="store_true")
     deliver.add_argument("--case", type=Path)
@@ -155,6 +163,7 @@ def _designer(args, state_file, state):
         reprompt = bool(getattr(args, "reprompt", False))
         archive = bool(getattr(args, "archive", False))
         include_probes = bool(getattr(args, "probes", False)) and not bool(getattr(args, "fast", False))
+        target_backend = not (getattr(args, "legacy", False) or getattr(args, "probes", False))
         case = inspection / "case"
         if archive or case.exists():
             case = inspection / f"case-{uuid4().hex[:12]}"
@@ -190,6 +199,7 @@ def _designer(args, state_file, state):
                 interactive=interactive_answers,
                 event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
                 include_probes=include_probes, tool_commands=args.allow_command,
+                target_backend=target_backend,
             )
         except (OSError, ValueError) as error:
             # Preserve any App answers the user just entered so they never have to retype them,
@@ -564,6 +574,8 @@ def _compare(args, case):
     started = perf_counter()
     native = case / "native"
     manifest = verify_manifest(native)
+    if manifest.get("target_workflow_sha256") or getattr(args, "target", False):
+        return _compare_target(args, case, manifest)
     validation_seconds = perf_counter() - started
     migration = _read(case / "migration.json")
     outcome = args.outcome
@@ -817,11 +829,13 @@ def _compare(args, case):
     if result.get("phase_two_package"):
         report_lines.append("- [Phase 2 package](package/pipeline.py)")
     if first_divergence := result.get("phase_two_first_divergence"):
-        position = _report_link("Phase 2 stage", delivery / "package/pipeline.py", delivery, first_divergence["line"])
+        module = first_divergence.get("file", "pipeline.py")
+        position = _report_link("Phase 2 stage", delivery / "package" / module, delivery, first_divergence["line"])
         report_lines.append(f'- First differing Phase 2 stage output: {position}, node {first_divergence["node_id"]}, anchor {first_divergence["anchor"]}.')
     if failed_stage:
         site = f' ({failed_stage["tool"]})'
-        link = _report_link("Phase 2 failure", delivery / "package/pipeline.py", delivery, failed_stage.get("line"))
+        module = failed_stage.get("file", "pipeline.py")
+        link = _report_link("Phase 2 failure", delivery / "package" / module, delivery, failed_stage.get("line"))
         report_lines.append(f'- {link}{site}. {failed_stage["type"]}: {failed_stage.get("message", "")}')
     if coarse_artifacts:
         summary_text = _format_artifact_summary((), coarse_artifacts)
@@ -907,6 +921,84 @@ def _powershell_arg(value):
     return f"'{text}'"
 
 
+def _compare_target(args, case, manifest):
+    native = case / "native"
+    if args.outcome:
+        from .manual import attest_native
+        attest_native(native, args.outcome, failed_nodes=args.failed_node, skipped_nodes=args.skipped_node,
+                      _verified_manifest=manifest, skip_amp_probes=True)
+    elif args.failed_node or args.skipped_node:
+        raise ValueError("Node attestations require --outcome.")
+    elif not any((native / name).is_file() for name in (
+        "manual-review.json", "native-run.json", "designer-evidence.json",
+    )):
+        receipt_path = case / "designer-run.json"
+        if not receipt_path.is_file():
+            raise ValueError("No Designer run evidence. Run demo designer or record the observed outcome.")
+        receipts = _read(receipt_path)
+        if not isinstance(receipts, list) or len(receipts) != 1:
+            raise ValueError("Expected one Designer run receipt for the prepared case")
+        record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path, skip_amp_probes=True)
+    destination = case / f"target-delivery-{uuid4().hex[:12]}"
+    result = verify_target_delivery(case, destination, manifest=manifest)
+    display = [f"Designer / Target: {result['status']}", f"Designer outcome: {result['native_status']}"]
+    display.extend(f"-O{key[1:]} execution: {target['status']}" for key, target in result["targets"].items())
+    if args.node or args.anchor:
+        display.append("This comparison covers attested final sink artifacts.")
+    markdown = [
+        "# Designer and Python target comparison", "",
+        f"Overall status **{result['status']}**", "",
+        "| Tool ID | -O0 | -O2 |", "| --- | --- | --- |",
+        *(f"| {row['node_id']} | {row['targets']['o0']['status']} | {row['targets']['o2']['status']} |"
+          for row in result["sinks"]),
+        "",
+        *(f"- {reason}" for reason in result.get("reasons", [])),
+        "",
+        "[Acceptance report](acceptance.json)", "",
+    ]
+    summary = destination / "comparison-summary.md"
+    summary.write_text("\n".join(markdown), encoding="utf-8")
+    display.append(f"Comparison report: {summary}")
+    write_json(case / "presentation-result.json", {"report": result["report"], "node": args.node})
+    return {**result, "display": "\n".join(display)}, 0 if result["status"] == "match" else 1
+
+
+def _deliver_target(args, result, directory):
+    lines = [f"Designer / Target: {result['status']}", f"Acceptance report: {result['report']}"]
+    previews = []
+    for level, target in result["targets"].items():
+        if package := target.get("package"):
+            lines.append(f"-O{level[1:]} package: {package}")
+            lines.append(f"-O{level[1:]} case configuration: {target['config']}")
+            command = [
+                "python -I -X utf8", _powershell_arg(package),
+                "--config", _powershell_arg(target["config"]),
+                "--input-dir", _powershell_arg(result["input_dir"]),
+                "--output-dir", _powershell_arg(directory / level / "replay"),
+                "--as-of", _powershell_arg(result["as_of"]),
+            ]
+            lines.append("Replay recorded case: " + " ".join(command))
+    for row in result["sinks"]:
+        if args.node and row["node_id"] != args.node:
+            continue
+        lines.append(f"Alteryx output {row['node_id']}: {row['native']}")
+        for level, target in row["targets"].items():
+            if path := target.get("path"):
+                lines.append(f"-O{level[1:]} output {row['node_id']}: {path}")
+                if level == "o2" and Path(path).is_file():
+                    previews.append(Path(path))
+    if not args.paths_only and os.name == "nt":
+        preview = next((path for path in previews if path.suffix.lower() in {".csv", ".tsv", ".txt", ".xlsx", ".xlsm"}), None)
+        pipeline = directory / "o2" / "package" / "pipeline.py"
+        for path in (pipeline, preview):
+            if path and path.is_file():
+                try:
+                    os.startfile(str(path))
+                except OSError as error:
+                    lines.append(f"Could not open {path}: {error}")
+    return {**result, "display": "\n".join(lines)}, 0 if result["status"] == "match" else 1
+
+
 def _deliver(args, case):
     if not (case / "presentation-result.json").is_file():
         raise ValueError("Run demo compare first.")
@@ -914,6 +1006,9 @@ def _deliver(args, case):
     report_path = Path(selection["report"])
     result = _read(report_path)
     directory = report_path.parent
+    if result.get("verification") == "designer-target":
+        verify_target_receipt(case, result)
+        return _deliver_target(args, result, directory)
     pkg_script = directory / "package" / "pipeline.py"
     pkg_manifest = directory / "package" / "manifest.json"
     pkg_config = directory / "package" / "config.toml"
@@ -928,7 +1023,10 @@ def _deliver(args, case):
     node_id = args.node or (failure.get("node_id") if failure.get("line") else selection.get("node"))
     nodes = _read(manifest_path)["nodes"] if has_script else []
     entry = next((item for item in nodes if item["node_id"] == node_id and item.get("line")), None)
-    line = failure["line"] if not args.node and failure.get("line") else (entry["line"] if entry else None)
+    location = failure if not args.node and failure.get("line") else (entry or {})
+    line = location.get("line")
+    if module := location.get("file"):
+        script = script.with_name(module)
     output_dir = directory / "delivery-output"
     outputs = sorted((path for path in output_dir.rglob("*") if path.is_file()),
                      key=lambda path: (len(path.relative_to(output_dir).parts), path))

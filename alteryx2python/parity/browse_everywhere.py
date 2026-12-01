@@ -187,15 +187,17 @@ def _verify_browse_receipt(path, workflow, cache, workflow_hash, cache_hash):
         raise ValueError("Designer receipt failed workflow, cache, process, or time validation")
 
 
-def _capture_debug_package(workflow, ir, checkpoints):
+def _capture_debug_package(workflow, ir, checkpoints, *, as_of=None):
     from alteryx2python.generator.package_compiler import ModularPackageGenerator
 
     with TemporaryDirectory(prefix="a2p-browse-target-") as folder:
         root = Path(folder)
-        ModularPackageGenerator().generate(ir, optimization_level=0).write(root / "compiled_target")
+        artifact = ModularPackageGenerator().generate(ir, optimization_level=0)
+        artifact.write(root / "compiled_target")
         request = root / "anchors.json"
         response = root / "trace.json"
-        write_json(request, checkpoints)
+        clock_key = artifact.config_spec.python_param_names.get("__as_of__")
+        write_json(request, {"anchors": checkpoints, "as_of": as_of, "clock_key": clock_key})
         worker = """
 import json
 from pathlib import Path
@@ -207,15 +209,21 @@ from alteryx2python.parity.snapshot import frame_snapshot
 from compiled_target.io_utils import load_config
 from compiled_target.runner import run_pipeline
 
-requested = {(item["node_id"], item["anchor"]) for item in json.loads((folder / "anchors.json").read_text())}
+request = json.loads((folder / "anchors.json").read_text(encoding="utf-8"))
+requested = {(item["node_id"], item["anchor"]) for item in request["anchors"]}
 captured = {}
 
 def trace(node_id, anchor, frame):
     if (node_id, anchor) in requested:
         captured.setdefault(node_id, {"outputs": {}})["outputs"][anchor] = frame_snapshot(frame)
 
-config = load_config(input_dir=source.parent, output_dir=folder / "outputs",
-                     overrides={"runtime": {"allowed_commands": [], "use_workflow_output_paths": False}})
+runtime = {"allowed_commands": [], "use_workflow_output_paths": False}
+overrides = {"runtime": runtime}
+if request["as_of"]:
+    runtime["as_of"] = request["as_of"]
+    if request["clock_key"]:
+        overrides["parameters"] = {request["clock_key"]: request["as_of"]}
+config = load_config(input_dir=source.parent, output_dir=folder / "outputs", overrides=overrides)
 run_pipeline(config, trace_hook=trace)
 (folder / "trace.json").write_text(json.dumps({"status": "success", "nodes": captured}), encoding="utf-8")
 """

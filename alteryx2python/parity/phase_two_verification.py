@@ -46,7 +46,7 @@ def main():
             if diff["status"] != "match":
                 divergence = {
                     "node_id": node["node_id"], "anchor": anchor, "function": function.__name__,
-                    "line": node["line"], **diff,
+                    "file": node.get("file", "pipeline.py"), "line": node["line"], **diff,
                 }
                 break
         return result

@@ -16,17 +16,87 @@ def render_init_py() -> str:
     return '"""Generated native Python data pipeline package."""\n\nfrom .pipeline import transform\nfrom .runner import run_pipeline\n\n__all__ = ["transform", "run_pipeline"]\n'
 
 
+def render_io_adapters() -> dict[str, str]:
+    return {
+        "adapters/__init__.py": '"""Runtime I/O adapters for the generated workflow."""\n',
+        "adapters/base.py": textwrap.dedent('''
+            """I/O contract for workflow inputs, outputs and file operations."""
+
+            from typing import Any, Protocol
+            from pandas import DataFrame
+
+            RuntimeConfig = dict[str, Any]
+
+
+            class IOAdapter(Protocol):
+                def read_table(self, section: str, key: str, label: str) -> DataFrame: ...
+                def write_table(self, frame: DataFrame, key: str, label: str) -> str: ...
+                def list_files(self, key: str) -> DataFrame: ...
+                def read_blob(self, key: str, frame: DataFrame | None) -> DataFrame: ...
+                def run_operation(self, key: str, *args, **kwargs): ...
+            ''').lstrip(),
+        "adapters/local_fs.py": textwrap.dedent('''
+            """Local and mounted shared-drive adapter using the package's format handlers."""
+
+            class LocalFilesystemAdapter:
+                def __init__(self, read_table, write_table, operations):
+                    self.read_table = read_table
+                    self.write_table = write_table
+                    self.operations = dict(operations)
+
+                def list_files(self, key):
+                    return self.run_operation(key)
+
+                def read_blob(self, key, frame):
+                    return self.run_operation(key, frame)
+
+                def run_operation(self, key, *args, **kwargs):
+                    return self.operations[key](*args, **kwargs)
+            ''').lstrip(),
+        "adapters/fabric_onelake.py": textwrap.dedent('''
+            """OneLake interface for a Microsoft Fabric Python notebook."""
+
+
+            class FabricOneLakeAdapter:
+                def __init__(self, *, workspace, lakehouse, files_root="Files"):
+                    self.workspace = workspace
+                    self.lakehouse = lakehouse
+                    self.files_root = files_root
+
+                def read_table(self, section, key, label):
+                    raise NotImplementedError(f"Bind OneLake table {section}/{key} in the Fabric adapter.")
+
+                def write_table(self, frame, key, label):
+                    raise NotImplementedError(f"Bind OneLake output {key} in the Fabric adapter.")
+
+                def list_files(self, key):
+                    raise NotImplementedError(f"Bind OneLake file listing {key} in the Fabric adapter.")
+
+                def read_blob(self, key, frame):
+                    raise NotImplementedError(f"Bind OneLake blob {key} in the Fabric adapter.")
+
+                def run_operation(self, key, *args, **kwargs):
+                    raise NotImplementedError(f"Bind operation {key} in the Fabric adapter.")
+            ''').lstrip(),
+    }
+
+
 def render_runner_py(
     spec: ConfigSpec, io_helpers: list[str], operation_helpers: dict[str, str], *, debug_trace: bool = False,
 ) -> str:
-    imports = ["from functools import partial", "from pathlib import Path"] if spec.operations or "file_exists" in operation_helpers else []
-    relative = ["from .audit_utils import create_audit_logger", "from .pipeline import _transform"]
+    imports = ["from functools import partial"] if spec.operations or "file_exists" in operation_helpers else []
+    if imports:
+        imports.append("from pathlib import Path")
+    relative = ["from .audit_utils import create_audit_logger", "from .pipeline import _transform",
+                "from .adapters.base import IOAdapter, RuntimeConfig",
+                "from .adapters.fabric_onelake import FabricOneLakeAdapter",
+                "from .adapters.local_fs import LocalFilesystemAdapter"]
     if io_helpers:
         relative.append(f"from .io_utils import {', '.join(io_helpers)}")
     if "render_xlsx" in operation_helpers:
         relative.append("from .io_utils import resolve_output_path")
     if operation_helpers:
-        relative.append(f"from .helpers import {', '.join(operation_helpers.values())}")
+        relative.append(f"from .helpers import {', '.join(dict.fromkeys(operation_helpers.values()))}")
     imports.extend(["if __package__:", *[f"    {line}" for line in relative], "else:"])
     imports.extend(f"    {line.replace('from .', 'from ', 1)}" for line in relative)
 
@@ -43,10 +113,19 @@ def render_runner_py(
                 template = parameters.get(entry.get("parameter"), entry["template"])
                 if Path(template.partition("|||")[0]).suffix.lower() != entry["expected_suffix"]:
                     raise ValueError("Dynamic Input template must keep its configured file format")
+                input_dir = Path(entry.get("input_dir", input_dir))
+                aliases = entry.get("path_aliases")
+                if entry.get("require_frozen_paths"):
+                    for value in frame[field].dropna().unique():
+                        if isinstance(value, str) and value.strip():
+                            reference = {operation_helpers['dynamic_reference']}(value, template, entry["action"])
+                            filename = reference.partition("|||")[0]
+                            if str((input_dir / filename).resolve()) not in (aliases or {{}}):
+                                raise ValueError(f"Dynamic Input path is absent from the frozen snapshot: {{filename}}")
                 options = {{"header": None, "nrows": None, **entry["read_options"]}}
                 return {operation_helpers['dynamic']}(
-                    frame, field, template, options, entry.get("input_dir", input_dir), entry["behaviour"],
-                    action=entry["action"], path_aliases=entry.get("path_aliases"),
+                    frame, field, template, options, input_dir, entry["behaviour"],
+                    action=entry["action"], path_aliases=aliases,
                     schema_reference=entry.get("schema_reference"),
                 )
         """).strip())
@@ -88,10 +167,10 @@ def render_runner_py(
                 )
         """).strip())
 
-    trace_arg = ", *, trace_hook=None" if debug_trace else ""
+    trace_arg = ", trace_hook=None" if debug_trace else ""
     trace_call = ", trace_hook=trace_hook" if debug_trace else ""
     lines = [
-        f"def run_pipeline(config{trace_arg}):",
+        f"def run_pipeline(config: RuntimeConfig, *, adapter: IOAdapter | None = None{trace_arg}):",
         '    runtime = config.get("runtime", {})',
         '    parameters = config.get("parameters", {})',
         "    audit = create_audit_logger(config)",
@@ -140,9 +219,39 @@ def render_runner_py(
         sink = ", write_result=write_result"
     lines.extend([
         "",
+        "    if adapter is None:",
+        '        profile = config.get("profile", {})',
+        '        adapter_kind = profile.get("adapter", "local_fs")',
+        '        if adapter_kind == "fabric_onelake":',
+        '            adapter = FabricOneLakeAdapter(**profile.get("options", {}))',
+        '        elif adapter_kind != "local_fs":',
+        '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
+    ])
+    if sink:
+        lines.extend([
+            "    if adapter is not None:",
+            "        def write_result(frame, key, label):",
+            "            written_outputs[key] = adapter.write_table(frame, key, label)",
+        ])
+    lines.extend([
+        "    if adapter is None:",
+        f"        adapter = LocalFilesystemAdapter(read_table, {'write_result' if sink else 'None'}, operations)",
+    ])
+    if spec.operations or "file_exists" in operation_helpers:
+        lines.extend([
+            "    for key in operations:",
+            "        if key.startswith('directory_'):",
+            "            operations[key] = partial(adapter.list_files, key)",
+            "        elif key.startswith('blob_input_'):",
+            "            operations[key] = partial(adapter.read_blob, key)",
+            "        else:",
+            "            operations[key] = partial(adapter.run_operation, key)",
+        ])
+    lines.extend([
+        "",
         "    audit.start_pipeline(parameters=parameters)",
         "    try:",
-        f"        result = _transform(read_table, parameters, operations, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
+        f"        result = _transform(adapter.read_table, parameters, operations, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
         "    except Exception as exc:",
         "        audit.fail_pipeline(exc)",
         "        raise",
@@ -630,7 +739,7 @@ def render_io_utils_py(
 
             def _parse_config_file(path: Path) -> dict:
                 raw = path.read_bytes()
-                if path.suffix.lower() == ".json":
+                if path.suffix.lower() in {".json", ".yaml", ".yml"}:
                     return json.loads(raw.decode("utf-8-sig"))
                 return tomllib.loads(raw.decode("utf-8-sig"))
 
@@ -645,8 +754,10 @@ def render_io_utils_py(
             ) -> dict:
                 if use_workflow_output_paths and output_dir is not None:
                     raise ValueError("Choose workflow output paths or an isolated output directory")
-                default_toml = PACKAGE_DIR / "config.toml"
-                config = _parse_config_file(default_toml) if default_toml.is_file() else {
+                defaults = PACKAGE_DIR / "config.yaml"
+                if not defaults.is_file():
+                    defaults = PACKAGE_DIR / "config.toml"
+                config = _parse_config_file(defaults) if defaults.is_file() else {
                     "inputs": {}, "outputs": {}, "parameters": {},
                 }
                 config_dir = PACKAGE_DIR
@@ -1421,7 +1532,7 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
     arg_lines = [
         "def main(argv: list[str] | None = None) -> int:",
         '    parser = argparse.ArgumentParser(description="Run the migrated native Python data pipeline")',
-        '    parser.add_argument("--config", type=Path, help="Path to config.toml or config.json override")',
+        '    parser.add_argument("--config", type=Path, help="Path to JSON-compatible YAML, TOML, or JSON override")',
         '    parser.add_argument("--input-dir", type=Path)',
         '    parser.add_argument("--output-dir", type=Path)',
         '    parser.add_argument("--use-workflow-output-paths", action="store_true")',

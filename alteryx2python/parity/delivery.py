@@ -267,7 +267,8 @@ def write_phase_two_candidate(
     workflow,
     destination: Path,
     *,
-    phase_one_sha256: str,
+    phase_one_sha256: str | None = None,
+    target_workflow_sha256: str | None = None,
     log_event_ids=(),
     runtime_facts: dict | None = None,
     input_bindings: dict | None = None,
@@ -284,7 +285,10 @@ def write_phase_two_candidate(
         input_bindings=input_bindings,
         portable_staged_inputs=True,
     )
-    artifact.manifest["phase_one_sha256"] = phase_one_sha256
+    if phase_one_sha256 is not None:
+        artifact.manifest["phase_one_sha256"] = phase_one_sha256
+    if target_workflow_sha256 is not None:
+        artifact.manifest["target_workflow_sha256"] = target_workflow_sha256
     artifact.write(destination)
     return artifact
 
@@ -934,17 +938,18 @@ def _failed_stage(audit_path, nodes, pipeline_path, stderr_lines):
         return None
     matching = [node for node in nodes if node.get("function") == failed["step"] and not node.get("optimization")]
     node_ids = [node["node_id"] for node in matching]
+    module = matching[0].get("file", pipeline_path.name) if matching else pipeline_path.name
     code_line = matching[0]["line"] if matching else None
     for trace_line in reversed(stderr_lines):
         location = re.match(r'^\s*File "([^"]+)", line (\d+), in (.+)$', trace_line)
-        if location and Path(location[1]) == pipeline_path and location[3] == failed["step"]:
+        if location and Path(location[1]) == pipeline_path.with_name(module) and location[3] == failed["step"]:
             code_line = int(location[2])
             break
     return {
         "function": failed["step"], "step_index": failed["step_index"], "tool": failed["tool"],
         "type": failed["error_type"], "message": failed["error"], "node_ids": node_ids,
         **({"node_id": node_ids[0]} if len(node_ids) == 1 else {}),
-        **({"line": code_line} if code_line else {}),
+        **({"file": module, "line": code_line} if code_line else {}),
     }
 
 

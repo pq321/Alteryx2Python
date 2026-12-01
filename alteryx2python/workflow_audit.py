@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
+from alteryx2python.audit_contracts import contract_root, expression_contract_issue, node_contract_issues
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.parser import SUPPORTED_FUNCTIONS, parse_expression
 from alteryx2python.expressions.lexer import KEYWORDS, tokenize
@@ -102,13 +103,16 @@ def audit_events(workflow, context):
         context.record_diagnostic({'kind': 'audit_gap', **gap})
 
 
-def _formula_issue(expression):
+def _formula_issue(expression, engine, contracts):
     try:
         tokens = tokenize(expression)
         calls = {token.upper() for token, following in zip(tokens, tokens[1:])
                  if token.replace("_", "a").isidentifier() and following == '('}
-        if missing := sorted(calls - KEYWORDS - SUPPORTED_FUNCTIONS):
-            return {'code': 'unregistered_expression_functions', 'functions': missing}
+        missing = calls - KEYWORDS - SUPPORTED_FUNCTIONS
+        if contracts and (issue := expression_contract_issue(tokens, calls, missing, engine, contracts)):
+            return issue
+        if missing:
+            return {'code': 'unregistered_expression_functions', 'functions': sorted(missing)}
         parse_expression(expression)
     except (UnsupportedExpressionError, ValueError) as error:
         return {'code': 'expression_needs_review', 'message': str(error)}
@@ -118,14 +122,15 @@ def _formula_issue(expression):
 def _expressions(node, config):
     if node.tool_type == 'Formula':
         for index, field in enumerate(config.get('formula_fields', ())):
-            yield f'formula_fields[{index}].expression', field.get('expression')
+            if field.get('enabled', True):
+                yield f'formula_fields[{index}].expression', field.get('expression')
     for field in _EXPRESSION_FIELDS.get(node.tool_type, ()):
         if field == 'filter' and (config.get('when') or '').lower() != 'filter':
             continue
         yield field, config.get(field)
 
 
-def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_exposed=False):
+def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=False, messages_exposed=False):
     by_id = {node.node_id: node for node in workflow.nodes}
     _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
     for node in workflow.nodes:
@@ -133,9 +138,14 @@ def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_expo
         skipped = inactive or node.node_id in detour_skips or None in container_guards(node, by_id, workflow.edges)
         location = {'source': workflow.source_file, 'macro_call_path': list(call_path),
                     'node_id': node.node_id, 'tool_type': node.tool_type, 'active': not skipped}
+        if contracts:
+            for issue in node_contract_issues(node, engine, contracts):
+                yield {**location, **issue, 'impact': 'execution'}
         diagnostic_only = diagnostic_message_only(node, config, by_id, workflow.edges, exposed=messages_exposed)
         for field, expression in _expressions(node, config):
-            if isinstance(expression, str) and expression.strip() and (issue := _formula_issue(expression)):
+            if isinstance(expression, str) and expression.strip() and (
+                issue := _formula_issue(expression, engine, contracts)
+            ):
                 yield {**location, **issue, 'field': field, 'impact': 'diagnostic' if diagnostic_only else 'execution'}
         if node.tool_type in INTERFACE:
             continue
@@ -143,13 +153,19 @@ def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_expo
         if node.tool_type.startswith('Macro_'):
             reference = config.get('macro_path', '')
             try:
-                path = resolve_macro_path(reference, config.get('base_dir', Path(workflow.source_file).parent)) if reference else None
+                embedded = workflow.metadata.get('embedded_macros', {})
+                base = config.get('base_dir', Path(workflow.source_file).parent)
+                path = resolve_macro_path(reference, base, embedded) if reference else None
                 if path is None or path in parents:
                     yield {**location, 'code': 'unresolved_macro', 'reference': reference}
                 else:
-                    child = XmlWorkflowParser().parse(path)
+                    parser = XmlWorkflowParser()
+                    xml = embedded.get(str(path))
+                    child = parser.parse_xml(xml, path) if xml is not None else parser.parse(path)
+                    child.metadata['embedded_macros'] = embedded
                     exposed = messages_exposed or feeds_control_log(node, by_id, workflow.edges)
-                    yield from _inventory(child, (*call_path, node.node_id), (*parents, path), skipped, exposed)
+                    yield from _inventory(child, engine, contracts, (*call_path, node.node_id), (*parents, path),
+                                          skipped, exposed)
             except (OSError, ValueError, ET.ParseError) as error:
                 yield {**location, 'code': 'unreadable_macro', 'reference': reference, 'message': str(error)}
         elif metadata is None or metadata.execution_profile == 'unavailable':
@@ -173,16 +189,23 @@ def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_expo
             if owner.tag == 'Action' and mode not in SUPPORTED_ACTION_TYPES:
                 yield {**location, 'code': 'unsupported_action_mode', 'mode': mode}
             expression = _value(owner, 'Expression').strip().replace('{{INPUT}}', '[__action_input__]')
-            if expression and (issue := _formula_issue(expression)):
+            if expression and (issue := _formula_issue(expression, engine, contracts)):
                 yield {**location, **issue, 'field': 'RuntimeProperties/Actions/Expression'}
 
 
 def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,
                    log_event_ids=(), staged_input_preflight=False):
     from alteryx2python.generator.readable import ReadablePythonGenerator
-    from alteryx2python.runtime.executor import run_workflow_graph
+    from alteryx2python.runtime.executor import run_workflow_graph, workflow_uses_amp
 
-    original = list(_inventory(workflow))
+    engine = 'amp' if workflow_uses_amp(workflow.source_xml) else 'classic'
+    try:
+        contracts = contract_root()
+        original = list(_inventory(workflow, engine, contracts))
+    except (KeyError, OSError, ValueError) as error:
+        contracts = None
+        original = list(_inventory(workflow, engine, contracts))
+        original.append({'code': 'contract_audit_unavailable', 'message': str(error), 'active': True})
     issues = original
     prepared = None
     try:
@@ -190,8 +213,10 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
     except (KeyError, ValueError, NotImplementedError, UnsupportedExpressionError, ET.ParseError) as error:
         issues.append({'code': 'app_configuration_failed', 'message': str(error), 'active': True})
     else:
-        issues = list(_inventory(prepared))
-        issues.extend({**item, 'active': False, 'saved_only': True} for item in original if item not in issues)
+        issues = list(_inventory(prepared, engine, contracts))
+        issues.extend(({**item, 'active': False, 'saved_only': True}
+                       if item['code'] != 'contract_audit_unavailable' else item)
+                      for item in original if item not in issues)
 
     compilation = {'status': 'compiled'}
     simulated_inputs = {}

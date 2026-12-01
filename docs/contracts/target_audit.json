@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "designer_version": "2025.1.2.165",
+  "configuration_domains": {
+    "JSONParse": {
+      "Configuration/Mode": {
+        "declared": ["SingleField", "MultiField", "Flatten", "Unnest"],
+        "confidence": "static_only",
+        "contract_rule": "jsonparse_mode_resolution"
+      }
+    }
+  },
+  "file_options_implemented": {
+    "csv": {
+      "input": ["CodePage", "Delimeter", "FieldLen", "FirstRowData", "HeaderRow", "ImportLine"],
+      "output": ["CodePage", "Delimeter", "ForceQuotes", "HeaderRow", "LineEndStyle", "SuppressBlankFile", "WriteBOM"]
+    },
+    "excel": {
+      "input": ["FirstRowData", "HeaderRow", "ImportLine"],
+      "output": ["ForceQuotes", "HeaderRow", "OutputOption", "PreserveFormat", "SkipFieldNames", "SuppressBlankFile"]
+    },
+    "json": {
+      "input": ["CodePage", "ReadStructured", "SingleField"],
+      "output": ["SuppressBlankFile"]
+    },
+    "parquet": {
+      "input": [],
+      "output": ["SuppressBlankFile"]
+    },
+    "xml": {
+      "input": ["ChildValues", "OuterXML", "ParseRoot", "XmlElement"],
+      "output": []
+    },
+    "yxdb": {
+      "input": [],
+      "output": ["SaveSource", "SuppressBlankFile", "WriteCompatibleVersion"]
+    }
+  },
+  "rules": [
+    {
+      "id": "rank_classic_requires_amp",
+      "source": "core_tools_batch2",
+      "tool": "Rank",
+      "engine": "classic"
+    },
+    {
+      "id": "jsonparse_mode_resolution",
+      "source": "core_tools_batch2",
+      "tool": "JSONParse",
+      "engine": "classic",
+      "path": "Configuration/Mode",
+      "values": ["Flatten", "Unnest"],
+      "message": "Classic rejects the Flatten and Unnest modes of JSONParse."
+    },
+    {
+      "id": "control_container_activation",
+      "source": "config_resolution_order",
+      "tool": "ControlContainer",
+      "engine": "classic",
+      "message": "ControlContainer requires AMP.",
+      "confidence": "static_only"
+    },
+    {
+      "id": "classic_json_code_page",
+      "source": "file_formats",
+      "tool": "DbFileInput",
+      "engine": "classic",
+      "format": "json",
+      "path": "Configuration/FormatSpecificOptions/CodePage",
+      "missing": true
+    },
+    {
+      "id": "xml_output",
+      "source": "file_formats",
+      "tool": "DbFileOutput",
+      "format": "xml"
+    },
+    {
+      "id": "legacy_xls",
+      "source": "file_formats",
+      "tool": "DbFileInput",
+      "format": "xls"
+    },
+    {
+      "id": "legacy_xls",
+      "source": "file_formats",
+      "tool": "DbFileOutput",
+      "format": "xls"
+    }
+  ]
+}

@@ -1,8 +1,9 @@
 # CLI
 
-The CLI is a lightweight certification and debugging wrapper around the existing parser, runtime, comparison, and certification gate.
+The CLI supports workflow inspection, standalone Python compilation, and
+comparison with recorded Designer outputs.
 
-It is intentionally JSON-first:
+Certification commands are JSON-first:
 
 - every command prints a structured JSON report to stdout
 - `--log PATH` writes the same JSON report to disk
@@ -10,6 +11,45 @@ It is intentionally JSON-first:
 - mismatches exit non-zero
 - runtime or unsupported-behavior errors still produce structured JSON with error type, message, and traceback
 - failed `run` and `certify` commands include support diagnostics with failed-node context, input traces, likely cause, and suggested fix
+
+## Designer migration
+
+```powershell
+uv run alteryx2python demo inspect "E:/workflows/reconcile.yxmd"
+uv run alteryx2python demo designer
+uv run alteryx2python demo compare
+uv run alteryx2python demo deliver --paths-only
+```
+
+Inspection writes under the local Downloads folder by default. Pass
+`demo inspect --output-dir <path>` to place the inspection and its case
+under another folder, including a share. Use `demo designer --prepare-only`
+to stage the inputs and generate a candidate package before opening Designer.
+
+The default case saves the original workflow IR and stages the input files.
+The Designer run captures final outputs. Compare runs independent `-O0`
+and `-O2` packages against those artifacts. Deliver lists the accepted
+package paths, case configurations, outputs, and replay commands after
+checking the recorded hashes. Generated `config.yaml` uses JSON-compatible
+YAML and supplies package defaults. Pass `--config <file.toml>` or
+`--config <file.json>` to override them.
+
+Use [compare-browse](contracts/browse_everywhere.md) for selected output
+anchors. It uses the `-O0` trace, with targeted YXDB when cache evidence is
+incomplete. Use `demo designer --legacy` for the historical Phase 1 comparison
+or `demo designer --probes` for historical comparison with intermediate probes.
+Existing cases keep their recorded verification mode. `demo compare --target`
+can read the frozen IR from an older case and replay its final sinks.
+
+Direct acceptance covers successful, attested final file outputs. Run Command,
+email and workflow event artifacts require separate verification. Dynamic Input
+preflight traces supported upstream workflow nodes to stage the discovered
+files. Analytic Apps with Dynamic Input still require the historical path
+for supported configurations.
+
+The prepared Designer copy and both target runs share a recorded clock for
+ordinary Formula fields. Clock-dependent tools and Macro internals outside
+that binding require their own native evidence.
 
 ## Commands
 

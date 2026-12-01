@@ -1,6 +1,23 @@
 # Architecture
 
-This project follows a structure-first migration path:
+The target compiler has one front end and two optimization levels. The front
+end resolves XML, Questions, Actions and Macro boundaries before Target Python
+generation. The optimized graph carries platform-neutral operator categories,
+column declarations and Formula2 expression trees.
+
+```text
+Alteryx XML → WorkflowIR → CanonicalPlan → Python target
+                                        ├─ -O0, traceable anchors
+                                        └─ -O2, optimized delivery
+```
+
+The Python package includes `transforms.py` for calculation, `pipeline.py` for
+orchestration and `config.yaml` for bindings. The Local FS adapter owns file
+operations. The Fabric OneLake adapter defines the future integration surface.
+Native Designer evidence remains an offline input to migration verification.
+
+The older execution path is retained for reading and verifying historical
+cases. Its internal flow follows these steps:
 
 1. Parse Alteryx workflow artifacts into a canonical IR.
 2. Validate graph, anchors, configs, and support status.

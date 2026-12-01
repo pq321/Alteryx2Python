@@ -34,6 +34,7 @@ from alteryx2python.generator.package_templates import (
     render_audit_utils_py,
     render_cli_py,
     render_init_py,
+    render_io_adapters,
     render_io_utils_py,
     render_main_py,
     render_runner_py,
@@ -52,7 +53,7 @@ from alteryx2python.ir.models import NodeIR, WorkflowIR
 from alteryx2python.tools.field_contracts import INTEGER_BYTES, STRING_TYPES, field_contract
 
 
-PACKAGE_TEMPLATE_VERSION = "native-package/2.0.0"
+PACKAGE_TEMPLATE_VERSION = "native-package/3.0.0"
 
 IO_BOUNDARY_TOOLS = frozenset({
     "DbFileInput",
@@ -155,7 +156,11 @@ class _SubgraphEmitter:
         amp_engine: bool | None = None,
         debug_trace: bool = False,
     ) -> None:
+        from alteryx2python.ir.canonical import build_canonical_plan
+
         self.opt = opt
+        self.canonical_plan = build_canonical_plan(opt.workflow, opt.parameter_expressions)
+        self.operators = {operator.node_id: operator for operator in self.canonical_plan.operators}
         self.workflow = opt.workflow
         self.config_spec = config_spec
         self.delivery_profile = delivery_profile
@@ -453,9 +458,7 @@ class _SubgraphEmitter:
                 if not f_entry.get("enabled", True):
                     continue
                 target_col = str(f_entry["field"])
-                parsed = self.opt.parameter_expressions.get(
-                    (node.node_id, ("formula_fields", idx, "expression"))
-                ) or parse_expression(f_entry["expression"])
+                parsed = self.operators[node.node_id].expression("formula_fields", idx, "expression")
                 params_used |= self._collect_expr_params(parsed, param_names)
 
                 lowered = try_lower_vectorized(
@@ -499,7 +502,7 @@ class _SubgraphEmitter:
         if kind == "Filter":
             if cfg.get("unsupported_operator"):
                 raise UnsupportedLowering(f"Unsupported Filter operator: {cfg['unsupported_operator']}")
-            parsed = self.opt.parameter_expressions.get((node.node_id, ("expression",))) or parse_expression(cfg["expression"])
+            parsed = self.operators[node.node_id].expression("expression")
             params_used |= self._collect_expr_params(parsed, param_names)
             lowered = try_lower_vectorized(
                 parsed,
@@ -1147,7 +1150,7 @@ class _SubgraphEmitter:
                 raise UnsupportedLowering("GenerateRows needs a target field")
             exprs = []
             for key in ("expression_init", "expression_cond", "expression_loop"):
-                p_ast = parse_expression(cfg[key])
+                p_ast = self.operators[node.node_id].expression(key)
                 params_used |= self._collect_expr_params(p_ast, param_names)
                 exprs.append(self._scalar_expression(p_ast, param_names, static_consts))
             init_c, cond_c, loop_c = exprs
@@ -1176,7 +1179,7 @@ class _SubgraphEmitter:
             )
 
         if kind == "MultiFieldFormula":
-            p_ast = parse_expression(cfg["expression"])
+            p_ast = self.operators[node.node_id].expression("expression")
             params_used |= self._collect_expr_params(p_ast, param_names)
             flds = [str(f) for f in cfg.get("fields", [])]
             explicit = [f for f in flds if f != "*Unknown"]
@@ -1231,7 +1234,7 @@ class _SubgraphEmitter:
             from alteryx2python.tools.multirowformula import _empty_row_values, _empty_value_for, _target_field, other_rows_mode
 
             target = _target_field(cfg)
-            p_ast = parse_expression(cfg["expression"])
+            p_ast = self.operators[node.node_id].expression("expression")
             params_used |= self._collect_expr_params(p_ast, param_names)
             groups, dtype = cfg.get("group_by_fields", []), cfg.get("create_field_type", "")
             refs: dict[str, tuple[int, str]] = {}
@@ -1859,38 +1862,92 @@ class _SubgraphEmitter:
                 header_parts.append(block)
 
         stage_blocks = [code for _, _, code in self.stage_defs]
-        full_source = "\n\n".join(header_parts) + "\n\n\n" + "\n\n\n".join([*stage_blocks, "\n".join(run_lines)]) + "\n"
+        orchestration = [*stage_blocks, "\n".join(run_lines)]
+        compute_names = set()
+        if not self.is_macro:
+            compute_stages = [
+                (name, code) for name, node_ids, code in self.stage_defs
+                if all("operations" not in compiled_ops[node_id].runtime_kwargs for node_id in node_ids)
+            ]
+            compute_names = {name for name, _ in compute_stages}
+            orchestration = [code for name, _, code in self.stage_defs if name not in compute_names]
+            orchestration.append("\n".join(run_lines))
+            self.transforms_source = self._stage_module(
+                "Workflow computations over in-memory tables.", header_parts[1:], [code for _, code in compute_stages],
+            )
+            if compute_names:
+                names = ", ".join(sorted(compute_names))
+                header_parts.append(f"if __package__:\n    from .transforms import {names}\nelse:\n    from transforms import {names}")
+            header_parts[0] = '"""Workflow orchestration and in-memory entry points."""'
+        if self.is_macro:
+            # Macro wrappers appended by the parent emitter share these helper imports.
+            full_source = "\n\n".join(header_parts) + "\n\n\n" + "\n\n\n".join(orchestration) + "\n"
+        else:
+            full_source = self._stage_module("Workflow orchestration and in-memory entry points.",
+                                             header_parts[1:], orchestration)
 
         # Compute line numbers for node -> stage function mapping
-        src_lines = full_source.splitlines()
-        line_by_fn = {
-            fn_name: next((i + 1 for i, ln in enumerate(src_lines) if ln.startswith(f"def {fn_name}(")), 1)
-            for fn_name, _, _ in self.stage_defs
-        }
-        line_by_fn["run_pipeline"] = next(
-            (i + 1 for i, ln in enumerate(src_lines) if ln.startswith(f"def {entry_name}(")), 1
-        )
-        if not self.is_macro:
-            for entry in mapping_entries:
-                if entry["function"] == "run_pipeline":
-                    entry["function"] = entry_name
-            line_by_fn[entry_name] = line_by_fn["run_pipeline"]
         for entry in mapping_entries:
-            entry["line"] = line_by_fn.get(entry["function"], 1)
+            name = entry["function"]
+            if name == "run_pipeline":
+                name = entry["function"] = entry_name
+            if name in compute_names:
+                entry["file"] = "transforms.py"
+                source = self.transforms_source
+            else:
+                entry["file"] = "pipeline.py"
+                source = full_source
+            entry["line"] = next((i for i, line in enumerate(source.splitlines(), 1)
+                                  if line.startswith(f"def {name}(")), 1)
 
         if not self.is_macro:
             self.runner_source = render_runner_py(
                 self.config_spec, io_imports, self._link_operations(), debug_trace=self.debug_trace,
             )
+            full_source += (
+                '\n\ndef run_pipeline(config, **options):\n'
+                '    """Run the generated workflow with an optional I/O adapter."""\n'
+                '    if __package__:\n'
+                '        from .runner import run_pipeline as run\n'
+                '    else:\n'
+                '        from runner import run_pipeline as run\n'
+                '    return run(config, **options)\n'
+            )
         return full_source, mapping_entries
+
+    @staticmethod
+    def _stage_module(description, imports, blocks):
+        body = "\n\n\n".join(blocks)
+        used = {node.id for node in ast.walk(ast.parse(body)) if isinstance(node, ast.Name)}
+        headers = [f'"""{description}"""']
+        for source in imports:
+            tree = ast.parse(source)
+            for statement in ast.walk(tree):
+                if isinstance(statement, (ast.Import, ast.ImportFrom)):
+                    statement.names = [
+                        alias for alias in statement.names
+                        if (alias.asname or alias.name.split(".")[0]) in used
+                        or isinstance(statement, ast.ImportFrom) and statement.module == "__future__"
+                    ]
+            for statement in tree.body:
+                if isinstance(statement, ast.If):
+                    statement.body = [line for line in statement.body if line.names]
+                    statement.orelse = [line for line in statement.orelse if line.names]
+                    if not statement.body:
+                        continue
+                elif not statement.names:
+                    continue
+                headers.append(ast.unparse(statement))
+        return "\n\n".join(headers) + ("\n\n\n" + body if body else "") + "\n"
 
     def _link_operations(self) -> dict[str, str]:
         from alteryx2python.tools.delivery import run_checked_command
-        from alteryx2python.tools.dynamicinput import read_file_list
+        from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_file_list
 
         helpers = {}
         if any(key.startswith("dynamic_input_") for key in self.config_spec.operations):
             helpers["dynamic"] = self.linker.function(read_file_list)
+            helpers["dynamic_reference"] = self.linker.function(dynamic_source_reference)
         if any(key.startswith("directory_") for key in self.config_spec.operations):
             from alteryx2python.generator.native_directory import directory_frame
 
@@ -2325,12 +2382,22 @@ class ModularPackageGenerator:
                 macro_files[f"macros/{m_key}.py"] = self._render_loop_macro_module(
                     l_spec, helper_linker, delivery_profile, amp_engine, opt)
 
+        config_toml = config_spec.to_toml()
+        import tomllib
+
+        config_yaml = {
+            **tomllib.loads(config_toml),
+            "profile": {"adapter": "local_fs"},
+        }
         files: dict[str, str] = {
             "__init__.py": render_init_py(),
             "__main__.py": render_main_py(),
-            "config.toml": config_spec.to_toml(),
+            "config.toml": config_toml,
+            "config.yaml": json.dumps(config_yaml, ensure_ascii=False, indent=2) + "\n",
             "audit_utils.py": render_audit_utils_py(emitter.stage_audit),
             "pipeline.py": pipeline_py,
+            "transforms.py": emitter.transforms_source,
+            "canonical.ir.json": json.dumps(emitter.canonical_plan.to_dict(), indent=2, ensure_ascii=False) + "\n",
             "runner.py": emitter.runner_source,
             "cli.py": render_cli_py(config_spec, has_messages=emitter.has_messages),
             "io_utils.py": render_io_utils_py(
@@ -2344,6 +2411,7 @@ class ModularPackageGenerator:
                 needs_events=bool(config_spec.events),
             ),
         }
+        files.update(render_io_adapters())
 
         if helper_linker.definitions:
             files["helpers.py"] = '"""Specialized pure helper routines."""\n\n' + helper_linker.render() + "\n"
@@ -2388,6 +2456,7 @@ class ModularPackageGenerator:
                 "tool_type": prov.get("reason", "optimized"),
                 "function": target_entry["function"] if target_entry else "transform",
                 "line": target_entry["line"] if target_entry else 1,
+                "file": target_entry["file"] if target_entry else "pipeline.py",
                 "optimization": prov,
                 "outputs": [],
                 "variables": {},
@@ -2400,7 +2469,8 @@ class ModularPackageGenerator:
             "artifact_kind": "package",
             "entrypoint": "pipeline.py",
             "cli_entrypoint": "cli.py",
-            "config_file": "config.toml",
+            "config_file": "config.yaml",
+            "transforms_file": "transforms.py",
             "workflow_id": original.workflow_id,
             "source_sha256": original.source_hash,
             "generated_sha256": file_hashes["pipeline.py"],

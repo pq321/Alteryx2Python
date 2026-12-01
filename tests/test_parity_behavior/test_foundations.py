@@ -454,7 +454,7 @@ def test_run_command_preserves_windows_shell_syntax_in_standalone(tmp_path, monk
 
     monkeypatch.chdir(tmp_path)
     assert main(["demo", "inspect", str(workflow)]) == 0
-    assert main(["demo", "designer", "--prepare-only"]) == 0
+    assert main(["demo", "designer", "--prepare-only", "--legacy"]) == 0
     state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     case = Path(state["case"])
     manifest = verify_manifest(case / "native")

@@ -178,10 +178,10 @@ def test_ubs_packages_keep_host_metadata_out_of_generated_python():
                 continue
             assert re.search(r"(?i)[a-z]:[/\\]|\bbase_dir\b|expected_output_schema|OneDrive", code) is None, path
             assert "positions.index(" not in code, path
-            if path in {"pipeline.py", "helpers.py"}:
+            if path in {"pipeline.py", "transforms.py", "helpers.py"}:
                 assert not re.search(r"(?m)^import (?:ctypes|os)\b", code), path
                 assert "_sort_dictionary_key" not in code, path
-        pipeline = package.files["pipeline.py"]
+        pipeline = package.files["transforms.py"]
         if case.name.startswith("02"):
             assert "def compute_is_wash_suspect(" in pipeline
             assert "def compute_rolling_split_notional(" in pipeline
@@ -469,7 +469,7 @@ def test_multirow_reference_table_and_user_variable_and_summarize_sort(tmp_path:
     assert "EMEA" not in artifact.files["pipeline.py"]
     assert "user_unit_fee = 10" in artifact.files["config.toml"]
     # Summarize + Sort grouped into one cohesive stage function
-    assert "def summarize_by_desk(" in artifact.files["pipeline.py"]
+    assert "def summarize_by_desk(" in artifact.files["transforms.py"]
 
     pkg_dir = tmp_path / "fees_pkg"
     artifact.write(pkg_dir)
@@ -570,7 +570,7 @@ def test_reusable_and_iterative_macros_execute_standalone_and_match_phase1(tmp_p
     workflow = XmlWorkflowParser().parse(caller)
     artifact = ModularPackageGenerator().generate(workflow)
     assert "macros/bump.py" in artifact.files
-    assert artifact.files["pipeline.py"].count("run_bump(") == 2
+    assert artifact.files["transforms.py"].count("run_bump(") == 2
 
     pkg_dir = tmp_path / "macro_pkg"
     out_dir = tmp_path / "macro_out"
@@ -707,7 +707,7 @@ def test_declared_truncation_applies_when_the_same_package_receives_new_data(tmp
     workflow = XmlWorkflowParser().parse(wf_path)
 
     artifact = ModularPackageGenerator().generate(workflow)
-    assert ".str.slice(0, 3)" in artifact.source
+    assert ".str.slice(0, 3)" in artifact.files["transforms.py"]
     pkg_dir = tmp_path / "truncation_pkg"
     artifact.write(pkg_dir)
 
@@ -970,7 +970,7 @@ def test_vectorized_string_math_conditional_and_relational_operators(tmp_path: P
     ElementTree.ElementTree(root).write(wf_path, encoding="utf-8")
     workflow = XmlWorkflowParser().parse(wf_path)
     artifact = ModularPackageGenerator().generate(workflow)
-    assert "np.select" in artifact.files["pipeline.py"]
+    assert "np.select" in artifact.files["transforms.py"]
     pkg_dir = tmp_path / "ops_pkg"
     out_dir = tmp_path / "ops_out"
     artifact.write(pkg_dir)
@@ -1467,8 +1467,8 @@ def test_standalone_formula_promotes_decimal_after_append(tmp_path):
     package = tmp_path / "package"
     artifact = ModularPackageGenerator().generate(workflow)
     artifact.write(package)
-    assert "def compute_金額(" in artifact.files["pipeline.py"]
-    assert "as_formula_series" in artifact.files["pipeline.py"]
+    assert "def compute_金額(" in artifact.files["transforms.py"]
+    assert "as_formula_series" in artifact.files["transforms.py"]
     output = tmp_path / "output"
     run = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", str(package), "--output-dir", str(output)],
@@ -1506,7 +1506,7 @@ def test_native_package_formula_preserves_null_arithmetic(tmp_path):
     assert expected["label"].tolist() == ["text"] * 3
 
     artifact = ModularPackageGenerator().generate(workflow)
-    pipeline = artifact.files["pipeline.py"]
+    pipeline = artifact.files["transforms.py"]
     assert ".mask(" in pipeline
     assert "to_dict('records')" not in pipeline
     package = tmp_path / "package"
@@ -1546,7 +1546,7 @@ def test_multirow_numeric_boundaries_match_designer(tmp_path, mode):
     artifact = ModularPackageGenerator().generate(workflow)
     pipeline = artifact.files["pipeline.py"]
     if mode in {"omitted", "Empty"}:
-        assert ".shift(1, fill_value=0)" in pipeline
+        assert ".shift(1, fill_value=0)" in artifact.files["transforms.py"]
     package = tmp_path / "package"
     artifact.write(package)
     destination = tmp_path / "output"

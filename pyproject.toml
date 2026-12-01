@@ -51,3 +51,7 @@ include = ["alteryx2python*", "alteryx_runtime*"]
 
 [tool.setuptools.package-data]
 alteryx2python = ["parser/*.json", "parity/table_view/*.html", "parity/table_view/*.css", "parity/table_view/*.js"]
+
+[tool.setuptools.data-files]
+"share/alteryx2python/contracts" = ["docs/contracts/*.json"]
+"share/alteryx2python/coverage/schemas" = ["docs/coverage/schemas/*.json"]
