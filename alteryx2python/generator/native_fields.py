@@ -1,5 +1,61 @@
 """Compile declared field conversions; type dispatch belongs to the compiler."""
-from alteryx2python.tools.field_contracts import field_contract, INTEGER_BYTES, STRING_TYPES, _fixed_decimal
+from xml.etree import ElementTree as ET
+
+import pandas as pd
+
+from alteryx2python.tools.field_contracts import DEFAULT_SIZES, field_contract, INTEGER_BYTES, STRING_TYPES, _fixed_decimal, coerce_field
+
+
+def project_batch_schema(frame, fragment, replacements, order_changed):
+    for source, target in replacements:
+        fragment = fragment.replace(source, target)
+    fields = ET.fromstring("<SelectFields>" + fragment + "</SelectFields>")
+    attrs = {"field", "selected", "type", "size", "rename", "forced", "description", "input"}
+    entries = list(fields)
+    if not entries or any(
+        row.tag != "SelectField" or not row.get("field") or set(row.attrib) - attrs or len(row)
+        or row.get("selected", "True").casefold() not in {"true", "false"}
+        for row in entries
+    ):
+        raise ValueError("Invalid SelectFields batch payload")
+    fields = {row.attrib["field"]: row.attrib for row in entries}
+    if len(fields) != len(entries):
+        raise ValueError("Duplicate field definitions in SelectFields batch payload")
+    selected = {name: row for name, row in fields.items() if row.get("selected", "True").casefold() == "true"}
+    unknown = "*Unknown" in selected
+    selected.pop("*Unknown", None)
+    selected = {name: row for name, row in selected.items() if name in frame}
+    cast_only = order_changed is False and selected and all(
+        row.get("forced", "False").casefold() == "true" and not row.get("rename") for row in selected.values()
+    )
+    if unknown or cast_only:
+        order = [name for name in frame if name in selected or (unknown and name not in fields)]
+    else:
+        order = list(selected)
+    values = {}
+    type_names = {name.casefold(): name for name in DEFAULT_SIZES}
+    inherited = {field["name"]: field for field in frame.attrs.get("alteryx_schema", [])}
+    schema = []
+    for name in order:
+        row = selected.get(name, {})
+        alias = row.get("rename") or name
+        dtype, size = row.get("type"), row.get("size")
+        if dtype and dtype not in {"string", "int64", "bool"}:
+            dtype = type_names.get(dtype.casefold(), dtype)
+        if alias in values:
+            raise ValueError("Duplicate output field name in SelectFields batch payload")
+        contract = field_contract(dtype, size) if dtype else inherited.get(name)
+        if dtype and not contract:
+            raise ValueError(f"Unsupported SelectFields batch type {dtype!r}")
+        values[alias] = coerce_field(frame[name], dtype, size) if dtype else frame[name].copy()
+        if contract:
+            field = {**contract, "name": alias}
+            if "description" in row:
+                field["description"] = row["description"]
+            schema.append(field)
+    output = pd.DataFrame(values, index=frame.index)
+    output.attrs["alteryx_schema"] = schema
+    return output
 
 
 def coerce(compiler, series, dtype, size=None):

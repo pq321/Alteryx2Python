@@ -71,14 +71,20 @@ def render_runner_py(
                 program = entry["program_name"]
                 if not Path(program).is_absolute() and (input_dir / program).is_file():
                     program = str((input_dir / program).resolve())
-                work_dir = Path(runtime["command_working_dir"]) if runtime.get("command_working_dir") else input_dir / entry["working_dir"]
+                isolated = runtime.get("command_working_dir")
+                work_dir = Path(isolated) if isolated else input_dir / entry["working_dir"]
+                source_file = entry["input_file"]
+                result_file = entry["output_file"]
+                if not isolated:
+                    source_file = str(input_dir.resolve() / source_file) if source_file else ""
+                    result_file = str(input_dir.resolve() / result_file) if result_file else ""
                 kind = entry.get("write_source_kind")
                 limit = entry.get("write_source_limit", -1)
                 write_options = (kind, None if limit == -1 else limit, entry["write_source_arguments"]) if kind else None
                 return {operation_helpers['command']}(
-                    program, entry["arguments"], work_dir, frame, entry["input_file"],
-                    entry["output_file"], runtime.get("allowed_commands"),
-                    write_source_options=write_options, isolate_write_source=bool(runtime.get("command_working_dir")),
+                    program, entry["arguments"], work_dir, frame, source_file,
+                    result_file, runtime.get("allowed_commands"),
+                    write_source_options=write_options, isolate_write_source=bool(isolated),
                 )
         """).strip())
 

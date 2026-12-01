@@ -396,6 +396,9 @@ class _IROptimizer:
             list(parameter_bindings if parameter_bindings is not None else self.workflow.metadata.get("parameter_bindings", []))
         )
         self.parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] = deepcopy(dict(parameter_expressions or {}))
+        from alteryx2python.generator.wireless_questions import bind_formula_questions
+
+        bind_formula_questions(self.workflow, self.parameter_expressions, self.parameters)
         self.reusable_macros: dict[str, MacroSubgraphSpec] = {}
         self.loop_macros: dict[str, LoopMacroSpec] = {}
         self.provenance: dict[str, dict[str, Any]] = {
@@ -715,9 +718,12 @@ class _IROptimizer:
                     if kind == "batch":
                         if not control_names:
                             raise UnsupportedLowering(f"Batch macro has no ControlParam: {path.name}")
-                        from alteryx2python.generator.batch_fields import prepare_field_batch
+                        from alteryx2python.generator.batch_fields import prepare_field_batch, prepare_schema_batch
 
-                        field_batch = prepare_field_batch(parsed_child, root, static_answers, control_names)
+                        field_batch = (
+                            prepare_field_batch(parsed_child, root, static_answers, control_names)
+                            or prepare_schema_batch(parsed_child, root, static_answers, control_names)
+                        )
                         prepared_child, param_exprs, param_specs = field_batch or prepare_parameters(
                             parsed_child, static_answers, dynamic_questions=set(control_names))
                         opt_child = _IROptimizer(
@@ -865,6 +871,10 @@ class _IROptimizer:
             self.reusable_macros.update(opt_child.reusable_macros)
             self.loop_macros.update(opt_child.loop_macros)
             self._inline_standard_macro(parent, opt_child.workflow, boundary_names, str(path))
+            self.parameter_expressions.update({
+                (f"{parent.node_id}__{tool_id}", config_path): expression
+                for (tool_id, config_path), expression in opt_child.parameter_expressions.items()
+            })
 
     def _inline_standard_macro(
         self,
@@ -1321,7 +1331,7 @@ class _IROptimizer:
             outgoing.setdefault(edge.source_node_id, []).append(edge)
 
         for node in list(self.workflow.nodes):
-            if node.tool_type != "Select":
+            if node.tool_type != "Select" or node.metadata.get("batch_select_fields"):
                 continue
             inc = incoming.get(node.node_id, [])
             outs = outgoing.get(node.node_id, [])

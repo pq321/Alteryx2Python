@@ -280,7 +280,16 @@ class SourceLinker:
                                   'alteryx2python.workflow_logging', 'alteryx2python.yxdb_file',
                                   'alteryx2python.yxdb_writer')) and not (
                                       module == 'alteryx2python.generator.native_io'
-                                      and function.__name__ in {'csv_text_fields', 'read_json_table', 'read_xml_table'}
+                                      and function.__name__ in {'csv_text_fields', 'read_json_table', 'read_xml_table', 'target_read_blob_rows'}
+                                  ) and not (
+                                      module == 'alteryx2python.generator.native_directory'
+                                      and function.__name__ in {'directory_frame', '_windows_entries', '_portable_entries'}
+                                  ) and not (
+                                      module == 'alteryx2python.generator.native_fields'
+                                      and function.__name__ == 'project_batch_schema'
+                                  ) and not (
+                                      module == 'alteryx2python.generator.native_relational'
+                                      and function.__name__ == 'resolve_join_output_names'
                                   ) and not (
                                       module == 'alteryx2python.generator.native_document'
                                       and function.__name__ in {

@@ -368,6 +368,13 @@ class _SubgraphEmitter:
         params_used: set[str] = set()
 
         if kind == "Select":
+            if selection := node.metadata.get("batch_select_fields"):
+                from alteryx2python.generator.native_fields import project_batch_schema
+
+                control, replacements = selection
+                param = param_names[control]
+                kernel = self.linker.function(project_batch_schema)
+                return [f"return {kernel}({frame}, {param}, {replacements!r}, {cfg.get('order_changed')!r})"], imps, {param}, [], False, {}
             from alteryx2python.tools.select import (
                 _expected_output_columns, _normalize_select_fields, _preserves_cast_order, _projection_order,
             )
@@ -702,6 +709,8 @@ class _SubgraphEmitter:
             return lines, imps, params_used, [], False, {}
 
         if kind == "Join":
+            from alteryx2python.generator.native_relational import resolve_join_output_names
+            from alteryx2python.parser.tool_parsers.common import as_list, attributes, child
             from alteryx2python.tools.join import join_frames, join_keys
 
             left_arg, right_arg = arg_names["Left"], arg_names["Right"]
@@ -713,9 +722,19 @@ class _SubgraphEmitter:
 
             sel_fields = cfg.get("select_fields", [])
             h_join = self.linker.function(join_frames)
-            lines = [
-                f"joined_out, left_out, right_out = {h_join}({left_arg}, {right_arg}, {l_keys!r}, {r_keys!r}, {sel_fields!r}, {cfg.get('order_changed', True)!r}, {by_pos!r})"
-            ]
+            saved_select = child(child(node.config.get("raw", {}), "SelectConfiguration"), "Configuration")
+            lines = []
+            selection_arg = repr(sel_fields)
+            if saved_select and sel_fields:
+                saved_fields = as_list(child(saved_select, "SelectFields").get("SelectField"))
+                explicit_renames = tuple(attributes(field)["field"] for field in saved_fields
+                                         if {"field", "rename"} <= attributes(field).keys())
+                resolve = self.linker.function(resolve_join_output_names)
+                lines.append(f"selections = {resolve}({left_arg}.columns, {right_arg}.columns, {sel_fields!r}, {explicit_renames!r})")
+                selection_arg = "selections"
+            lines.append(
+                f"joined_out, left_out, right_out = {h_join}({left_arg}, {right_arg}, {l_keys!r}, {r_keys!r}, {selection_arg}, {cfg.get('order_changed', True)!r}, {by_pos!r})"
+            )
             result_by_anchor = {"Join": "joined_out", "Left": "left_out", "Right": "right_out"}
             lines.append("return " + ", ".join(result_by_anchor[anchor] for anchor in outputs))
             return lines, imps, params_used, [], False, {}
@@ -824,13 +843,13 @@ class _SubgraphEmitter:
         if kind == "DynamicSelect":
             from alteryx2python.tools.dynamicselect import _is_selected, _schema_row, _select_by_field_types
 
-            if cfg.get("mode") == "FieldTypes":
+            mode = cfg.get("mode") or "FieldTypes"
+            if mode == "FieldTypes":
                 selector = self.linker.function(_select_by_field_types)
                 body = [
                     f"columns = {selector}({frame}, {cfg.get('field_types', [])!r})",
-                    f"return {frame}.loc[:, columns].copy()",
                 ]
-            elif cfg.get("mode") == "Formula":
+            elif mode == "Formula":
                 expression = parse_expression(cfg.get("expression", "").replace("&&", " AND ").replace("||", " OR "))
                 params_used |= self._collect_expr_params(expression, param_names)
                 predicate = self._scalar_expression(expression, param_names, static_consts)
@@ -842,10 +861,16 @@ class _SubgraphEmitter:
                     f"    row = {schema_row}({frame}, column, position)",
                     f"    if {is_selected}({predicate}):",
                     "        columns.append(column)",
-                    f"return {frame}.loc[:, columns].copy()",
                 ]
             else:
-                raise UnsupportedLowering(f"Unsupported Dynamic Select mode: {cfg.get('mode')}")
+                raise UnsupportedLowering(f"Unsupported Dynamic Select mode: {mode}")
+            body.extend([
+                f"output = {frame}.loc[:, columns].copy()",
+                'if "alteryx_schema" in output.attrs:',
+                '    output.attrs["alteryx_schema"] = [field for field in output.attrs["alteryx_schema"]',
+                '                                    if field["name"] in columns]',
+                'return output',
+            ])
             return body, imps, params_used, [], False, {}
 
         if kind == "DynamicReplace":
@@ -920,6 +945,8 @@ class _SubgraphEmitter:
             return [f"return {h_dt}({as_of_var} or {cfg.get('now')!r}, {out_fmt!r})"], imps, params_used, [], False, {}
 
         if kind == "BlobInput":
+            if self.amp_engine and cfg.get("native_output") and str(cfg.get("modify_method", "")).casefold() == "none":
+                return ['raise ValueError("AMP Blob Input does not accept ModifyMethod=None")'], imps, params_used, [], False, {}
             return [f"return operations['blob_input_{node.node_id}']({frame if arg_names else 'None'})"], imps, params_used, ["operations"], False, {}
 
         if kind in {"Directory", "DynamicInput", "RunCommand"}:
@@ -1175,7 +1202,10 @@ class _SubgraphEmitter:
             )
             vector = try_lower_vectorized(
                 p_ast, "out", param_names=param_names, static_constants=static_consts,
-                row_references={"_CurrentField_": LoweredExpr("out[field]", True, "any")},
+                row_references={
+                    "_CurrentField_": LoweredExpr("out[field]", True, "any"),
+                    "_CurrentFieldName_": LoweredExpr("field", False, "string"),
+                },
                 link=self.linker.function,
             )
             lines.append(f"for field in ({apply_fields}):")
@@ -1188,6 +1218,7 @@ class _SubgraphEmitter:
                     "    values = []",
                     "    for row in out.to_dict('records'):",
                     '        row["_CurrentField_"] = row[field]',
+                    '        row["_CurrentFieldName_"] = field',
                     f"        values.append({expr_c})",
                     f"    out[{target}] = values",
                 ])
@@ -1660,6 +1691,13 @@ class _SubgraphEmitter:
             else:
                 body_lines = self._lower_via_registry_template(node, cfg, arg_names, eff_outputs)
                 imps, p_used, rt_kwargs, can_inline, out_kinds = set(), set(), [], False, {}
+            if bypass := node.metadata.get("batch_bypass"):
+                control, sentinel = bypass
+                param = param_names[control]
+                frame = next(iter(arg_names.values()))
+                body_lines = [f"if {param} == {sentinel!r}:", f"    return {frame}", *body_lines]
+                p_used.add(param)
+                can_inline = False
             if self.expression_needs_file_exists:
                 if self.is_macro:
                     raise UnsupportedLowering(f"{node.tool_type} #{node_id} needs a FileExists binding in a reusable macro")
@@ -1854,13 +1892,13 @@ class _SubgraphEmitter:
         if any(key.startswith("dynamic_input_") for key in self.config_spec.operations):
             helpers["dynamic"] = self.linker.function(read_file_list)
         if any(key.startswith("directory_") for key in self.config_spec.operations):
-            from alteryx2python.tools.directory import directory_frame
+            from alteryx2python.generator.native_directory import directory_frame
 
             helpers["directory"] = self.linker.function(directory_frame)
         if any(key.startswith("blob_input_") for key in self.config_spec.operations):
-            from alteryx2python.tools.blobinput import read_blob_rows
+            from alteryx2python.generator.native_io import target_read_blob_rows
 
-            helpers["blob_input"] = self.linker.function(read_blob_rows)
+            helpers["blob_input"] = self.linker.function(target_read_blob_rows)
         if self.needs_commands:
             helpers["command"] = self.linker.function(run_checked_command)
         if self.needs_file_exists:

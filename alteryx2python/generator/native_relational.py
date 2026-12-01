@@ -3,6 +3,35 @@ from alteryx2python.generator.native_fields import coerce
 from alteryx2python.generator.source_linker import UnsupportedLowering
 
 
+def resolve_join_output_names(left_columns, right_columns, fields, explicit_renames):
+    selections = {entry["source"]: entry for entry in fields}
+    keep_unknown = selections.get("*Unknown", {}).get("selected", False)
+    left_names = set()
+    for name in left_columns:
+        source = f"Left_{name}"
+        field = selections.get(source)
+        if field is None and keep_unknown:
+            left_names.add(name.casefold())
+        elif field is not None and field.get("selected", True):
+            left_names.add(field.get("rename", name).casefold())
+
+    result = []
+    unknown_right = []
+    for name in right_columns:
+        source = f"Right_{name}"
+        if source not in explicit_renames:
+            rename = source if name.casefold() in left_names else name
+            if source in selections:
+                selections[source] = {**selections[source], "rename": rename}
+            elif keep_unknown:
+                unknown_right.append({"source": source, "rename": rename, "selected": True})
+    for source, field in selections.items():
+        result.append(field)
+        if source == "*Unknown":
+            result.extend(unknown_right)
+    return result
+
+
 def lower_union_by_name(compiler, config):
     from alteryx2python.tools.union import _byname_output_columns, byname_union_options, check_byname_fields
 

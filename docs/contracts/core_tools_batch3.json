@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "designer_version": "2025.1.2.165",
+  "evidence_root": "../../reports/rea_evidence/m3_tools/batch3/",
+  "rules": [
+    {
+      "id": "blob_input_mode_and_chunk_size",
+      "tool": "BlobInput",
+      "paths": ["Configuration/ModifyMethod", "Configuration/SplitBlobs/@value", "Configuration/BlobChunkSize"],
+      "confidence": "proven",
+      "scope": "Classic and AMP filename mode and split fixtures",
+      "behavior": "Prefix and Suffix modify the basename and preserve its extension. FileName replaces the basename. Path replaces the complete path when an input field supplies it. Chunk size is in KiB. AMP rejects explicit None.",
+      "static": ["reader-findings.md", "base-0x18004e4f0.txt", "core-0x180010090.txt"],
+      "native": ["matrix-v2/binary-classic/native/designer-run.json", "matrix-v2/binary-amp/native/designer-run.json", "amp-blob-source/designer-run.json"],
+      "boundary": "AMP Path split retains the inherited input schema width. The target's TextInput Width differed in the tested fixture."
+    },
+    {
+      "id": "blob_output_filename_modes",
+      "tool": "BlobOutput",
+      "paths": ["Configuration/ModifyMethod", "Configuration/ModifyFilename_Field"],
+      "confidence": "proven",
+      "scope": "The four named modes and two extension cases in the dual-engine canvas",
+      "behavior": "Prefix and Suffix modify the stem. FileName replaces the stem and the configured extension is retained. Path uses the full field value.",
+      "static": ["reader-findings.md", "base-0x1800501d0.txt", "base-0x180179ff0.txt"],
+      "native": ["matrix-v2/binary-classic/native/designer-run.json", "matrix-v2/binary-amp/native/designer-run.json"],
+      "boundary": "Classic read path is decompiled. The AMP read or fallback entry remains unidentified."
+    },
+    {
+      "id": "run_command_workflow_relative_io",
+      "tool": "RunCommand",
+      "paths": ["Configuration/WorkingDir", "Configuration/OutputConfiguration", "Configuration/InputConfiguration"],
+      "confidence": "proven",
+      "scope": "Relative Write Source and Read Results, absolute executable and configured Windows working directory",
+      "behavior": "The workflow directory resolves the embedded file paths. WorkingDir controls the process directory. An absent WorkingDir defaults to the workflow directory.",
+      "static": ["base-0x1800defc0.txt", "core-0x18002f020.txt"],
+      "native": ["command-v2/command-classic/native/designer-run.json", "command-v2/command-amp/native/designer-run.json"]
+    },
+    {
+      "id": "dynamic_select_mode_default",
+      "tool": "DynamicSelect",
+      "paths": ["Configuration/Mode", "Configuration/FieldTypes"],
+      "confidence": "proven",
+      "scope": "Omitted Mode with an explicit FieldTypes list",
+      "behavior": "An absent Mode uses FieldTypes.",
+      "static": ["core-0x18001c5e0.txt", "reader-findings.md"],
+      "native": ["matrix-v1/data-classic/native/designer-run.json", "matrix-v1/data-amp/native/designer-run.json"]
+    },
+    {
+      "id": "directory_windows_fields",
+      "tool": "Directory",
+      "paths": ["Configuration/Directory", "Configuration/FileSpec", "Configuration/IncludeSubDirs/@value"],
+      "confidence": "proven",
+      "scope": "Windows file and recursive input fixtures",
+      "behavior": "Windows file specifications use native file matching. Returned paths, WString widths, timestamps, file size and flags follow the native schema.",
+      "static": ["base-0x180075620.txt", "e2-0x18004ce30.txt"],
+      "native": ["matrix-v1/data-classic/native/directory-select-final-draft.json", "matrix-v1/data-amp/native/directory-select-final-draft.json"]
+    }
+  ]
+}

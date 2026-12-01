@@ -6,6 +6,11 @@ over the selected 95 tools. Schema files retain the difference between values
 declared by an installed component and values seen in sample XML. An unresolved
 domain leaves schema enumeration open.
 
+The [M3.3 target calibration matrix](m33_target_calibration.csv) records grouped
+Designer comparisons against standalone `-O0` and `-O2` packages. Each row
+defines the scope of its evidence. The full configuration ledger tracks the
+remaining configurations and the separate `verify-tool` receipt gate.
+
 ## Run a fixture
 
 Run the commands from the repository root. A fixture names the XML path to vary,

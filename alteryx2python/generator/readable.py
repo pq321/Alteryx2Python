@@ -581,11 +581,16 @@ class ReadablePythonGenerator:
                 raise UnsupportedLowering(str(exc)) from exc
             parameters = config.get('_command_parameters', {})
             program, arguments, directory = [parameters.get(key, repr(config.get(key, ''))) for key in ('program_name', 'arguments', 'working_dir')]
+            source_file, result_file = (config.get(key, '') for key in ('input_file', 'output_file'))
             return [f'program = {program}',
                     'if not Path(program).is_absolute() and (input_dir / program).is_file():',
                     '    program = str((input_dir / program).resolve())',
+                    f'source_file, result_file = {source_file!r}, {result_file!r}',
+                    'if not command_working_dir:',
+                    '    source_file = str(input_dir.resolve() / source_file) if source_file else ""',
+                    '    result_file = str(input_dir.resolve() / result_file) if result_file else ""',
                     f'return {function}(program, {arguments}, command_working_dir or input_dir / ({directory}), '
-                    f'{frame}, {config.get("input_file", "")!r}, {config.get("output_file", "")!r}, allowed_commands, '
+                    f'{frame}, source_file, result_file, allowed_commands, '
                     f'write_source_options={write_options!r}, '
                     'isolate_write_source=bool(command_working_dir))']
         if kind.startswith('PortfolioComposer') or kind == 'Email':

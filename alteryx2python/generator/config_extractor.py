@@ -494,9 +494,9 @@ def extract_config(
             }
 
         elif kind == "BlobInput":
-            from alteryx2python.tools.blobinput import blob_input_options
+            from alteryx2python.generator.native_io import target_blob_input_options
 
-            spec.operations[f"blob_input_{node.node_id}"] = {"options": list(blob_input_options(cfg))}
+            spec.operations[f"blob_input_{node.node_id}"] = {"options": list(target_blob_input_options(cfg))}
 
         elif kind == "BlobOutput":
             from alteryx2python.tools.bloboutput import blob_output_options

@@ -8,6 +8,7 @@ import pandas as pd
 
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
+from alteryx2python.tools.blobinput import blob_input_options, read_blob_rows
 from alteryx2python.tools.csv_input import read_delimited_file
 from alteryx2python.tools.dbfileinput import (
     _delimiter,
@@ -57,6 +58,27 @@ def csv_text_fields(frame, field_length):
     output.attrs["alteryx_schema"] = [
         {"name": name, "type": "V_WString", "size": field_length} for name in output.columns
     ]
+    return output
+
+
+def target_blob_input_options(config):
+    method = str(config.get("modify_method") or "").strip().lower()
+    config = {**config, "modify_method": {"prefix": "prepend", "suffix": "append"}.get(method, method)}
+    if config.get("native_output") and config.get("split_blobs"):
+        chunk_size = int(config.get("blob_chunk_size") or 0)
+        if not 1 <= chunk_size <= 1_048_576:
+            raise ValueError("Blob Input chunk size must be between 1 and 1,048,576 KiB")
+    return blob_input_options(config)
+
+
+def target_read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output):
+    output = read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output)
+    if native_output:
+        for declaration in output.attrs["alteryx_schema"]:
+            if declaration["name"] == "Blob":
+                declaration["size"] = 2_147_483_647
+            elif split and declaration["name"] == "BlobNumber":
+                declaration["size"] = None
     return output
 
 
@@ -288,10 +310,8 @@ def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[
                 "return None",
             ]
         if kind == "BlobInput":
-            from alteryx2python.tools.blobinput import blob_input_options, read_blob_rows
-
-            function = compiler.linker.function(read_blob_rows)
-            parameters = ", ".join(repr(value) for value in blob_input_options(config))
+            function = compiler.linker.function(target_read_blob_rows)
+            parameters = ", ".join(repr(value) for value in target_blob_input_options(config))
             return [f"return {function}({frame}, input_dir, {parameters})"]
         if kind == "DateTimeNow":
             from alteryx2python.tools.datetimenow import FORMAT_MAP, date_time_frame

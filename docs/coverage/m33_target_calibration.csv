@@ -1,0 +1,12 @@
+batch,scope,classic_cases,amp_cases,comparison,optimization_levels,remaining_evidence
+1,CSV scan and downstream conversion,7,7,byte_exact,0;2,Heterogeneous wildcard schema metadata
+2,Grouped core preparation and parsing,31,33,exact_values,0;2,Physical schema and untested configuration combinations
+2,RegEx and DateTime,8,8,exact_values,0;2,Non-English execution and ErrorUnmatched diagnostics
+2,JSONParse and XMLParse successful branches,12,13,exact_values,0;2,Additional malformed input and locale cases
+2,JSON array expansion and object unnest,0,4,exact_values,0;2,Mixed-type Unnest columns
+3,Dynamic Rename Select Input and Directory,22,23,artifact_match,0;2,Classic Dynamic Input missing-file warning branch
+3,Blob Output naming and extension fixtures,6,6,byte_exact,0;2,AMP static reader entry point
+3,Blob Input dynamic filename variants,4,4,byte_exact,0;2,AMP split inherited TextInput string width
+3,Run Command batch PowerShell and read-only fixtures,4,4,artifact_match,0;2,Remaining display and file-format combinations
+3,Join selected left and right output names,4,4,byte_exact,0;2,Other name collision and type combinations
+3,Select Records Cleanse and Imputation,9,,exact_values,0;2,Internal anchor schema and diagnostics

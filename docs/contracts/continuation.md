@@ -131,3 +131,16 @@ locale, and option combinations retain their scoped evidence status.
 
 The full regression passed with 1,885 tests and 82.31% coverage.
 [Regression log](../../reports/rea_evidence/m3_tools/batch2/pytest-final.log)
+
+## M3.3 Batch 3 dynamic, binary and Macro tools
+
+Grouped Classic and AMP fixtures cover Dynamic Rename, Dynamic Select, Dynamic
+Input, Directory, Blob Input, Blob Output and Run Command. Select Records,
+Cleanse and Imputation each match all three archived Designer configurations
+at both target optimization levels. The compiler resolves schema-valued
+Batch Actions and scoped numbered Question connections from their structure.
+The report records the remaining implementation and evidence boundaries.
+[Batch 3 report](core_tools_batch3.md) · [Coverage matrix](../coverage/m33_target_calibration.csv)
+
+The full regression passed with 1,916 tests and 82.15% coverage.
+[Regression log](../../reports/rea_evidence/m3_tools/batch3/pytest-verified.log)
