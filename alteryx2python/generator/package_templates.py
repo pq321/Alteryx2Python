@@ -16,7 +16,9 @@ def render_init_py() -> str:
     return '"""Generated native Python data pipeline package."""\n\nfrom .pipeline import transform\nfrom .runner import run_pipeline\n\n__all__ = ["transform", "run_pipeline"]\n'
 
 
-def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers: dict[str, str]) -> str:
+def render_runner_py(
+    spec: ConfigSpec, io_helpers: list[str], operation_helpers: dict[str, str], *, debug_trace: bool = False,
+) -> str:
     imports = ["from functools import partial", "from pathlib import Path"] if spec.operations or "file_exists" in operation_helpers else []
     relative = ["from .audit_utils import create_audit_logger", "from .pipeline import _transform"]
     if io_helpers:
@@ -80,8 +82,10 @@ def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers:
                 )
         """).strip())
 
+    trace_arg = ", *, trace_hook=None" if debug_trace else ""
+    trace_call = ", trace_hook=trace_hook" if debug_trace else ""
     lines = [
-        "def run_pipeline(config):",
+        f"def run_pipeline(config{trace_arg}):",
         '    runtime = config.get("runtime", {})',
         '    parameters = config.get("parameters", {})',
         "    audit = create_audit_logger(config)",
@@ -132,7 +136,7 @@ def render_runner_py(spec: ConfigSpec, io_helpers: list[str], operation_helpers:
         "",
         "    audit.start_pipeline(parameters=parameters)",
         "    try:",
-        f"        result = _transform(read_table, parameters, operations, run_stage=audit.run_stage, audit=audit{sink})",
+        f"        result = _transform(read_table, parameters, operations, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
         "    except Exception as exc:",
         "        audit.fail_pipeline(exc)",
         "        raise",

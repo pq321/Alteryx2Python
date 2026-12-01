@@ -51,6 +51,15 @@ The first AMP and Classic runs read through the installed Designer API, and
 the limit test distinguishes a truncated cache from a complete capture.
 [Browse Everywhere contract](browse_everywhere.md)
 
+M2 uses the approved hybrid capture policy. An unchanged workflow supplies
+complete anchors through Browse Everywhere. An incomplete anchor can use a
+targeted YXDB receipt with the same exact-value comparison. Binary scalar
+decoding preserves Float, Double and FixedDecimal. Both installed engines
+matched the scalar fixture against the standalone `-O0` package. The AMP
+worker cache is attributed to its Designer process tree. The nested Macro
+fixture exposes the outer caller boundary and its downstream output. Its
+three published anchors matched. [Capture contract](browse_everywhere.md)
+
 The RegEx Tokenize case uses the installed HTML declaration for `ParseSimple`
 and `ErrorHandling`, then reads the Classic cache from the original workflow.
 Split-to-rows replaces the selected field, expands matches and emits a null

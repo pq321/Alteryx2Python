@@ -19,3 +19,10 @@ Generator scripts: gen_workflows.py (types/bulk/blob + *_expected.json), gen_big
 The expected-value tables in test_yxdb_amp.py were checked against the *_expected.json plaintext; engine-side
 conversion effects (NULL for failed conversions, '?' for non-ANSI characters in V_String, truncation of sub-second
 Time to whole seconds) are asserted as observed.
+
+`fixed-and-long-text.yxdb` is the 4,013-byte AMP Designer output of
+`reports/rea_evidence/m2_browse_everywhere/long-text-targeted/node2-anchor1.yxdb`.
+Its SHA-256 is `ec233c246494fc90b5972c096490e8147388c197a49c9b11b5b577b89abb5261`.
+The targeted probe records the actual output of Formula 2, including fixed
+String and WString, a 40,000-character V_WString, and a null row. The original
+workflow, Designer receipt, and exact comparison are in the M2 evidence folder.

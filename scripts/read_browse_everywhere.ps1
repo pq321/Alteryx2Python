@@ -34,12 +34,28 @@ $results = @(
                 }
             )
             $result.schema = $fields
-            $unsupported = @($fields | Where-Object { $_.type -cnotmatch '^(Bool|Byte|Int16|Int32|Int64|String|WString|V_String|V_WString)$' })
-            if ($unsupported.Count) { throw "Exact value extraction is unverified for $($unsupported[0].type)." }
             $counter = [SrcUtils_DotNet.DataWrapC]::new($address, $countOptions, $format)
             if (-not $counter.GetNextRecord()) { throw 'Native anchor row total is unavailable.' }
             $result.total_rows = $counter.GetFieldAsInt64(0)
             $result.stored_rows = $reader.GetNumRecords()
+            if ($result.stored_rows -ne $result.total_rows) {
+                $result.reason_code = 'DataLimitExceeded'
+                throw 'The cache contains fewer rows than the native anchor produced.'
+            }
+            $binary = @($fields | Where-Object { $_.type -in 'Blob', 'SpatialObj' })
+            if ($binary.Count) {
+                $result.reason_code = 'binary_field_requires_probe'
+                throw "Exact value extraction for $($binary[0].type) requires a targeted YXDB probe."
+            }
+            $unsupported = @($fields | Where-Object { $_.type -cnotmatch '^(Bool|Byte|Int16|Int32|Int64|String|WString|V_String|V_WString|Float|Double|FixedDecimal|Date|Time|DateTime)$' })
+            if ($unsupported.Count) {
+                $result.reason_code = 'unverified_field_type'
+                throw "Exact value extraction is unverified for $($unsupported[0].type)."
+            }
+            if ($fields.type -match '^(Float|Double|FixedDecimal|Date|Time|DateTime)$') {
+                $result.reason_code = 'raw_scalar_payload_required'
+                throw 'The cache requires binary scalar decoding for exact precision.'
+            }
             $rows = [Collections.Generic.List[object]]::new()
             $possiblyTruncated = $false
             while ($reader.GetNextRecord()) {
@@ -62,9 +78,12 @@ $results = @(
                 $rows.Add($row)
             }
             if ($rows.Count -ne $result.total_rows -or $rows.Count -ne $result.stored_rows) {
-                throw 'The cache contains fewer rows than the native anchor produced.'
+                throw 'Decoded records disagree with the cache row counts.'
             }
-            if ($possiblyTruncated) { throw 'Designer display rules identify potentially truncated text.' }
+            if ($possiblyTruncated) {
+                $result.reason_code = 'field_truncated_in_cache'
+                throw 'The cache contains text with the Designer truncation marker.'
+            }
             $result.rows = $rows.ToArray()
             $result.status = 'readable'
         } catch {

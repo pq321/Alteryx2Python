@@ -31,6 +31,17 @@ BIG_SAMPLE = Path(r"E:\tmp\amp_probe\yx\big_out.yxdb")
 BIG_EXPECTED = Path(r"E:\tmp\amp_probe\yx\big_expected.json")
 
 
+def test_native_fixed_width_strings_and_indirect_unicode():
+    schema, rows = amp.read_amp_yxdb(FIXTURES / "fixed-and-long-text.yxdb")
+    columns = {field["name"]: index for index, field in enumerate(schema)}
+    assert schema[columns["String"]]["type"] == "String"
+    assert schema[columns["WString"]]["type"] == "WString"
+    assert rows[0][columns["String"]] == "latin"
+    assert rows[0][columns["WString"]] == "日本語"
+    assert rows[0][columns["V_WString"]] == "日本語" + "x" * 39997
+    assert all(rows[1][columns[name]] is None for name in ("String", "WString", "V_WString"))
+
+
 def _csv_rows(path: Path) -> list[list[str]]:
     with path.open(encoding="utf-8", newline="") as stream:
         return list(csv.reader(stream))[1:]

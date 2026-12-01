@@ -127,11 +127,9 @@ TYPE_TAGS = {
 # (tests/test_yxdb_amp/fixtures, produced by Designer 2025.1.2 on 2026-12-01).
 VERIFIED_TYPES = frozenset({
     "V_String", "V_WString", "Blob", "Byte", "Int16", "Int32", "Int64", "Float", "Double",
-    "FixedDecimal", "Date", "DateTime", "Time", "Bool",
+    "FixedDecimal", "Date", "DateTime", "Time", "Bool", "String", "WString",
 })
-# Column types implemented from disassembly but not yet confirmed by a sample: the fixed-width
-# Alteryx string types are assumed to be stored like V_String (the e2 engine has no fixed strings).
-UNVERIFIED_TYPES = frozenset({"String", "WString"})
+UNVERIFIED_TYPES = frozenset()
 
 _EDN_EPOCH = datetime(1899, 12, 30)   # SRC YMD::SetFromEdn day number epoch (hypothesis, see docs)
 

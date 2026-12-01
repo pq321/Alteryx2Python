@@ -212,7 +212,8 @@ Layer 3: 可插拔真值采集与验证层 (alteryx2python/parity/capture_provid
    - 为 Native Python Backend 新增编译期 `-O0` 调试追踪模式（关闭跨节点融合，允许注入可选 `trace_hook(node_id, anchor, df)`），让 `compare-browse` 与主对比流程**直接对比 `Designer ↔ Target Python Backend`**（同时暂时保留对历史 Phase 1 测试的兼容开关）。
 
 **验收 Gate**：
-- 原始未改动的 `.yxmd`（Classic 与 AMP 各一条，覆盖全标量类型 + `Null` + 长字符串 + `Blob` + `ControlContainer` + 嵌套 Macro）跑一次，零注入节点、零二次导出，全部已执行输出锚点与 Target Python Backend (`-O0`) 100% 匹配；
+- 原始未改动的 `.yxmd` 在 Classic 与 AMP 各跑一次。缓存完整的输出锚点零注入、零二次导出，与 Target Python Backend (`-O0`) 精确匹配。分别验证标量、空值、长文本、二进制字段、AMP ControlContainer 和嵌套 Macro 的采集边界。
+- 缓存被截断、被跳过或字段读取无法保证无损时，列出 `incomplete` 锚点。仅为这些锚点定向补采 YXDB，经纯 Python 读取后仍须精确匹配。嵌套 Macro 的内部锚点若未发布到缓存，记录原生产物的可见边界。
 - 超过每锚点上限（>1 MB）的大表用例准确检出 `DataLimitExceeded` → 报告 `incomplete` → 通过 `TargetedProbeCapture` + `yxdb_amp.py` 补全并通过验证；
 - 全量 `pytest` 通过，更新 `docs/contracts/browse_everywhere.md` 与 `docs/contracts/continuation.md`。
 
@@ -240,6 +241,8 @@ Layer 3: 可插拔真值采集与验证层 (alteryx2python/parity/capture_provid
 - `expression_semantics.json` 全部矩阵在 Target Python Backend (`-O0` & `-O2`) 100% 匹配 Designer 黄金夹具，全量 `pytest` 通过。
 
 #### M3.2 通用文件格式与 I/O 契约（`FileFormat` + `FormatSpecificOptions`）
+
+- 将 M2 标量样本发现的 `DbFileOutput FileFormat=19` 目标端限制纳入 YXDB 写出契约。
 
 **目标**：用 REA 完整提取 `AyxData.dll` / `SrcLib.dll` / `SrcDataWrap2.dll` 的格式注册表与选项读取规则，一次性解决 CSV / TSV / TXT / XLSX / XLSM / XLS / YXDB / JSON / XML 的读写选项、默认值、编码与通配符路径问题，并抽象为清晰的 `IOAdapter` 契约。
 

@@ -192,12 +192,12 @@ def cell_comparison_key(cell: dict[str, Any], *, profile: str = "behavioral", no
 
 def _row_key(row, profile):
     return tuple(
-        cell_comparison_key(cell, profile=profile, normalize_float=True) for cell in row
+        cell_comparison_key(cell, profile=profile, normalize_float=profile != "exact_values") for cell in row
     )
 
 
 def _equal_cell(left: dict[str, Any], right: dict[str, Any], profile: str) -> bool:
-    if profile != "strict" and left.get("kind") == right.get("kind") == "float" and left != right:
+    if profile not in {"strict", "exact_values"} and left.get("kind") == right.get("kind") == "float" and left != right:
         return math.isclose(float.fromhex(left["value"]), float.fromhex(right["value"]),
                             rel_tol=FLOAT_TOLERANCE, abs_tol=FLOAT_TOLERANCE)
     return left == right or (

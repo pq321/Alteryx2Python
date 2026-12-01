@@ -152,6 +152,7 @@ class _SubgraphEmitter:
         is_macro: bool = False,
         runtime_facts: dict[str, Any] | None = None,
         amp_engine: bool = False,
+        debug_trace: bool = False,
     ) -> None:
         self.opt = opt
         self.workflow = opt.workflow
@@ -160,6 +161,10 @@ class _SubgraphEmitter:
         self.linker = helper_linker if helper_linker is not None else SourceLinker()
         self.is_macro = is_macro
         self.amp_engine = amp_engine
+        self.debug_trace = debug_trace
+        self.trace_anchor_aliases = {node.node_id: node.metadata["trace_anchor_aliases"]
+                                     for node in self.workflow.nodes
+                                     if debug_trace and node.metadata.get("trace_anchor_aliases")}
         self.runtime_facts: dict[str, Any] = runtime_facts or {}
         self.pipeline_imports: set[str] = {"from __future__ import annotations", "import pandas as pd"}
         self.stage_defs: list[tuple[str, list[str], str]] = []  # (func_name, source_node_ids, code)
@@ -507,6 +512,15 @@ class _SubgraphEmitter:
                 return lines, imps, params_used, [], True, dict(in_kinds)
             lines.append(f"return {frame}.loc[mask].copy(), {frame}.loc[~mask].copy()")
             return lines, imps, params_used, [], False, dict(in_kinds)
+
+        if kind == "BlobConvert" and cfg.get("to_blob") and cfg.get("mode", "").upper() == "HEX":
+            field = cfg["field"]
+            lines = [
+                f"out = {frame}.copy()",
+                f"out[{field!r}] = [None if pd.isna(value) else bytes.fromhex(str(value)) for value in out[{field!r}]]",
+                "return out",
+            ]
+            return lines, imps, params_used, [], True, {}
 
         if kind in {"Sort", "DataCleansing"}:
             from alteryx2python.generator.native_tabular import lower_tabular
@@ -1465,6 +1479,7 @@ class _SubgraphEmitter:
                     orchestration_lines.append(f"    {var_name} = read_input_table(config, {in_key!r})")
                 else:
                     orchestration_lines.append(f"    {var_name} = read_table('inputs', {in_key!r}, {tool_lbl!r})")
+                orchestration_lines.extend(self._trace_lines(node_id, ("Output",), (var_name,)))
                 mapping_entries.append({
                     "node_id": node_id,
                     "source_tool_id": node.source_tool_id,
@@ -1485,6 +1500,7 @@ class _SubgraphEmitter:
                     orchestration_lines.append(f"    {var_name} = read_reference_table(config, {ref_key!r})")
                 else:
                     orchestration_lines.append(f"    {var_name} = read_table('references', {ref_key!r}, {tool_lbl!r})")
+                orchestration_lines.extend(self._trace_lines(node_id, ("Output",), (var_name,)))
                 ref_dtypes = self.config_spec.references[ref_key].get("dtypes", {})
                 self.column_kinds_by_var[var_name] = {
                     col: ("numeric" if dt in {"int64", "Int64", "float64"} else ("bool" if dt in {"bool", "boolean"} else "string" if dt == "string" else "any"))
@@ -1575,7 +1591,10 @@ class _SubgraphEmitter:
 
             consumed = consumed_by_node.get(node_id, set())
             # For Filter / Unique / Join / BlockUntilDone, only return anchors actually consumed (unless terminal!)
-            if consumed and node.tool_type in {"Filter", "Unique", "Join", "BlockUntilDone"}:
+            if self.debug_trace:
+                consumed = set(all_outputs)
+                eff_outputs = all_outputs
+            elif consumed and node.tool_type in {"Filter", "Unique", "Join", "BlockUntilDone"}:
                 eff_outputs = tuple(a for a in all_outputs if a in consumed)
             elif not consumed and node.tool_type in {"Filter", "Unique"}:
                 eff_outputs = ("True" if node.tool_type == "Filter" else "Unique",)
@@ -1662,12 +1681,14 @@ class _SubgraphEmitter:
         error_check = ["    if workflow_errors:", "        raise workflow_errors[0]"] if has_deferred_errors else []
         if not self.is_macro:
             has_sinks = "write_output_table" in used_io_helpers
+            trace_arg = ", trace_hook=None" if self.debug_trace else ""
+            trace_call = ", trace_hook=trace_hook" if self.debug_trace else ""
             run_lines = [
                 "def _call_stage(func, /, *args, **kwargs):",
                 "    return func(*args, **kwargs)",
                 "",
                 "",
-                "def _transform(read_table, params, operations, *, run_stage=_call_stage, audit=None, write_result=None):",
+                f"def _transform(read_table, params, operations, *, run_stage=_call_stage, audit=None, write_result=None{trace_arg}):",
                 *(["    results = {}"] if has_sinks else []),
                 *error_setup,
                 *orchestration_lines,
@@ -1682,14 +1703,14 @@ class _SubgraphEmitter:
             run_lines += [
                 "",
                 "",
-                "def transform(tables, *, parameters=None, references=None, operations=None):",
+                f"def transform(tables, *, parameters=None, references=None, operations=None{trace_arg}):",
                 '    """Apply workflow rules to in-memory tables and return the final result."""',
                 '    sources = {"inputs": tables, "references": references or {}}',
                 "",
                 "    def read_table(section, key, _label):",
                 "        return sources[section][key]",
                 "",
-                "    results = _transform(read_table, parameters or {}, operations or {})",
+                f"    results = _transform(read_table, parameters or {{}}, operations or {{}}{trace_call})",
                 f"    return {return_expr}",
             ]
             io_block = ""
@@ -1771,7 +1792,9 @@ class _SubgraphEmitter:
             entry["line"] = line_by_fn.get(entry["function"], 1)
 
         if not self.is_macro:
-            self.runner_source = render_runner_py(self.config_spec, io_imports, self._link_operations())
+            self.runner_source = render_runner_py(
+                self.config_spec, io_imports, self._link_operations(), debug_trace=self.debug_trace,
+            )
         return full_source, mapping_entries
 
     def _link_operations(self) -> dict[str, str]:
@@ -1901,7 +1924,7 @@ class _SubgraphEmitter:
 
             # Keep branching, guarded, and I/O stages explicit. Combine compatible
             # operations along a single-consumer stream in their original order.
-            while idx < len(raw_orchestration) and raw_orchestration[idx].startswith("    __OP__:"):
+            while not self.debug_trace and idx < len(raw_orchestration) and raw_orchestration[idx].startswith("    __OP__:"):
                 next_id = raw_orchestration[idx].split(":", 1)[1]
                 cand = compiled_ops[next_id]
                 prev = group[-1]
@@ -2064,9 +2087,11 @@ class _SubgraphEmitter:
             call_expr = f"run_stage({op.func_name}{arg_tail})"
         lhs = ", ".join(op.output_vars)
         stmt = f"{lhs} = {call_expr}" if lhs else call_expr
+        traces = self._trace_lines(op.node_id, op.output_anchors, op.output_vars)
         if not op.guards:
-            return [f"    {stmt}"]
+            return [f"    {stmt}", *traces]
         lines = [f"    if {' and '.join(op.guards)}:", f"        {stmt}"]
+        lines.extend("    " + line for line in traces)
         if op.output_vars or not self.is_macro:
             lines.append("    else:")
             if not self.is_macro:
@@ -2077,6 +2102,18 @@ class _SubgraphEmitter:
                 for v in op.output_vars:
                     lines.append(f"        {v} = {fallback_src}.iloc[:0].copy()" if fallback_src else f"        {v} = pd.DataFrame()")
         return lines
+
+    def _trace_lines(self, node_id, anchors, variables) -> list[str]:
+        if not self.debug_trace or not anchors:
+            return []
+        frames = dict(zip(anchors, variables))
+        return [
+            "    if trace_hook is not None:",
+            *(f"        trace_hook({node_id!r}, {anchor!r}, {variable})"
+              for anchor, variable in frames.items()),
+            *(f"        trace_hook({caller!r}, {output!r}, {frames[anchor]})"
+              for anchor, caller, output in self.trace_anchor_aliases.get(node_id, ()) if anchor in frames),
+        ]
 
 
 class ModularPackageGenerator:
@@ -2094,10 +2131,13 @@ class ModularPackageGenerator:
         input_bindings: dict[str, str] | None = None,
         runtime_facts: dict[str, Any] | None = None,
         portable_staged_inputs: bool = False,
+        optimization_level: int = 2,
     ) -> PackageArtifact:
         log_event_ids = tuple(log_event_ids)
         original = deepcopy(workflow)
 
+        if optimization_level not in {0, 2}:
+            raise ValueError("Target optimization level must be 0 or 2")
         if parameter_mode != "dynamic":
             raise UnsupportedLowering("Phase 2 packages require dynamic parameter bindings")
         if workflow.metadata.get("configuration_applied"):
@@ -2143,6 +2183,7 @@ class ModularPackageGenerator:
             parameter_bindings=prepared.metadata.get("parameter_bindings", []),
             parameter_expressions=param_exprs,
             runtime_facts=runtime_facts,
+            preserve_anchors=optimization_level == 0,
         )
 
         return self._emit_package(
@@ -2151,6 +2192,7 @@ class ModularPackageGenerator:
             delivery_profile=delivery_profile,
             log_event_ids=log_event_ids,
             runtime_facts=runtime_facts,
+            debug_trace=optimization_level == 0,
         )
 
     def _emit_package(
@@ -2161,6 +2203,7 @@ class ModularPackageGenerator:
         delivery_profile: str | None,
         log_event_ids: tuple[str, ...],
         runtime_facts: dict[str, Any] | None = None,
+        debug_trace: bool = False,
     ) -> PackageArtifact:
         config_spec = extract_config(
             opt,
@@ -2180,6 +2223,7 @@ class ModularPackageGenerator:
             helper_linker=helper_linker,
             runtime_facts=runtime_facts,
             amp_engine=amp_engine,
+            debug_trace=debug_trace,
         )
         pipeline_py, node_mappings = emitter.compile_pipeline()
 

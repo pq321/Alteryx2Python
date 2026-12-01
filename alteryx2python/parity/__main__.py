@@ -98,12 +98,17 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--output-dir", type=Path, required=True)
     amp_export = commands.add_parser("prepare-amp-export", help="Prepare a Designer workflow to export AMP probes as classic YXDB")
     amp_export.add_argument("directories", nargs="+", type=Path)
-    browse = commands.add_parser("compare-browse", help="Compare existing Designer Browse Everywhere anchors with Phase 1")
+    browse = commands.add_parser("compare-browse", help="Compare Designer Browse Everywhere anchors with a Python -O0 package")
     browse.add_argument("workflow", type=Path)
     browse.add_argument("cache", type=Path)
     browse.add_argument("--install-bin", required=True, type=Path)
     browse.add_argument("--anchor", action="append", required=True, metavar="ID:ANCHOR")
     browse.add_argument("--output", required=True, type=Path)
+    browse_probes = browse.add_mutually_exclusive_group()
+    browse_probes.add_argument("--probe-directory", type=Path, help="Use verified native YXDB probes for incomplete anchors")
+    browse_probes.add_argument("--prepare-probes", type=Path, help="Prepare a Designer case for incomplete anchors only")
+    browse.add_argument("--designer-receipt", type=Path, help="Verify cache ownership against a Designer run receipt")
+    browse.add_argument("--phase-one", action="store_true", help="Replay the legacy Phase 1 interpreter")
     scope = commands.add_parser("phase-one-scope", help="Report the selected palette and runtime profiles")
     scope.add_argument("--output", type=Path, required=True)
     scope.add_argument("--samples", type=Path, help="Scan an installed Designer sample directory for configured fixtures")
@@ -208,8 +213,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare-browse":
             from .browse_everywhere import compare_browse
 
-            result = compare_browse(args.workflow, args.cache, args.install_bin, args.anchor, args.output)
-            print(json.dumps({"status": result["status"], "report": str(args.output.resolve())}))
+            result = compare_browse(args.workflow, args.cache, args.install_bin, args.anchor, args.output,
+                                    phase_one=args.phase_one, probe_directory=args.probe_directory,
+                                    designer_receipt=args.designer_receipt)
+            summary = {"status": result["status"], "report": str(args.output.resolve())}
+            if args.prepare_probes is not None and result["probe_targets"]:
+                if args.prepare_probes.exists():
+                    raise ValueError("Targeted probes require a fresh output directory")
+                manifest = prepare(args.workflow, args.prepare_probes, include_probes=False,
+                                   probe_targets=tuple(result["probe_targets"]), capture_reference=False)
+                plan = args.prepare_probes / "designer-plan.json"
+                write_json(plan, [{"status": "ready",
+                                   "workflow": str(instrumented_path(args.prepare_probes, manifest).resolve()),
+                                   "run_dir": str(args.prepare_probes.resolve())}])
+                summary["probe_plan"] = str(plan.resolve())
+            print(json.dumps(summary))
             return int(result["status"] != "match")
         if args.command == "phase-one-plan":
             from .matrix import prepare_sample_matrix

@@ -10,6 +10,7 @@ param(
     [ValidateSet('auto', 'wand', 'options')][string]$AppLaunch = 'auto',
     [switch]$ManualAppInputs,
     [switch]$UseAppDefaults,
+    [switch]$CaptureBrowseCache,
     [Parameter(DontShow)][switch]$Worker
 )
 
@@ -1648,6 +1649,64 @@ function Test-RenderFolders($Case) {
     return $true
 }
 
+function Add-BrowseWorkers($Owners) {
+    $processes = Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId
+    do {
+        $added = $false
+        foreach ($process in $processes) {
+            if ($Owners.Contains([int]$process.ParentProcessId) -and $Owners.Add([int]$process.ProcessId)) {
+                $added = $true
+            }
+        }
+    } while ($added)
+}
+
+function Save-RunBrowseCache($Case, [datetime]$Started, [string]$WorkflowHash, $Owners) {
+    $finished = [DateTime]::UtcNow
+    $roots = @([IO.Path]::GetTempPath(), (Join-Path ([IO.Path]::GetTempPath()) 'Alteryx'))
+    $caches = @(foreach ($root in $roots) {
+        Get-ChildItem -LiteralPath $root -Filter 'Engine_*' -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.CreationTimeUtc -ge $Started } |
+            ForEach-Object {
+                Get-ChildItem -LiteralPath $_.FullName -Filter 'Engine_*.yxbe*' -File -Recurse |
+                    Where-Object { $_.CreationTimeUtc -ge $Started -and $_.CreationTimeUtc -le $finished -and
+                        $_.Extension -in '.yxbe', '.yxbe2' -and $_.Name -match '^Engine_(\d+)_' -and
+                        $Owners.Contains([int]$Matches[1]) }
+            }
+    })
+    if (-not $caches.Count) {
+        return @{ status = 'incomplete'; reason = 'No new cache from the Designer process tree.' }
+    }
+    try {
+        if ((Get-FileHash -LiteralPath $Case.path -Algorithm SHA256).Hash -ne $WorkflowHash) {
+            throw 'Workflow changed during capture.'
+        }
+        $files = @(foreach ($cache in $caches) {
+            $destination = Join-Path $Case.folder ("browse-" + [guid]::NewGuid().ToString('N') + $cache.Extension)
+            $digest = (Get-FileHash -LiteralPath $cache.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::Copy($cache.FullName, $destination)
+            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $digest -or
+                (Get-FileHash -LiteralPath $cache.FullName -Algorithm SHA256).Hash -ne $digest) {
+                throw 'Cache changed during capture.'
+            }
+            @{
+                status = 'designer_captured'; path = [IO.Path]::GetFileName($destination)
+                cache_sha256 = $digest; workflow_sha256 = $WorkflowHash
+                run_started_utc = $Started.ToString('o'); run_finished_utc = $finished.ToString('o')
+                cache_created_utc = $cache.CreationTimeUtc.ToString('o')
+                designer_pid = $script:sessionId
+                cache_pid = [int]($cache.Name.Split('_')[1])
+            }
+        })
+        return @{
+            status = 'designer_captured'; files = $files
+            process_tree_pids = @($Owners)
+        }
+    } catch {
+        return @{ status = 'incomplete'; reason = $_.Exception.Message }
+    }
+}
+
 function Run-Case($Case) {
     if ($Case.app -and -not $Case.numeric -and -not $ManualAppInputs -and
         -not $Case.remainingDefaults -and -not $Case.useDefaults -and
@@ -1670,6 +1729,11 @@ function Run-Case($Case) {
     $name = [IO.Path]::GetFileName($Case.path)
     Open-WorkflowInSession $Case.path
     $handle = $script:sessionHandle
+    $workflowHash = if ($CaptureBrowseCache) {
+        (Get-FileHash -LiteralPath $Case.path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $cacheOwners = [Collections.Generic.HashSet[int]]::new()
+    [void]$cacheOwners.Add([int]$script:sessionId)
     $before = [DateTime]::UtcNow
     Set-DesignerStage "click Run for $name"
     if (-not (Get-SessionWindow).MainWindowTitle.EndsWith($name, [StringComparison]::OrdinalIgnoreCase)) {
@@ -1682,6 +1746,7 @@ function Run-Case($Case) {
     }
     Set-DesignerStage "wait for $name outputs" $TimeoutSeconds
     $complete = Wait-For {
+        if ($CaptureBrowseCache) { Add-BrowseWorkers $cacheOwners }
         $missing = @($Case.artifacts | Where-Object {
             $item = Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue
             -not $item -or $item.Length -le 0 -or $item.LastWriteTimeUtc -lt $before.AddSeconds(-1)
@@ -1701,6 +1766,11 @@ function Run-Case($Case) {
     $capture = Join-Path $Case.folder 'designer-result.png'
     try { [DesignerMouse]::Save($handle, $capture) }
     catch { $capture = $null }
+    $browse = if ($CaptureBrowseCache -and $idle -and $complete) {
+        Save-RunBrowseCache $Case $before $workflowHash $cacheOwners
+    } elseif ($CaptureBrowseCache) {
+        @{ status = 'incomplete'; reason = 'Designer did not finish with all declared outputs.' }
+    }
     $closeError = $null
     if ($idle) {
         try { Close-ManagedWorkflow $name }
@@ -1716,6 +1786,7 @@ function Run-Case($Case) {
         output_files = @($Case.artifacts | Where-Object { Test-Path -LiteralPath $_ }) + @(Get-RenderWorkbooks $Case | ForEach-Object FullName)
         expected_output_count = $Case.artifacts.Count
         screenshot = $capture
+        browse_cache = $browse
     }
 }
 

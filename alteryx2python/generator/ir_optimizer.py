@@ -379,6 +379,7 @@ class _IROptimizer:
         macro_stack: tuple[str, ...] = (),
         macro_keys: set[str] | None = None,
         runtime_facts: dict[str, Any] | None = None,
+        preserve_anchors: bool = False,
     ) -> None:
         from alteryx2python.runtime.app_config import prepare_workflow
         from alteryx2python.runtime.variables import bind_workflow_variables
@@ -404,6 +405,7 @@ class _IROptimizer:
         self._macro_stack = macro_stack
         self._macro_keys = set() if macro_keys is None else macro_keys
         self.runtime_facts: dict[str, Any] = runtime_facts or {}
+        self.preserve_anchors = preserve_anchors
 
     def _record_elimination(self, old_id: str, target_id: str | None, status: str, reason: str) -> None:
         for src_id, info in self.provenance.items():
@@ -426,16 +428,19 @@ class _IROptimizer:
         self._classify_and_process_macros()
         self._prune_static_detours()
         self._bind_static_replacements()
-        self._fold_single_row_parameter_tables()
-        for _ in range(4):
-            changed = False
-            changed |= self._prune_noop_and_dead_branches()
-            changed |= self._collapse_count_fallbacks()
-            changed |= self._fuse_select_chains()
-            changed |= self._fuse_formulas()
-            changed |= self._prune_dead_columns()
-            if not changed:
-                break
+        if self.preserve_anchors:
+            self._prune_noop_and_dead_branches()
+        else:
+            self._fold_single_row_parameter_tables()
+            for _ in range(4):
+                changed = False
+                changed |= self._prune_noop_and_dead_branches()
+                changed |= self._collapse_count_fallbacks()
+                changed |= self._fuse_select_chains()
+                changed |= self._fuse_formulas()
+                changed |= self._prune_dead_columns()
+                if not changed:
+                    break
         _rebuild_edge_lists(self.workflow)
         self.workflow.metadata["parameter_bindings"] = self.parameter_bindings
         return OptimizationResult(
@@ -721,6 +726,7 @@ class _IROptimizer:
                             parameter_expressions=param_exprs,
                             macro_stack=(*self._macro_stack, str(path)),
                             macro_keys=used_keys,
+                            preserve_anchors=self.preserve_anchors,
                         ).run()
                         self.reusable_macros.update(opt_child.reusable_macros)
                         self.loop_macros.update(opt_child.loop_macros)
@@ -761,6 +767,7 @@ class _IROptimizer:
                             prepared_child,
                             macro_stack=(*self._macro_stack, str(path)),
                             macro_keys=used_keys,
+                            preserve_anchors=self.preserve_anchors,
                         ).run()
                         self.reusable_macros.update(opt_child.reusable_macros)
                         self.loop_macros.update(opt_child.loop_macros)
@@ -812,6 +819,7 @@ class _IROptimizer:
                             parameter_expressions=param_exprs,
                             macro_stack=(*self._macro_stack, str(path)),
                             macro_keys=used_keys,
+                            preserve_anchors=self.preserve_anchors,
                         ).run()
                         macro_key = allocate_key(path.stem)
                         self.reusable_macros.update(opt_child.reusable_macros)
@@ -852,6 +860,7 @@ class _IROptimizer:
                 prepared_child,
                 macro_stack=(*self._macro_stack, str(path)),
                 macro_keys=used_keys,
+                preserve_anchors=self.preserve_anchors,
             ).run()
             self.reusable_macros.update(opt_child.reusable_macros)
             self.loop_macros.update(opt_child.loop_macros)
@@ -916,6 +925,14 @@ class _IROptimizer:
                 continue
             cloned = deepcopy(node)
             cloned.node_id = prefix + node.node_id
+            if self.preserve_anchors:
+                aliases = [(anchor, prefix + caller, output) for anchor, caller, output
+                           in cloned.metadata.get("trace_anchor_aliases", ())]
+                aliases.extend((anchor, parent.node_id, output)
+                               for output, (producer, anchor) in output_source_map.items()
+                               if producer == cloned.node_id)
+                if aliases:
+                    cloned.metadata["trace_anchor_aliases"] = aliases
             if first_inlined_id is None:
                 first_inlined_id = cloned.node_id
             cfg = _norm_cfg(cloned)
@@ -1292,6 +1309,9 @@ class _IROptimizer:
                 if e.source_node_id not in removed_ids and e.target_node_id not in removed_ids
             ]
             by_id = {n.node_id: n for n in self.workflow.nodes}
+
+        if self.preserve_anchors:
+            return changed
 
         # 3b. Bypass identity Select nodes
         incoming: dict[str, list[EdgeIR]] = {}
@@ -1735,6 +1755,7 @@ def optimize_workflow_ir(
     parameter_bindings: list[dict[str, Any]] | None = None,
     parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] | None = None,
     runtime_facts: dict[str, Any] | None = None,
+    preserve_anchors: bool = False,
 ) -> OptimizationResult:
     """Run all deterministic Phase 2 IR optimization passes on workflow."""
     return _IROptimizer(
@@ -1743,4 +1764,5 @@ def optimize_workflow_ir(
         parameter_bindings=parameter_bindings,
         parameter_expressions=parameter_expressions,
         runtime_facts=runtime_facts,
+        preserve_anchors=preserve_anchors,
     ).run()
