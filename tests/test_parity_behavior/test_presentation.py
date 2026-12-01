@@ -9,8 +9,12 @@ from alteryx2python.cli import main
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 
-def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
+def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path, monkeypatch, capsys, demo_reports_dir):
+    from pathlib import Path
+
+    checkout = tmp_path / "OneDrive - Corp" / "checkout" if os.name == "nt" else tmp_path
+    checkout.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(checkout)
     builder = WorkflowBuilder()
     source = builder.add_text_input(["Name"], [["sample"]])
     builder.connect(source, builder.add_csv_output("result.csv"))
@@ -24,8 +28,12 @@ def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path,
     assert "Next: demo designer" in summary
 
     assert main(["demo", "designer", "--prepare-only"]) == 0
-    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
-    case = tmp_path / state["case"]
+    state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
+    case = Path(state["case"])
+    assert case.is_relative_to(demo_reports_dir / "demo-inspect")
+    if os.name == "nt":
+        assert not (checkout / "reports").exists()
+        monkeypatch.chdir(tmp_path)
     assert (case / "source-audit.json").is_file()
     assert (case / "audit.json").is_file()
     assert (case / "native/manifest.json").is_file()
@@ -40,7 +48,7 @@ def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path,
     assert not (case / "delivery").exists()
 
 
-def test_demo_retries_and_reruns_without_removing_previous_cases(tmp_path, monkeypatch):
+def test_demo_retries_and_reruns_without_removing_previous_cases(tmp_path, monkeypatch, demo_reports_dir):
     from pathlib import Path
     from stat import S_IREAD, S_IWRITE
 
@@ -54,7 +62,7 @@ def test_demo_retries_and_reruns_without_removing_previous_cases(tmp_path, monke
     workflow.write_text(builder.render(), encoding="utf-8")
     assert main(["demo", "inspect", str(workflow)]) == 0
 
-    state_file = tmp_path / "reports/demo/latest.json"
+    state_file = demo_reports_dir / "demo/latest.json"
     inspected = json.loads(state_file.read_text(encoding="utf-8"))
     snapshot = Path(inspected["inspection"]) / "case/inputs/121/snapshot.csv"
     snapshot.parent.mkdir(parents=True)
@@ -94,7 +102,7 @@ def test_demo_retries_and_reruns_without_removing_previous_cases(tmp_path, monke
         snapshot.chmod(S_IREAD | S_IWRITE)
 
 
-def test_demo_rejects_changed_workflow_after_inspection(tmp_path, monkeypatch, capsys):
+def test_demo_rejects_changed_workflow_after_inspection(tmp_path, monkeypatch, capsys, demo_reports_dir):
     monkeypatch.chdir(tmp_path)
     builder = WorkflowBuilder()
     builder.add_text_input(["Name"], [["sample"]])

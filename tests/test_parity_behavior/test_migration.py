@@ -510,7 +510,7 @@ def test_unavailable_source_names_input_tool_and_exact_path(tmp_path, monkeypatc
     assert not (case / "designer-plan.json").exists()
 
 
-def test_step_two_recheck_reports_original_path_and_snapshot_owner(tmp_path, monkeypatch, capsys):
+def test_step_two_recheck_reports_original_path_and_snapshot_owner(tmp_path, monkeypatch, capsys, demo_reports_dir):
     from pathlib import Path
 
     from alteryx2python.cli import main
@@ -531,7 +531,7 @@ def test_step_two_recheck_reports_original_path_and_snapshot_owner(tmp_path, mon
     assert (case / "path-issues.json").is_file()
 
 
-def test_dynamic_input_missing_file_warning_names_path_field(tmp_path, monkeypatch, capsys):
+def test_dynamic_input_missing_file_warning_names_path_field(tmp_path, monkeypatch, capsys, demo_reports_dir):
     from alteryx2python.cli import main
 
     case = tmp_path / "case"
@@ -626,7 +626,7 @@ def test_inspect_preflights_external_user_input_using_staging_paths(tmp_path, ca
 
 
 @pytest.mark.parametrize("location", ["absolute", "unc"])
-def test_external_input_snapshots_reach_standalone_package(tmp_path, monkeypatch, location):
+def test_external_input_snapshots_reach_standalone_package(tmp_path, monkeypatch, location, demo_reports_dir):
     import os
     from pathlib import Path
     import tomllib
@@ -674,7 +674,7 @@ def test_external_input_snapshots_reach_standalone_package(tmp_path, monkeypatch
 
     assert main(["demo", "inspect", str(source)]) == 0
     assert main(["demo", "designer", "--prepare-only"]) == 0
-    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     case = Path(state["case"])
     migration = json.loads((case / "migration.json").read_text(encoding="utf-8"))
     assert migration["phase_two_generation"] == "generated"

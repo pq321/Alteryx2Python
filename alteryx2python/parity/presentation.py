@@ -80,11 +80,12 @@ def _save_latest(state_file, data):
 
 
 def run(args, inspect_workflow, format_inspect):
-    root = Path("reports/demo").resolve()
-    state_file = root / "latest.json"
+    root = (Path.home() / "Downloads" / "Alteryx2Python" if os.name == "nt" else Path("reports")).resolve()
+    state_file = root / "demo" / "latest.json"
     if args.step == "inspect":
+        inspection_dir = root / "demo-inspect" / f"inspect-{uuid4().hex[:12]}"
         report, status = inspect_workflow(argparse.Namespace(
-            workflow=args.workflow, summary=True, compact=False, output_dir=None, answers=None,
+            workflow=args.workflow, summary=True, compact=False, output_dir=inspection_dir, answers=None,
         ))
         if report["status"] != "cancelled":
             source = Path(report["workflow"]["source_file"])
@@ -100,7 +101,7 @@ def run(args, inspect_workflow, format_inspect):
                 "probe_mode": "outputs_only",
                 "case": None,
             })
-            root.mkdir(parents=True, exist_ok=True)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
             _save_latest(state_file, {
                 "workflow": str(source), "sha256": source_hash,
                 "inspection": str(inspection), "profile": str(profile_path),

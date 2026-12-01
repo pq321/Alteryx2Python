@@ -386,7 +386,7 @@ def test_run_command_windows_scripts_reach_standalone(tmp_path, extension):
     ('/d /s /c "type "source.csv" > "result file.csv" && echo complete>nul"', "result file.csv"),
     ('/d /c type "source.csv" | findstr . > "result.csv"', "result.csv"),
 ], ids=["quoted-metacharacter", "nested-quotes-and-chain", "pipe"])
-def test_run_command_preserves_windows_shell_syntax_in_standalone(tmp_path, monkeypatch, arguments, result_file):
+def test_run_command_preserves_windows_shell_syntax_in_standalone(tmp_path, monkeypatch, arguments, result_file, demo_reports_dir):
     import os
     import subprocess
     import sys
@@ -414,7 +414,7 @@ def test_run_command_preserves_windows_shell_syntax_in_standalone(tmp_path, monk
     monkeypatch.chdir(tmp_path)
     assert main(["demo", "inspect", str(workflow)]) == 0
     assert main(["demo", "designer", "--prepare-only"]) == 0
-    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     case = Path(state["case"])
     manifest = verify_manifest(case / "native")
     assert Path(manifest["tool_commands"][str(command)]) == Path(executable)

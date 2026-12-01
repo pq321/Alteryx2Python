@@ -96,6 +96,8 @@ Official capability references. [Alteryx Designer](https://help.alteryx.com/desi
 
 Phase 2 预检按第 2 步将绝对输入路径暂存到案例目录的方式检查编译。文件是否可读由第 2 步验证。
 
+在 Windows 上，四步流程的报告、输入快照和 Phase 2 包默认保存在 `%USERPROFILE%\Downloads\Alteryx2Python`。更新后重新运行 `inspect` 即可在 Downloads 开始新案例。
+
 ### 第 2 步 · Designer
 
 ```powershell

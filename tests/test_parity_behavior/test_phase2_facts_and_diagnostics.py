@@ -227,7 +227,7 @@ def test_workbook_1e6_roundoff_classified_as_coarse_match_with_summary(tmp_path)
     assert findings_mat[0]["status"] == "different"
 
 
-def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, monkeypatch, capsys):
+def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, monkeypatch, capsys, demo_reports_dir):
     """`demo designer --fast` prepares zero intermediate probes and compares final outputs cleanly."""
     monkeypatch.chdir(tmp_path)
     builder = WorkflowBuilder()
@@ -242,7 +242,7 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(tmp_path, mon
     assert main(["demo", "designer", "--prepare-only", "--fast"]) == 0
     capsys.readouterr()
 
-    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     case = Path(state["case"])
     manifest = verify_manifest(case / "native")
     assert manifest["probe_mode"] == "outputs_only"
@@ -423,7 +423,7 @@ def test_diagnostic_brief_reports_real_columns_sheets_and_errors():
     assert "Minimal Repro Recipe" in brief
 
 
-def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(tmp_path, monkeypatch, capsys):
+def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(tmp_path, monkeypatch, capsys, demo_reports_dir):
     """Profile saves App answers & logging events, defaults to fast mode, and lets --probes opt in."""
     import io
     from xml.etree import ElementTree as ET
@@ -456,7 +456,7 @@ def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(t
     assert session.designer(prepare_only=True) == 0
     capsys.readouterr()
 
-    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     profile = json.loads(Path(state["profile"]).read_text(encoding="utf-8"))
     case = Path(state["case"])
     assert case.name == "case"
@@ -471,7 +471,7 @@ def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(t
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     assert session.designer(prepare_only=True, probes=True) == 0
     capsys.readouterr()
-    latest = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    latest = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     rerun_case = Path(latest["case"])
     assert rerun_case != case
     assert verify_manifest(case / "native")["probe_mode"] == "outputs_only"
