@@ -620,6 +620,85 @@ def test_inspect_preflights_external_user_input_using_staging_paths(tmp_path, ca
     prepare_migration(source, case)
     final_audit = json.loads((case / "audit.json").read_text(encoding="utf-8"))
     assert final_audit["phase_two"] == {"status": "compiled"}
+    assert (case / "phase-two-candidate/pipeline.py").is_file()
+    result = resume_migration(case)
+    assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match"
+
+
+@pytest.mark.parametrize("location", ["absolute", "unc"])
+def test_external_input_snapshots_reach_standalone_package(tmp_path, monkeypatch, location):
+    import os
+    from pathlib import Path
+    import tomllib
+    from xml.sax.saxutils import escape
+
+    from openpyxl import load_workbook
+
+    from alteryx2python.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    inputs = tmp_path / "shared data"
+    inputs.mkdir()
+    workbook = Workbook()
+    workbook.active.title = "Decoy"
+    workbook.active.append(["Wrong"])
+    sheet = workbook.create_sheet("Sheet1")
+    sheet.append(["Code", "Trade"])
+    sheet.append(["001", "T1"])
+    sheet.append(["999", "T2"])
+    workbook.save(inputs / "Trades.xlsx")
+    csv = inputs / "GCRS Codes.csv"
+    csv.write_bytes(b"Code,Desk\r\n001,EMEA\r\n")
+    if location == "unc":
+        if os.name != "nt" or not inputs.drive.endswith(":"):
+            pytest.skip("requires a Windows loopback SMB share")
+        inputs = Path(f"//localhost/{inputs.drive[0]}$/", *inputs.parts[1:])
+        if not (inputs / csv.name).is_file():
+            pytest.skip("Windows loopback SMB share is unavailable")
+
+    builder = WorkflowBuilder()
+    trades = builder._node("DbFileInput", "<File FileFormat='25'>%User.Share%/Trades.xlsx|||'Sheet1$'</File>", (55, 100))
+    codes = builder._node("DbFileInput", "<File FileFormat='0'>%User.Share%/GCRS Codes.csv</File>", (55, 200))
+    join = builder.add_join("Code", "Code")
+    sink = builder._node("DbFileOutput", "<File FileFormat='25'>result.xlsx|||Sheet1</File>", (470, 150))
+    builder.connect(trades, join, target_anchor="Left")
+    builder.connect(codes, join, target_anchor="Right")
+    builder.connect(join, sink, source_anchor="Join")
+    root = ET.fromstring(builder.render())
+    constants = ET.SubElement(root.find("Properties"), "Constants")
+    constant = ET.SubElement(constants, "Constant")
+    for name, value in {"Namespace": "User", "Name": "Share", "Value": str(inputs)}.items():
+        ET.SubElement(constant, name).text = value
+    source = tmp_path / "shared-inputs.yxmd"
+    ET.ElementTree(root).write(source, encoding="utf-8", xml_declaration=True)
+
+    assert main(["demo", "inspect", str(source)]) == 0
+    assert main(["demo", "designer", "--prepare-only"]) == 0
+    state = json.loads((tmp_path / "reports/demo/latest.json").read_text(encoding="utf-8"))
+    case = Path(state["case"])
+    migration = json.loads((case / "migration.json").read_text(encoding="utf-8"))
+    assert migration["phase_two_generation"] == "generated"
+    manifest = verify_manifest(case / "native")
+    assert manifest["staged_input_nodes"][str(trades)].endswith("|||'Sheet1$'")
+    if location == "unc":
+        snapshots = json.loads((case / "inputs.json").read_text(encoding="utf-8"))
+        assert len(snapshots) == 2
+        assert all(Path(entry["source"]).drive.casefold() == inputs.drive.casefold() for entry in snapshots)
+    csv.unlink()
+    result = resume_migration(case)
+    assert result["phase_one_vs_phase_two"] == result["standalone_execution"] == "match", result
+    package = case / "delivery/package"
+    defaults = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
+    assert {(item["path"]) for item in defaults["inputs"].values()} == {
+        f"inputs/{trades}/Trades.xlsx", f"inputs/{codes}/GCRS Codes.csv",
+    }
+    for module in package.glob("*.py"):
+        assert "shared data" not in module.read_text(encoding="utf-8")
+    book = load_workbook(case / "delivery/delivery-output/result.xlsx", read_only=True)
+    try:
+        assert list(book["Sheet1"].values)[1] == ("001", "T1", "001", "EMEA")
+    finally:
+        book.close()
 
 
 def test_inspect_and_migrate_distinguish_user_input_runtime_files_and_templates(tmp_path, capsys):

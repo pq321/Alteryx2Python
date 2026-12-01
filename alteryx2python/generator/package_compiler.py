@@ -2068,6 +2068,7 @@ class ModularPackageGenerator:
         log_event_ids: tuple[str, ...] | list[str] = (),
         input_bindings: dict[str, str] | None = None,
         runtime_facts: dict[str, Any] | None = None,
+        portable_staged_inputs: bool = False,
     ) -> PackageArtifact:
         from alteryx2python.runtime.variables import bind_workflow_variables
 
@@ -2087,6 +2088,15 @@ class ModularPackageGenerator:
         prepared, param_exprs, param_specs = prepare_parameters(workflow, answers, constants)
 
         prepared = bind_workflow_variables(prepared, constants)
+        if portable_staged_inputs:
+            from alteryx2python.input_bindings import portable_staging_bindings
+
+            parameterized = {
+                item["node_id"] for item in prepared.metadata.get("parameter_bindings", []) if item["kind"] == "file"
+            }
+            portable = {node: value for node, value in portable_staging_bindings(prepared).items()
+                        if node not in parameterized}
+            input_bindings = {**portable, **(input_bindings or {})}
         if input_bindings:
             from alteryx2python.input_bindings import apply_input_bindings
 

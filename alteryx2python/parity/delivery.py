@@ -282,6 +282,7 @@ def write_phase_two_candidate(
         log_event_ids=log_event_ids,
         runtime_facts=runtime_facts,
         input_bindings=input_bindings,
+        portable_staged_inputs=True,
     )
     artifact.manifest["phase_one_sha256"] = phase_one_sha256
     artifact.write(destination)
