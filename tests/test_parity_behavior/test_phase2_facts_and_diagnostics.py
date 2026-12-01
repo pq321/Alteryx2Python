@@ -320,6 +320,10 @@ def test_skip_amp_probes_and_amp_batch_preserves_valid_files_on_not_idle(tmp_pat
     assert "Skipped 1 AMP intermediate probes (--skip-amp-probes)" in md
 
     # Part B: _export_amp_probes registers completed valid classic files even if status == blocked/designer_not_idle.
+    unsupported_amp = bytearray((Path(__file__).parents[1] / "test_yxdb_amp/fixtures/amp_out.yxdb").read_bytes())
+    unsupported_amp[0x40] = 99
+    (case / "native" / probe["file"]).write_bytes(unsupported_amp)
+
     def _launch_not_idle(plan, report, mode, pid, launcher, *, log, timeout):
         folder = Path(json.loads(plan.read_text())[0]["run_dir"])
         for item in json.loads((folder / "manifest.json").read_text())["probes"]:

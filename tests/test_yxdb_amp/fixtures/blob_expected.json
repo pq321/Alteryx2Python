@@ -1,0 +1,53 @@
+{
+"fields": [
+"Id",
+"HexStr",
+"B64"
+],
+"types": {
+"Id": [
+"V_String",
+"254"
+],
+"HexStr": [
+"Blob",
+null
+],
+"B64": [
+"V_String",
+"254"
+]
+},
+"rows": [
+[
+"1",
+"00",
+"AAEC"
+],
+[
+"2",
+"00FF10AABB",
+"AAEC"
+],
+[
+"3",
+"",
+""
+],
+[
+"4",
+"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+"AQIDBA=="
+],
+[
+"5",
+"DEADBEEF",
+null
+],
+[
+null,
+"FF",
+"AA=="
+]
+]
+}

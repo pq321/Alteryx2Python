@@ -873,6 +873,20 @@ def read_yxdb(path: Path) -> dict:
     }
 
 
+def read_native_probe(path: Path) -> tuple[Path, dict]:
+    from alteryx2python.yxdb_amp import UnsupportedAmpFeature
+    from .amp_export import native_probe_path
+
+    try:
+        return path, read_yxdb(path)
+    except UnsupportedAmpFeature as error:
+        try:
+            converted = native_probe_path(path)
+        except ValueError as export_error:
+            raise ValueError(f"{error}. {export_error}") from error
+        return converted, read_yxdb(converted)
+
+
 def verify_manifest(directory: Path) -> dict:
     from .path_access import PathAccessError
 
@@ -1053,19 +1067,14 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
             if review is not None and path.name not in review["output_sha256"]:
                 raise ValueError("Native output was not recorded in Designer evidence")
             if skip_amp_probes and _is_amp(path):
-                try:
-                    readable_path = native_probe_path(path)
-                except ValueError:
-                    skipped_amp_probes += 1
-                    skipped_amp_nodes.add(probe["node_id"])
-                    continue
-            else:
-                readable_path = native_probe_path(path)
+                skipped_amp_probes += 1
+                skipped_amp_nodes.add(probe["node_id"])
+                continue
+            readable_path, snapshot = read_native_probe(path)
             if review is not None and readable_path != path:
                 if readable_path.relative_to(directory).as_posix() not in review["output_sha256"]:
                     raise ValueError("Classic export was not attested with its AMP probe")
             node = nodes[probe["node_id"]]
-            snapshot = read_yxdb(readable_path)
             if node["tool_type"] == "ControlContainer" and probe["anchor"] == "Log":
                 snapshot, removed = _without_probe_messages(snapshot, probe_paths)
                 if removed:
@@ -1140,7 +1149,7 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
                 and node["status"] == "unknown" and not node["outputs"]):
             node["status"] = "failed"
             node["failure_source"] = "no_probe_written"
-        if not outputs_only and not node["outputs"] and node["status"] == "success" and not (
+        if not outputs_only and manifest.get("probe_mode") != "targeted" and not node["outputs"] and node["status"] == "success" and not (
             definition.get("no_data_output") or node["tool_type"] == "DbFileOutput" and node["inputs"]
         ):
             node["status"] = "unknown"

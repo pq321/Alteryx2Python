@@ -28,9 +28,9 @@ its PID with `-DesignerProcessId`. A reused window keeps its open tabs.
 If automation gets blocked, the command exits nonzero and records its
 last step and the Designer PID in the run report.
 
-When Results identifies an AMP run, convert its probes in Designer before
-attesting. Review both Results screenshots for successful completion and
-check the exit code of each command before continuing.
+Attestation reads supported AMP probes directly. If a probe uses an unsupported
+encoding, `demo compare` can export that file through Designer. The manual
+export command is also available for the standalone parity workflow below.
 
 ```powershell
 & $py -m alteryx2python.parity prepare-amp-export "$root/native" |

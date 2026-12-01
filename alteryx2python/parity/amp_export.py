@@ -7,13 +7,9 @@ from hashlib import sha256
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-AMP_HEADER = b"Alteryx e2 Database file"
+from alteryx2python.yxdb_amp import AMP_SIGNATURE as AMP_HEADER, is_amp_yxdb as _is_amp
+
 EXPORT_DIR = "classic-export"
-
-
-def _is_amp(path: Path) -> bool:
-    with path.open("rb") as stream:
-        return stream.read(len(AMP_HEADER)) == AMP_HEADER
 
 
 def _file_tool(nodes, node_id, name, path, x, y):

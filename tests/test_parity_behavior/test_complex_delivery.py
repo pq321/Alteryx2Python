@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from alteryx2python.parity import delivery, presentation
-from alteryx2python.parity.amp_export import AMP_HEADER, native_probe_path
+from alteryx2python.parity.amp_export import native_probe_path
 from alteryx2python.parity.migration import prepare_migration, resume_migration
 from alteryx2python.parity.runner import verify_manifest
 from alteryx2python.workflow_generator import WorkflowBuilder
@@ -117,8 +117,10 @@ def test_amp_timeout_resumes_only_remaining_batches(reconciliation, tmp_path, mo
     manifest = verify_manifest(native)
     probes = [native / item["file"] for item in manifest["probes"]]
     assert len(probes) > 16
+    unsupported_amp = bytearray((Path(__file__).parents[1] / "test_yxdb_amp/fixtures/amp_out.yxdb").read_bytes())
+    unsupported_amp[0x40] = 99
     for path in probes:
-        path.write_bytes(AMP_HEADER + b"fixture")
+        path.write_bytes(unsupported_amp)
     launched = []
     attempts = []
 

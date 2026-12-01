@@ -15,13 +15,15 @@ from urllib.parse import quote
 import warnings
 from uuid import uuid4
 
+from alteryx2python.yxdb_amp import UnsupportedAmpFeature, YxdbAmpFormatError
+
 from .amp_export import EXPORT_DIR, _is_amp, native_probe_path, prepare_amp_export
 from .designer_evidence import record_designer_evidence
 from .diagnostic_brief import write_diagnostic_brief
 from .migration import launch_designer, launch_designer_plan, prepare_migration, resume_migration
 from .output_comparison import build_output_comparison
 from .path_access import PathAccessError, format_path_issue, record_path_issue
-from .runner import file_hash, verify_manifest, write_json
+from .runner import file_hash, read_yxdb, verify_manifest, write_json
 from .table_reports import checkpoint_tool_label
 
 
@@ -59,7 +61,7 @@ def add_parser(subparsers, handler):
     compare.add_argument("--skipped-node", action="append", default=[])
     compare.add_argument("--case", type=Path)
     compare.add_argument("--skip-amp-probes", action="store_true",
-                         help="Skip AMP probe conversion in Designer and compare final outputs directly")
+                         help="Skip AMP node probes and compare final outputs directly")
     compare.add_argument("--archive", action="store_true",
                          help="Keep prior delivery/ folders (creating delivery-2, etc.) instead of updating delivery/ in place")
     compare.add_argument("--amp-timeout", type=int, default=600, metavar="SECONDS",
@@ -255,7 +257,7 @@ def _designer(args, state_file, state):
         lines.append(f'Results screenshot: {receipt["screenshot"]}')
     completed = receipt["status"] in {"outputs_ready", "app_failed"} or receipt.get("app_outcome") in {"success", "failed"}
     if manifest["engine_mode"] == "amp" and completed and manifest.get("probes"):
-        lines.append("AMP probes will be exported during compare.")
+        lines.append("Compare will read AMP probes directly and export unsupported formats if needed.")
     elif manifest.get("probe_mode") == "outputs_only":
         lines.append("Probe mode: outputs_only (--fast).")
     if receipt.get("detail"):
@@ -315,6 +317,14 @@ def _export_amp_probes(case, manifest, migration, skipped, *, timeout=600):
     for probe in manifest["probes"]:
         path = native / probe["file"]
         if probe["node_id"] in skipped or not path.is_file() or not _is_amp(path):
+            continue
+        try:
+            read_yxdb(path)
+        except UnsupportedAmpFeature:
+            pass
+        except YxdbAmpFormatError:
+            continue  # The collector reports invalid evidence at this anchor.
+        else:
             continue
         try:
             if native_probe_path(path).is_file():
@@ -584,7 +594,8 @@ def _compare(args, case):
         receipts = _read(receipt_path)
         if not isinstance(receipts, list) or len(receipts) != 1:
             raise ValueError("Expected one Designer run receipt for the prepared case")
-        record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path)
+        record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path,
+                                 skip_amp_probes=skip_amp_probes)
     with warnings.catch_warnings(record=True) as recorded_warnings:
         result = resume_migration(case, native_outcome=None if export_issue else outcome,
                                   failed_nodes=failed, skipped_nodes=skipped,

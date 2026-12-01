@@ -511,7 +511,8 @@ def resume_migration(directory, *, native_outcome=None, failed_nodes=(), skipped
     native = directory / "native"
     manifest = verify_manifest(native) if _verified_manifest is None else _verified_manifest
     if native_outcome:
-        attest_native(native, native_outcome, failed_nodes=failed_nodes, skipped_nodes=skipped_nodes, _verified_manifest=manifest)
+        attest_native(native, native_outcome, failed_nodes=failed_nodes, skipped_nodes=skipped_nodes,
+                      _verified_manifest=manifest, skip_amp_probes=skip_amp_probes)
     destination = directory / "delivery"
     if overwrite:
         if destination.exists():

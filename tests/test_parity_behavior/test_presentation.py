@@ -146,7 +146,7 @@ def test_demo_compares_without_prompt_and_presents_both_outputs_on_mismatch(
 ):
     import pandas as pd
 
-    from alteryx2python.parity import delivery, designer_evidence, migration, presentation, runner
+    from alteryx2python.parity import delivery, migration, presentation, runner
     from alteryx2python.parity.snapshot import frame_snapshot
     from alteryx2python.parity.migration import prepare_migration
 
@@ -162,8 +162,7 @@ def test_demo_compares_without_prompt_and_presents_both_outputs_on_mismatch(
     probe, = manifest["probes"]
     path = case / "native" / probe["file"]
     path.write_text(json.dumps(frame_snapshot(pd.DataFrame({"Name": [native_probe_value]}))), encoding="utf-8")
-    for module in (runner, designer_evidence):
-        monkeypatch.setattr(module, "read_yxdb", lambda filename: json.loads(filename.read_text(encoding="utf-8")))
+    monkeypatch.setattr(runner, "read_yxdb", lambda filename: json.loads(filename.read_text(encoding="utf-8")))
     original = case / "native" / manifest["sink_files"][str(sink)]
     original.write_bytes(b"Name\r\nDifferent\r\n")
     runner.write_json(case / "designer-run.json", [
@@ -305,7 +304,7 @@ def test_demo_compare_keeps_row_details_in_json(tmp_path, monkeypatch, capsys, c
     import re
 
     import pandas as pd
-    from alteryx2python.parity import designer_evidence, runner
+    from alteryx2python.parity import runner
     from alteryx2python.parity.migration import prepare_migration
     from alteryx2python.parity.snapshot import frame_snapshot
 
@@ -318,8 +317,7 @@ def test_demo_compare_keeps_row_details_in_json(tmp_path, monkeypatch, capsys, c
     manifest = runner.verify_manifest(case / "native")
     probe, = manifest["probes"]
     runner.write_json(case / "native" / probe["file"], frame_snapshot(pd.DataFrame(rows, columns=columns, dtype=object)))
-    for module in (runner, designer_evidence):
-        monkeypatch.setattr(module, "read_yxdb", lambda path: json.loads(path.read_text(encoding="utf-8")))
+    monkeypatch.setattr(runner, "read_yxdb", lambda path: json.loads(path.read_text(encoding="utf-8")))
     runner.write_json(case / "designer-run.json", [
         {"status": "outputs_ready", "workflow": launch["native_workflow"]},
     ])
@@ -374,7 +372,7 @@ def test_demo_coarse_matches_are_available_outside_unmatched_anchors(tmp_path, m
     from datetime import date
 
     import pandas as pd
-    from alteryx2python.parity import designer_evidence, runner
+    from alteryx2python.parity import runner
     from alteryx2python.parity.migration import prepare_migration
     from alteryx2python.parity.snapshot import frame_snapshot
 
@@ -389,8 +387,7 @@ def test_demo_coarse_matches_are_available_outside_unmatched_anchors(tmp_path, m
     frame = pd.DataFrame({"Dt": [date(2026, 10, 13)]}, dtype=object)
     frame.attrs["alteryx_schema"] = [{"name": "Dt", "type": "Date", "size": 10, "scale": None}]
     runner.write_json(case / "native" / probe["file"], frame_snapshot(frame))
-    for module in (runner, designer_evidence):
-        monkeypatch.setattr(module, "read_yxdb", lambda path: json.loads(path.read_text(encoding="utf-8")))
+    monkeypatch.setattr(runner, "read_yxdb", lambda path: json.loads(path.read_text(encoding="utf-8")))
     runner.write_json(case / "designer-run.json", [{"status": "outputs_ready", "workflow": launch["native_workflow"]}])
 
     assert main(["demo", "compare", "--case", str(case)]) == 1
@@ -427,7 +424,7 @@ def test_demo_lists_only_unmatched_output_anchors(tmp_path, monkeypatch, capsys,
     import pandas as pd
     import re
 
-    from alteryx2python.parity import designer_evidence, runner
+    from alteryx2python.parity import runner
     from alteryx2python.parity.migration import prepare_migration
     from alteryx2python.parity.snapshot import frame_snapshot
 
@@ -446,8 +443,7 @@ def test_demo_lists_only_unmatched_output_anchors(tmp_path, monkeypatch, capsys,
         anchor = probe["anchor"]
         if false_probe_present or anchor != "False":
             runner.write_json(case / "native" / probe["file"], frame_snapshot(pd.DataFrame({"Name": captures[anchor]})))
-    for module in (runner, designer_evidence):
-        monkeypatch.setattr(module, "read_yxdb", lambda path: json.loads(path.read_text(encoding="utf-8")))
+    monkeypatch.setattr(runner, "read_yxdb", lambda path: json.loads(path.read_text(encoding="utf-8")))
     runner.write_json(case / "designer-run.json", [{"status": "outputs_ready", "workflow": launch["native_workflow"]}])
 
     assert main(["demo", "compare", "--case", str(case)]) == 1

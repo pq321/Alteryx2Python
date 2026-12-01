@@ -19,14 +19,14 @@ from alteryx2python.ir.models import WorkflowIR
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
-from .amp_export import native_probe_path
+from .amp_export import _is_amp
 from .runner import (
     CaptureContext,
     file_artifacts,
     file_hash,
     native_render_artifacts,
     native_sink_artifacts,
-    read_yxdb,
+    read_native_probe,
     runtime_hash,
     verify_manifest,
     write_json,
@@ -44,6 +44,7 @@ def attest_native(
     note: str = "",
     _verified_manifest: dict | None = None,
     allow_incomplete: bool = False,
+    skip_amp_probes: bool = False,
 ) -> dict[str, Any]:
     """Record the observed Designer outcome; never infer it from Python."""
     if status not in {"success", "failed"}:
@@ -70,9 +71,11 @@ def attest_native(
         if path.exists():
             if probe["node_id"] in skips:
                 raise ValueError(f"Skipped node produced native output {probe['file']}")
-            readable_path = native_probe_path(path)
-            read_yxdb(readable_path)  # Refuse corrupt/unreadable evidence at confirmation.
             hashes[path.name] = file_hash(path)
+            if skip_amp_probes and _is_amp(path):
+                available[probe["node_id"]].add(probe["anchor"])
+                continue
+            readable_path, _ = read_native_probe(path)
             if readable_path != path:
                 hashes[readable_path.relative_to(directory).as_posix()] = file_hash(readable_path)
             available[probe["node_id"]].add(probe["anchor"])

@@ -8,14 +8,14 @@ from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import prepare_workflow
 from alteryx2python.runtime.scheduling import container_members, detour_exclusions
 
-from .amp_export import native_probe_path
+from .amp_export import _is_amp
 from .runner import (
     file_artifacts, file_hash, instrumented_path, native_render_artifacts, native_sink_artifacts,
-    read_yxdb, write_json,
+    read_native_probe, write_json,
 )
 
 
-def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None):
+def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None, skip_amp_probes=False):
     evidence_path = directory / "designer-evidence.json"
     receipt_hash = file_hash(receipt_path) if receipt_path else None
     previous = {}
@@ -53,10 +53,12 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None)
         emitted.add(node_id)
         hashes[path.name] = file_hash(path)
         try:
-            readable = native_probe_path(path)
+            if skip_amp_probes and _is_amp(path):
+                continue
+            readable, snapshot = read_native_probe(path)
             if readable != path:
                 hashes[readable.relative_to(directory).as_posix()] = file_hash(readable)
-            snapshots[node_id, anchor] = read_yxdb(readable)
+            snapshots[node_id, anchor] = snapshot
         except Exception:
             # The collector reports the unreadable anchor and still compares readable evidence.
             continue
