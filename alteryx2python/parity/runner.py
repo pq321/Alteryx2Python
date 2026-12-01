@@ -358,7 +358,7 @@ def prepare(
     instrumented_filename: str | None = None, log_event_ids=(),
     dynamic_inputs: dict | None = None, isolate_xlsx_render: bool = False, as_of=None, best_effort=False,
     tool_commands=(), command_base: Path | None = None,
-    include_probes: bool = True,
+    include_probes: bool = True, probe_targets: tuple[str, ...] = (),
 ) -> dict:
     workflow_path = workflow_path.resolve()
     workflow = XmlWorkflowParser().parse(workflow_path)
@@ -552,11 +552,12 @@ def prepare(
         if parent.tag in {"Nodes", "ChildNodes"}
         for child in parent.findall("Node")
     }
-    has_final_outputs = bool(renders) or any(
-        node.tool_type == "DbFileOutput" and node.node_id not in static_skips and node.node_id not in skipped_probes
-        for node in workflow.nodes
-    )
-    emit_probes = include_probes or not has_final_outputs
+    selected_targets = set(probe_targets)
+    if any(not node or not sep or not anchor for node, sep, anchor in
+           (target.partition(":") for target in selected_targets)):
+        raise ValueError("Probe targets must use ID:ANCHOR format")
+    captured_targets = set()
+    emit_probes = include_probes or bool(selected_targets)
     probes = []
     input_hashes = {}
     sink_files = {}
@@ -714,6 +715,10 @@ def prepare(
         for anchor_number, anchor in enumerate(sorted(anchors), 1):
             if (node.node_id, anchor) in inactive_detours:
                 continue
+            target = f"{node.node_id}:{anchor}"
+            if selected_targets and target not in selected_targets:
+                continue
+            captured_targets.add(target)
             filename = f"{anchor_stem(node.node_id, anchor_number)}.yxdb"
             output_path = destination / filename
             probe_node = ET.SubElement(siblings, "Node", ToolID=str(next_id))
@@ -752,6 +757,8 @@ def prepare(
                 }
             )
             next_id += 1
+    if unmatched_targets := selected_targets - captured_targets:
+        raise ValueError(f"No capturable output anchor for: {', '.join(sorted(unmatched_targets))}")
     properties = root.find("Properties")
     if properties is None:
         properties = ET.SubElement(root, "Properties")
@@ -805,7 +812,7 @@ def prepare(
         **({"dynamic_inputs": dynamic_inputs} if dynamic_inputs else {}),
         **({"render_folders": render_folders, "report_projection_nodes": sorted(projected_nodes)} if render_folders else {}),
         "engine_mode": "amp" if use_amp else "original",
-        "probe_mode": "full" if emit_probes else "outputs_only",
+        "probe_mode": "targeted" if selected_targets else "full" if emit_probes else "outputs_only",
         "macro_dependencies_sha256": {},
         "probes": probes,
         "skipped_probes": skipped_probes,
@@ -863,9 +870,19 @@ def prepare(
 
 
 def read_yxdb(path: Path) -> dict:
+    from alteryx2python.yxdb_amp import is_amp_yxdb, read_amp_yxdb
     from alteryx2python.yxdb_file import read_yxdb_records
 
-    schema, rows = read_yxdb_records(path)
+    if is_amp_yxdb(path):
+        schema, rows = read_amp_yxdb(path)
+        time_columns = [index for index, field in enumerate(schema) if field["type"] == "Time"]
+        for index in time_columns:
+            for row in rows:
+                if row[index] is not None:
+                    row[index] = row[index].isoformat()
+        schema = [{key: field.get(key) for key in ("name", "type", "size", "scale")} for field in schema]
+    else:
+        schema, rows = read_yxdb_records(path)
     return {
         "columns": [field["name"] for field in schema],
         "schema": schema,
@@ -986,7 +1003,7 @@ def _without_probe_messages(snapshot: dict, probe_paths: dict[str, Path]) -> tup
 
 def collect_native(directory: Path, *, manual: bool = False, capture_report_fields: bool = False,
                    _verified_manifest: dict | None = None, skip_amp_probes: bool = False) -> dict:
-    from .amp_export import _is_amp, native_probe_path
+    from .amp_export import _is_amp
 
     manifest = verify_manifest(directory) if _verified_manifest is None else _verified_manifest
     run_path = directory / "native-run.json"

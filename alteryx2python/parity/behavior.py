@@ -106,6 +106,7 @@ def compare_behavior_runs(
         incomplete.append("workflow_outcome_unverified")
     both_failed = outcomes == ("failed", "failed")
     outputs_only = native.get("probe_mode") == "outputs_only"
+    targeted = native.get("probe_mode") == "targeted"
     for node_id in sorted(set(native["nodes"]) | set(python["nodes"])):
         left = native["nodes"].get(node_id)
         right = python["nodes"].get(node_id)
@@ -163,7 +164,7 @@ def compare_behavior_runs(
             a, b = left.get(direction, {}), right.get(direction, {})
             if outputs_only and not a:
                 continue
-            for anchor in sorted(set(a) | set(b)):
+            for anchor in sorted(a.keys() if targeted else a.keys() | b.keys()):
                 if anchor not in a or anchor not in b:
                     if both_failed and left_status != "success":
                         continue

@@ -124,6 +124,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          help="Open the prepared case in Designer (default mode: auto)")
     migrate.add_argument("--designer-pid", type=int)
     migrate.add_argument("--designer-launcher", type=Path)
+    migrate.add_argument("--probes", action="store_true", help="Enable the legacy full node capture")
     migrate.add_argument("--resume", action="store_true", help="Use existing Designer evidence and run the two Python phases")
     migrate.add_argument("--native-outcome", choices=["success", "failed"], help="Record the outcome personally observed in Designer")
     migrate.add_argument("--failed-node", action="append", default=[])
@@ -553,7 +554,8 @@ def _migrate_command(args):
     from alteryx2python.parity.runner import write_json
 
     if args.resume:
-        if args.workflow or args.answers or args.interactive or args.allow_missing_input or args.allow_event_command or args.log_event or args.designer or args.designer_pid or args.designer_launcher:
+        if (args.workflow or args.answers or args.interactive or args.allow_missing_input or args.allow_event_command
+                or args.log_event or args.designer or args.designer_pid or args.designer_launcher or args.probes):
             raise ValueError("Resume takes the existing run directory and optional native attestation")
         if not args.native_outcome and (args.failed_node or args.skipped_node):
             raise ValueError("Failed/skipped nodes require a native outcome")
@@ -568,10 +570,12 @@ def _migrate_command(args):
         try:
             result = prepare_migration(args.workflow, args.run_dir, supplied=_read_answers(args.answers) if args.answers else None,
                                        interactive=args.interactive, allow_missing=args.allow_missing_input,
-                                       event_commands=tuple(args.allow_event_command), log_event_ids=args.log_event)
+                                       event_commands=tuple(args.allow_event_command), log_event_ids=args.log_event,
+                                       include_probes=args.probes)
         except PathAccessError:
             return json.loads((args.run_dir / "migration.json").read_text(encoding="utf-8")), 2
-    elif args.designer and not (args.answers or args.interactive or args.allow_missing_input or args.allow_event_command or args.log_event):
+    elif args.designer and not (args.answers or args.interactive or args.allow_missing_input or args.allow_event_command
+                                or args.log_event or args.probes):
         result = json.loads((args.run_dir / "migration.json").read_text(encoding="utf-8"))
     else:
         raise ValueError("Provide a workflow or use --designer with a prepared run directory")

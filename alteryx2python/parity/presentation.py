@@ -210,7 +210,7 @@ def _designer(args, state_file, state):
         elif supplied_answers is not None:
             profile["answers"] = supplied_answers
         profile["log_event_ids"] = list(event_ids)
-        profile["probe_mode"] = "full" if include_probes else "outputs_only"
+        profile["probe_mode"] = _read(case / "native" / "manifest.json")["probe_mode"]
         profile["case"] = str(case)
         write_json(profile_path, profile)
         _save_latest(state_file, {**state, "case": str(case), "profile": str(profile_path)})
@@ -680,13 +680,15 @@ def _compare(args, case):
             final_status, final_count, final_summary = "mismatch", len(outcomes), "Workflow outcome differed."
         else:
             final_status, final_count, final_summary = native_status, "—", "Final output evidence incomplete."
-    else:
+    elif manifest.get("probe_mode") != "outputs_only":
         final_status, final_count, final_summary = native_status, native_count, "No file outputs; evaluated via node probes."
+    else:
+        final_status, final_count, final_summary = "incomplete", "—", "The workflow produced no final file evidence."
 
     skipped_amp = parity.get("skipped_amp_probes")
     if manifest.get("probe_mode") == "outputs_only" and not skipped_amp:
         probe_status, probe_count = "skipped (fast)", 0
-        probe_summary = "Final outputs verified directly; run `demo designer --probes` for node-level trace."
+        probe_summary = "Use `parity compare-browse` for an available Designer cache."
     elif skipped_amp:
         probe_status, probe_count = "skipped (--skip-amp-probes)", 0
         probe_summary = f"Skipped {skipped_amp} AMP probe(s); final outputs verified directly."

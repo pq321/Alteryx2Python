@@ -98,6 +98,12 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--output-dir", type=Path, required=True)
     amp_export = commands.add_parser("prepare-amp-export", help="Prepare a Designer workflow to export AMP probes as classic YXDB")
     amp_export.add_argument("directories", nargs="+", type=Path)
+    browse = commands.add_parser("compare-browse", help="Compare existing Designer Browse Everywhere anchors with Phase 1")
+    browse.add_argument("workflow", type=Path)
+    browse.add_argument("cache", type=Path)
+    browse.add_argument("--install-bin", required=True, type=Path)
+    browse.add_argument("--anchor", action="append", required=True, metavar="ID:ANCHOR")
+    browse.add_argument("--output", required=True, type=Path)
     scope = commands.add_parser("phase-one-scope", help="Report the selected palette and runtime profiles")
     scope.add_argument("--output", type=Path, required=True)
     scope.add_argument("--samples", type=Path, help="Scan an installed Designer sample directory for configured fixtures")
@@ -199,6 +205,12 @@ def main(argv: list[str] | None = None) -> int:
 
             print(json.dumps([prepare_amp_export(directory) for directory in args.directories], ensure_ascii=False))
             return 0
+        if args.command == "compare-browse":
+            from .browse_everywhere import compare_browse
+
+            result = compare_browse(args.workflow, args.cache, args.install_bin, args.anchor, args.output)
+            print(json.dumps({"status": result["status"], "report": str(args.output.resolve())}))
+            return int(result["status"] != "match")
         if args.command == "phase-one-plan":
             from .matrix import prepare_sample_matrix
 

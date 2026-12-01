@@ -97,16 +97,20 @@ such as `{"status":"success"}` or
 `{"status":"failed","failed_nodes":["3"]}`. The script reports pending and
 nonmatching runs as nonzero during collection.
 
-AMP probe files use a different YXDB format. Prepare a second Designer workflow
-to export those probes to classic YXDB without changing the engine of the
-original workflow. Keep the original probe files and inspect both runs before
-attesting. The review records the raw and classic file hashes.
+The collector reads AMP and Classic YXDB probes directly. `demo compare` requests
+a Classic export in Designer only for captured AMP files that use unsupported
+encodings. Keep the original files and the export receipts for those probes.
+Invalid captures are reported as unreadable. Standard `demo designer` runs with
+final files capture those files alone. Use `parity compare-browse` to compare
+named output anchors from an existing Designer Browse Everywhere cache.
 
 Control Container logs include file-output records emitted by probes inside the
 container. The collector removes only events whose tool ID, message type and
 destination identify an injected probe. It preserves those rows in
 `excluded_probe_log_rows` in `native.json` and keeps the original YXDB hashes.
 The normalized log is also used for comparisons at connected Control inputs.
+
+For a manual Classic export, use the existing export command.
 
 ```powershell
 & $py -m alteryx2python.parity prepare-amp-export "$proof/amp-run" | Set-Content "$proof/amp-export-plan.json"

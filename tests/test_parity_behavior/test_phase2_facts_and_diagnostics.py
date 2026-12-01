@@ -336,6 +336,45 @@ def test_skip_amp_probes_and_amp_batch_preserves_valid_files_on_not_idle(tmp_pat
     assert native_probe_path(case / "native" / probe["file"]).is_file()
 
 
+def test_compare_reads_amp_anchor_and_flags_corrupt_probe(tmp_path, monkeypatch):
+    fixtures = Path(__file__).parents[1] / "test_yxdb_amp/fixtures"
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["A B C"], [["x\ty\t1"]])
+    sink = builder.add_csv_output("out.csv")
+    builder.connect(source, sink)
+    workflow = tmp_path / "selected.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    case = tmp_path / "case"
+    assert main(["migrate", str(workflow), "--run-dir", str(case), "--probes"]) == 0
+    native = case / "native"
+    manifest = verify_manifest(native)
+    probe, = manifest["probes"]
+    assert (probe["node_id"], probe["anchor"]) == (str(source), "Output")
+    path = native / probe["file"]
+    path.write_bytes((fixtures / "delim_tsv_out.yxdb").read_bytes())
+    (native / manifest["sink_files"][str(sink)]).write_bytes(b"A B C\r\nx\ty\t1\r\n")
+
+    def unexpected_export(*args, **kwargs):
+        pytest.fail("Readable and corrupt AMP probes must both bypass Designer export")
+
+    monkeypatch.setattr(presentation, "launch_designer_plan", unexpected_export)
+    argv = ["demo", "compare", "--case", str(case), "--archive"]
+    assert main([*argv, "--outcome", "success"]) == 0
+    report = json.loads((case / "delivery/native-vs-phase-one.json").read_text(encoding="utf-8"))
+    assert report["comparisons"] and report["probe_mode"] == "full"
+    assert not report["unreadable_native_outputs"]
+
+    (native / "manual-review.json").unlink()
+    path.write_bytes(AMP_HEADER + b"truncated")
+    write_json(case / "designer-run.json", [
+        {"status": "outputs_ready", "workflow": str(native / manifest["instrumented_file"])},
+    ])
+    assert main(argv) == 1
+    report = json.loads((case / "delivery-2/native-vs-phase-one.json").read_text(encoding="utf-8"))
+    assert report["status"] == "incomplete"
+    assert report["unreadable_native_outputs"][0]["node_id"] == str(source)
+
+
 def test_diagnostic_brief_reports_real_columns_sheets_and_errors():
     """Diagnostic brief surfaces real column names, sheet names, cell coordinates, and error messages."""
     manifest = {
