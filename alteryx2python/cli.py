@@ -103,6 +103,14 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_parser.add_argument('--log')
     audit_parser.set_defaults(func=_audit_command)
 
+    portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
+    portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")
+    portfolio.add_argument("--output-dir", type=Path, required=True, help="New directory for portfolio reports")
+    portfolio.add_argument("--jobs", type=int, default=4, help="Concurrent source scans (default: 4)")
+    portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
+                           help="Additional directory for local shared macros")
+    portfolio.set_defaults(func=_scan_portfolio_command)
+
     generate_parser = subparsers.add_parser("generate", help="Generate a Python script for one workflow")
     generate_parser.add_argument("workflow")
     generate_parser.add_argument("--output", required=True)
@@ -642,6 +650,21 @@ def _audit_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     report = audit_workflow(workflow, run=args.run, answers=_read_answers(args.answers) if args.answers else None, runtime=runtime,
                             parameter_mode=args.parameter_mode, delivery_profile=args.delivery_profile)
     return report, 0 if report['status'] == 'completed' else 2
+
+
+def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from alteryx2python.portfolio import scan_portfolio, write_portfolio
+
+    if not 1 <= args.jobs <= 64:
+        raise ValueError("--jobs must be between 1 and 64")
+    if args.output_dir.exists():
+        raise FileExistsError(args.output_dir)
+    rows, summary = scan_portfolio(args.sources, jobs=args.jobs, macro_roots=args.macro_root)
+    write_portfolio(args.output_dir, rows, summary)
+    incomplete = summary["scan_errors"] or not summary["workflow_count"]
+    return {"command": "scan-portfolio", "status": "incomplete" if incomplete else "completed", **summary}, (
+        1 if incomplete else 0
+    )
 
 
 def _run_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:

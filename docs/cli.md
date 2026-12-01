@@ -51,6 +51,37 @@ The prepared Designer copy and both target runs share a recorded clock for
 ordinary Formula fields. Clock-dependent tools and Macro internals outside
 that binding require their own native evidence.
 
+## Portfolio scanning
+
+```powershell
+uv run --offline alteryx2python scan-portfolio "E:/Company/Exports" --jobs 4 --output-dir "E:/Migration/portfolio-01"
+```
+
+The scan visits `.yxmd`, `.yxwz` and `.yxzp` recursively, including nested
+packages. It extracts workflow and Macro definitions to temporary directories.
+The audit compiles the default configuration in memory without executing the
+workflow, reading table data, opening Designer or connecting to databases.
+Use repeatable `--macro-root` options to resolve shared Macro definitions.
+
+| Wave | Meaning |
+| --- | --- |
+| 1 | Pilot candidate. The target package compiles, has a final file output and carries no active static finding. Verify with Designer before batch acceptance. |
+| 2 | The target package compiles. Configuration, environment or delivery checks need review. |
+| 3 | Compilation is blocked or a workflow could not be scanned. |
+
+`local-details.json` identifies individual workflows and includes diagnostic
+details. Keep it inside the company environment.
+`shareable-summary.json` and successful scan stdout contain aggregate counts,
+known tool names and fixed diagnostic categories. Unknown tool and Macro names
+are grouped together. The unlock curve estimates how many additional
+workflows would become pilot candidates after every reported finding on
+each workflow is addressed. Archive and parse failures are outside the
+projection.
+
+The command returns `0` for a completed scan, including portfolios with
+migration blockers, and `1` for an incomplete scan. A separate scan error
+count distinguishes unreadable sources from workflows that were audited.
+
 ## Commands
 
 Inspect a workflow:

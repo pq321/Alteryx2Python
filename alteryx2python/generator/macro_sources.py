@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path, PureWindowsPath
 from xml.etree import ElementTree as ET
+
+
+_SCAN_MACRO_ROOTS = ContextVar("scan_macro_roots", default=None)
+
+
+@contextmanager
+def portfolio_macro_roots(roots):
+    installed = [path for path in _installed_macro_roots() if not str(path).startswith(("\\\\", "//"))]
+    token = _SCAN_MACRO_ROOTS.set(tuple(dict.fromkeys(Path(os.path.abspath(path)) for path in (*roots, *installed))))
+    try:
+        yield
+    finally:
+        _SCAN_MACRO_ROOTS.reset(token)
 
 
 def _installed_macro_roots():
@@ -33,15 +48,24 @@ def _installed_macro_roots():
 
 
 def resolve_macro_path(raw, base, embedded=()):
-    path = Path(raw)
+    roots = _SCAN_MACRO_ROOTS.get()
+    path = Path(raw.replace("\\", "/") if roots is not None else raw)
+    if roots is not None and (
+        not raw or (PureWindowsPath(raw).drive and not path.is_absolute())
+    ):
+        return None
     if path.is_absolute():
         candidates = (path,)
     else:
         from itertools import chain
 
-        candidates = (root / path for root in chain((Path(base),), _installed_macro_roots()))
+        candidates = (root / path for root in chain((Path(base),), roots if roots is not None else _installed_macro_roots()))
     for candidate in candidates:
+        if roots is not None and not any(Path(os.path.abspath(candidate)).is_relative_to(root) for root in roots):
+            continue
         selected = candidate.resolve()
+        if roots is not None and not any(selected.is_relative_to(root) for root in roots):
+            continue
         if selected.is_file() or str(selected) in embedded:
             return selected
     return None

@@ -130,7 +130,8 @@ def _expressions(node, config):
         yield field, config.get(field)
 
 
-def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=False, messages_exposed=False):
+def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=False, messages_exposed=False, *,
+               delivery_scan=False, app=False):
     by_id = {node.node_id: node for node in workflow.nodes}
     _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
     for node in workflow.nodes:
@@ -138,6 +139,15 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
         skipped = inactive or node.node_id in detour_skips or None in container_guards(node, by_id, workflow.edges)
         location = {'source': workflow.source_file, 'macro_call_path': list(call_path),
                     'node_id': node.node_id, 'tool_type': node.tool_type, 'active': not skipped}
+        if delivery_scan:
+            if node.tool_type in {'RunCommand', 'Email', 'PortfolioComposerRender'}:
+                yield {**location, 'code': 'side_effect_delivery'}
+            if app and node.tool_type == 'DynamicInput':
+                yield {**location, 'code': 'app_dynamic_input_preflight'}
+            file = str(config.get('file', '')).casefold()
+            if (node.tool_type in {'DbFileInput', 'DbFileOutput'}
+                    and file.startswith(('odbc:', 'oledb:', 'dcm:', 'oci:', 'aka:'))):
+                yield {**location, 'code': 'database_connection_binding'}
         if contracts:
             for issue in node_contract_issues(node, engine, contracts):
                 yield {**location, **issue, 'impact': 'execution'}
@@ -165,7 +175,7 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                     child.metadata['embedded_macros'] = embedded
                     exposed = messages_exposed or feeds_control_log(node, by_id, workflow.edges)
                     yield from _inventory(child, engine, contracts, (*call_path, node.node_id), (*parents, path),
-                                          skipped, exposed)
+                                          skipped, exposed, delivery_scan=delivery_scan, app=app)
             except (OSError, ValueError, ET.ParseError) as error:
                 yield {**location, 'code': 'unreadable_macro', 'reference': reference, 'message': str(error)}
         elif metadata is None or metadata.execution_profile == 'unavailable':
@@ -174,7 +184,7 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
     if workflow.source_xml:
         root = ET.fromstring(workflow.source_xml)
         for gap in _event_checks(workflow.source_xml):
-            if gap['code'] == 'unsupported_workflow_event':
+            if delivery_scan or gap['code'] == 'unsupported_workflow_event':
                 yield {**gap, 'source': workflow.source_file, 'macro_call_path': list(call_path), 'active': not inactive}
         record_limit = root.find('./Properties/GlobalRecordLimit')
         if record_limit is not None and record_limit.get('value', '').strip() not in {'', '0'}:
@@ -194,17 +204,18 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
 
 
 def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,
-                   log_event_ids=(), staged_input_preflight=False):
+                   log_event_ids=(), staged_input_preflight=False, delivery_scan=False):
     from alteryx2python.generator.readable import ReadablePythonGenerator
     from alteryx2python.runtime.executor import run_workflow_graph, workflow_uses_amp
 
     engine = 'amp' if workflow_uses_amp(workflow.source_xml) else 'classic'
+    scan_options = {'delivery_scan': delivery_scan, 'app': Path(workflow.source_file).suffix.lower() == '.yxwz'}
     try:
         contracts = contract_root()
-        original = list(_inventory(workflow, engine, contracts))
+        original = list(_inventory(workflow, engine, contracts, **scan_options))
     except (KeyError, OSError, ValueError) as error:
         contracts = None
-        original = list(_inventory(workflow, engine, contracts))
+        original = list(_inventory(workflow, engine, contracts, **scan_options))
         original.append({'code': 'contract_audit_unavailable', 'message': str(error), 'active': True})
     issues = original
     prepared = None
@@ -213,7 +224,7 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
     except (KeyError, ValueError, NotImplementedError, UnsupportedExpressionError, ET.ParseError) as error:
         issues.append({'code': 'app_configuration_failed', 'message': str(error), 'active': True})
     else:
-        issues = list(_inventory(prepared, engine, contracts))
+        issues = list(_inventory(prepared, engine, contracts, **scan_options))
         issues.extend(({**item, 'active': False, 'saved_only': True}
                        if item['code'] != 'contract_audit_unavailable' else item)
                       for item in original if item not in issues)
@@ -224,9 +235,15 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
         if staged_input_preflight and prepared is not None:
             simulated_inputs = portable_staging_bindings(prepared)
         input_bindings = {**simulated_inputs, **((runtime or {}).get('input_bindings') or {})}
-        ReadablePythonGenerator().generate(workflow, answers=answers, parameter_mode=parameter_mode,
-                                           delivery_profile=delivery_profile, log_event_ids=log_event_ids,
-                                           input_bindings=input_bindings, collect_expression_issues=True)
+        if delivery_scan:
+            from alteryx2python.generator.package_compiler import ModularPackageGenerator
+
+            package = ModularPackageGenerator().generate(workflow, answers=answers, input_bindings=input_bindings)
+            compilation['file_outputs'] = len(package.config_spec.outputs)
+        else:
+            ReadablePythonGenerator().generate(workflow, answers=answers, parameter_mode=parameter_mode,
+                                               delivery_profile=delivery_profile, log_event_ids=log_event_ids,
+                                               input_bindings=input_bindings, collect_expression_issues=True)
     except (KeyError, ValueError, NotImplementedError, UnsupportedExpressionError, OSError, ET.ParseError) as error:
         compilation = {'status': 'blocked', 'issues': getattr(error, 'issues', None) or [{'reason': str(error)}]}
     if simulated_inputs:
