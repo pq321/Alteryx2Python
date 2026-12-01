@@ -103,6 +103,15 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_parser.add_argument('--log')
     audit_parser.set_defaults(func=_audit_command)
 
+    portfolio = subparsers.add_parser("scan-portfolio", help="Inventory Alteryx assets and migration gaps offline")
+    portfolio.add_argument("paths", nargs="+", type=Path)
+    portfolio.add_argument("--output", required=True, type=Path)
+    portfolio.add_argument("--workers", type=_positive_integer, help="Number of parallel file readers")
+    portfolio.add_argument("--keep-extracted", type=Path, help="Retain extracted workflow XML in this directory")
+    portfolio.add_argument("--zip-encoding", help="Legacy ZIP member-name encoding, for example gb18030")
+    portfolio.add_argument("--top", type=_positive_integer, default=20, help="Maximum number of unlock ranks and steps")
+    portfolio.set_defaults(func=_scan_portfolio_command)
+
     generate_parser = subparsers.add_parser("generate", help="Generate a Python script for one workflow")
     generate_parser.add_argument("workflow")
     generate_parser.add_argument("--output", required=True)
@@ -1203,6 +1212,33 @@ def _command_error_report(
         "diagnostics": list(context.diagnostics),
         "trace": context.execution_report(),
     }
+
+
+def _positive_integer(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected an integer greater than zero")
+    return number
+
+
+def _scan_portfolio_command(args):
+    from alteryx2python._portfolio_assets import zip_encoding
+    from alteryx2python._portfolio_reports import write_reports
+    from alteryx2python.portfolio_scanner import DEFAULT_WORKERS, scan_portfolio
+
+    def progress(done, total):
+        if done == total or done == 0 or done % max(1, total // 20) == 0:
+            print(f"scan-portfolio {done}/{total} inputs processed", file=sys.stderr, flush=True)
+
+    output = Path(os.path.abspath(args.output))
+    result = scan_portfolio(
+        args.paths, workers=args.workers or DEFAULT_WORKERS, keep_extracted=args.keep_extracted,
+        zip_encoding=zip_encoding(args.zip_encoding) if args.zip_encoding else None,
+        progress=progress, exclude=(output,),
+    )
+    stats = write_reports(result, output, top=args.top)
+    return {"command": "scan-portfolio", "status": "completed_with_errors" if stats["scan_errors"] else "completed",
+            "output": str(output), **stats}, 0
 
 
 def _readable_command(args):

@@ -20,9 +20,10 @@ SUPPORTED_FUNCTIONS = frozenset(FUNCTION_REGISTRY) | {"IIF", "SWITCH"}
 
 
 class _ExpressionParser:
-    def __init__(self, tokens: list[str]) -> None:
+    def __init__(self, tokens: list[str], *, allow_unknown_functions: bool = False) -> None:
         self.tokens = tokens
         self.position = 0
+        self.allow_unknown_functions = allow_unknown_functions
 
     def parse(self):
         node = self._parse_or()
@@ -150,7 +151,7 @@ class _ExpressionParser:
     def _parse_function(self):
         name = self._advance()
         normalized_name = name.upper()
-        if normalized_name not in SUPPORTED_FUNCTIONS:
+        if normalized_name not in SUPPORTED_FUNCTIONS and not self.allow_unknown_functions:
             raise UnsupportedExpressionError(f"Unsupported expression function: {name}")
         self._expect("(")
         args = []
@@ -226,8 +227,9 @@ def _is_identifier(token: str) -> bool:
     return token.replace("_", "").isalnum() and not token[0].isdigit()
 
 
-def parse_expression(expression: str):
+def parse_expression(expression: str, *, allow_unknown_functions: bool = False):
+    """Parse an expression, optionally retaining unknown calls for static inventory."""
     stripped = expression.strip()
     if not stripped:
         raise UnsupportedExpressionError("Empty expressions are not supported")
-    return _ExpressionParser(tokenize(stripped)).parse()
+    return _ExpressionParser(tokenize(stripped), allow_unknown_functions=allow_unknown_functions).parse()

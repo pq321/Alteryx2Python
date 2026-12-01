@@ -125,7 +125,7 @@ def _expressions(node, config):
         yield field, config.get(field)
 
 
-def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_exposed=False):
+def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_exposed=False, *, follow_macros=True):
     by_id = {node.node_id: node for node in workflow.nodes}
     _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
     for node in workflow.nodes:
@@ -141,6 +141,8 @@ def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_expo
             continue
         metadata = TOOL_REGISTRY._registry.get(node.tool_type)
         if node.tool_type.startswith('Macro_'):
+            if not follow_macros:
+                continue
             reference = config.get('macro_path', '')
             try:
                 path = resolve_macro_path(reference, config.get('base_dir', Path(workflow.source_file).parent)) if reference else None
@@ -175,6 +177,11 @@ def _inventory(workflow, call_path=(), parents=(), inactive=False, messages_expo
             expression = _value(owner, 'Expression').strip().replace('{{INPUT}}', '[__action_input__]')
             if expression and (issue := _formula_issue(expression)):
                 yield {**location, **issue, 'field': 'RuntimeProperties/Actions/Expression'}
+
+
+def inventory_local_workflow(workflow):
+    """Inventory saved XML and IR without resolving dependencies or compiling."""
+    return list(_inventory(workflow, follow_macros=False))
 
 
 def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,

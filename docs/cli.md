@@ -53,6 +53,21 @@ uv run alteryx2python generate-samples "D:/Alteryx/Samples/en" --output-dir "rep
 
 `generate-samples` preserves the source directory layout under `--output-dir`, writes one `.py` file per `.yxmd`/`.yxwz`, and reports unsupported nodes per workflow so the remaining tool backlog stays visible.
 
+Scan a portfolio for migration planning:
+
+```powershell
+python -m alteryx2python scan-portfolio "E:/Alteryx/Workflows" "E:/Alteryx/Packaged/App.yxzp" --output "E:/Reports/Portfolio" --workers 8
+```
+
+Pass directories recursively or list individual `.yxmd`, `.yxwz`, `.yxmc`, `.yxzp`, and `.zip` files. Package extraction selects only those three XML member types, including macro definitions under `_externals`. Temporary copies are cleaned up by default. Use `--keep-extracted DIR` to retain the selected XML. ZIP names use the UTF-8 flag, the Info-ZIP Unicode path field, or CP437 by default. Set `--zip-encoding gb18030` or another legacy code page when required.
+
+- Review `portfolio-scan.json`, `portfolio-scan.md`, and `workflows.csv` locally. These retain source paths, raw plugin IDs, macro dependencies, and the blockers behind each wave. An invalid input or package member appears as `scan_error` and the scan continues. A completed report with per-file errors returns exit code 0 and status `completed_with_errors` on stdout.
+- Share the `portfolio-aggregate-summary.json` and `portfolio-aggregate-summary.md` files for planning. Known public identifiers use names from the project's catalog or allowlists. Other identifiers use aliases assigned within the report. The alias lookup is in the local JSON.
+- A byte-identical raw copy beside a matching package or in its same-stem unpacked directory is listed with `duplicate_of`. A differing definition is counted as a separate version. Macro resolution uses supplied assets. Include the containing directory to resolve dependencies next to a raw workflow.
+- `workflow_hits` counts distinct workflows and apps, including hits through nested macro dependencies. `occurrences` counts physical nodes or configuration occurrences across distinct scanned definitions. Each macro definition and invalid package also receives a local wave. The migration wave and unlock denominators count only `.yxmd` and `.yxwz`.
+- Wave 1 passes the static checks. Wave 2 has up to three ordinary implementation gaps such as a known format gap or missing macro. Environment mappings also fit Wave 2. Wave 3 includes complex blockers such as scripts, reporting, invalid XML, or more than three implementation gaps. Tool support fields describe parser, audit, and native compilation capabilities at the tool level. Individual configurations, data compatibility, and execution require separate validation.
+- The unlock ranking measures how many workflows become green if each item is fixed on its own. The curve applies fixes cumulatively, selecting the next largest immediate gain and breaking ties by reach. Permanent blockers such as environment bindings or expression syntax stay in the model. Use `--top N` to change the default of 20 ranking entries and steps.
+
 Run a target node:
 
 ```powershell
