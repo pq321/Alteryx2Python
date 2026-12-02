@@ -904,7 +904,7 @@ def test_workflow_logging_and_email_events_decoupled_into_config(tmp_path: Path)
 
 
 def test_vectorized_string_math_conditional_and_relational_operators(tmp_path: Path):
-    """Exercise vectorized functions, np.where/np.select, Join, Union, Unique, RecordID, Sample, RegEx, Transpose."""
+    """Exercise vectorized functions and conditionals through the generated package."""
     builder = WorkflowBuilder()
     left_in = builder.add_text_input(
         ["id", "raw_name", "score", "tag"],
@@ -970,7 +970,6 @@ def test_vectorized_string_math_conditional_and_relational_operators(tmp_path: P
     ElementTree.ElementTree(root).write(wf_path, encoding="utf-8")
     workflow = XmlWorkflowParser().parse(wf_path)
     artifact = ModularPackageGenerator().generate(workflow)
-    assert "np.select" in artifact.files["transforms.py"]
     pkg_dir = tmp_path / "ops_pkg"
     out_dir = tmp_path / "ops_out"
     artifact.write(pkg_dir)
@@ -983,6 +982,8 @@ def test_vectorized_string_math_conditional_and_relational_operators(tmp_path: P
     rows = _read_csv(out_dir / "enriched.csv")
     assert rows[0][0] == "RecordID"
     assert len(rows) == 3  # header + K1, K2
+    records = [dict(zip(rows[0], row)) for row in rows[1:]]
+    assert {row["id"]: row["band"] for row in records} == {"K1": "HIGH", "K2": "MID"}
 
 
 def test_union_reshape_stateful_reporting_and_loop_macros(tmp_path: Path):
@@ -1299,7 +1300,9 @@ def test_crosstab_transpose_datetime_and_vectorized_lowering_edges(tmp_path: Pat
         casefold_comparisons=True,
     )
     assert "casefold" in special_q.code
-    neg_expr = try_lower_vectorized(UnaryExpression("-", FieldReference("val")), "df")
+    neg_expr = try_lower_vectorized(
+        UnaryExpression("-", FieldReference("val")), "df", known_column_kinds={"val": "numeric"},
+    )
     assert neg_expr.code == "(-df['val'])"
     null_cmp = try_lower_vectorized(BinaryExpression(FieldReference("val"), "!=", LiteralExpression(None)), "df")
     assert null_cmp.code == "df['val'].notna()"
@@ -1468,7 +1471,7 @@ def test_standalone_formula_promotes_decimal_after_append(tmp_path):
     artifact = ModularPackageGenerator().generate(workflow)
     artifact.write(package)
     assert "def compute_金額(" in artifact.files["transforms.py"]
-    assert "as_formula_series" in artifact.files["transforms.py"]
+    assert "apply_binary_series" in artifact.files["transforms.py"]
     output = tmp_path / "output"
     run = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", str(package), "--output-dir", str(output)],

@@ -6,15 +6,30 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
+from alteryx2python.expressions.functions import normalize_regex_pattern, normalize_regex_replacement
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 
 
-def _replacement(template: str, match: re.Match[str]) -> str:
-    result = template
-    for index, value in enumerate(match.groups(), start=1):
-        result = result.replace(f"${index}", "" if value is None else value)
-    return result
+def regex_match_series(values, pattern):
+    return pd.array(
+        [None if pd.isna(value) else pattern.fullmatch(str(value)) is not None for value in values],
+        dtype="boolean",
+    )
+
+
+def regex_replace_series(values, pattern, template, copy_unmatched):
+    replacement = normalize_regex_replacement(template)
+
+    def replace(value):
+        if pd.isna(value):
+            return None
+        text = str(value)
+        if copy_unmatched:
+            return pattern.sub(replacement, text)
+        return "".join(match.expand(replacement) for match in pattern.finditer(text))
+
+    return values.map(replace)
 
 
 def _regex_flags(config: dict[str, Any]) -> int:
@@ -74,25 +89,19 @@ def regex_tool(
         raise TypeError("Input anchor must contain a pandas DataFrame")
     field = str(config.get("field", ""))
     ensure_fields_exist(input_frame, [field])
-    pattern = re.compile(str(config.get("regex_expression", "")), flags=_regex_flags(config))
     method = str(config.get("method", "Match"))
-
+    expression = str(config.get("regex_expression", ""))
+    if method in {"Match", "Replace"}:
+        expression = normalize_regex_pattern(expression)
+    pattern = re.compile(expression, flags=_regex_flags(config))
     output = input_frame.copy()
     if method == "Match":
         match_field = str(config.get("match_field", f"{field}_Matched"))
-        output[match_field] = [pattern.search("" if pd.isna(value) else str(value)) is not None for value in output[field]]
+        output[match_field] = regex_match_series(output[field], pattern)
     elif method == "Replace":
         template = str(config.get("replace_expression", ""))
         copy_unmatched = bool(config.get("copy_unmatched", True))
-        values = []
-        for value in output[field]:
-            text = "" if pd.isna(value) else str(value)
-            match = pattern.search(text)
-            if match is None:
-                values.append(text if copy_unmatched else "")
-            else:
-                values.append(_replacement(template, match))
-        output[field] = values
+        output[field] = regex_replace_series(output[field], pattern, template, copy_unmatched)
     elif method == "ParseComplex":
         fields = [str(item) for item in config.get("parse_complex_fields", [])]
         for field_name in fields:

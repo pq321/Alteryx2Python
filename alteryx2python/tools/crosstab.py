@@ -62,8 +62,12 @@ def _header_key(value):
     return None if pd.isna(value) else str(value).casefold()
 
 
+def _pivot_fields(frame, groups, header, data):
+    return pd.DataFrame({name: field_value(frame, name) for name in [*groups, header, data]})
+
+
 def pivot_crosstab(frame, groups, header, data, methods, separator, field_size):
-    frame = pd.DataFrame({name: field_value(frame, name) for name in [*groups, header, data]})
+    frame = _pivot_fields(frame, groups, header, data)
     single_method = len(methods) == 1
     total_column = ("TotCol", "total_column") in methods
     total_row = ("TotRow", "total_row") in methods
@@ -153,17 +157,14 @@ def crosstab_tool(
     method = str(config.get("method", "First"))
     if not header_field or not data_field:
         raise ValueError("CrossTab config requires header_field and data_field")
-    keys = [*group_fields, header_field, data_field]
-    input_values = pd.DataFrame({name: field_value(input_frame, name) for name in keys})
-
     methods = config.get("methods")
     if methods:
         output = pivot_crosstab(
-            input_values, group_fields, header_field, data_field, crosstab_methods(methods),
+            input_frame, group_fields, header_field, data_field, crosstab_methods(methods),
             config.get("separator", ","), config.get("field_size"),
         )
     else:
-        output = _legacy_pivot(input_values, group_fields, header_field, data_field, method, config.get("separator", ","))
+        output = _legacy_pivot(input_frame, group_fields, header_field, data_field, method, config.get("separator", ","))
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
@@ -187,6 +188,7 @@ def _legacy_pivot(input_frame, group_fields, header_field, data_field, method, s
     method = method.lower()
     if method not in {'first', 'last', 'count', 'sum', 'avg', 'average', 'min', 'max', 'median', 'concat', 'concatenate'}:
         raise NotImplementedError(f'CrossTab aggregation is unsupported: {method}')
+    input_frame = _pivot_fields(input_frame, group_fields, header_field, data_field)
     header_values = list(dict.fromkeys(input_frame[header_field].dropna().astype(str).tolist()))
     grouped_rows: dict[tuple[Any, ...], dict[str, Any]] = {}
     cells = {}

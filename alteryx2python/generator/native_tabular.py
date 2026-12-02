@@ -121,27 +121,17 @@ def lower_tabular(compiler, kind, config, frame):
                 'duplicate = ordered.duplicated(subset=keys, keep="first")',
                 'return ordered.loc[~duplicate].copy(), ordered.loc[duplicate].copy()']
     if kind == 'RecordID':
-        from alteryx2python.tools.recordid import TYPE_MAP
+        from alteryx2python.tools.recordid import TYPE_MAP, recordid_frame
         field, start, position = config.get('field_name', 'RecordID'), int(config.get('start_value', 1)), int(config.get('position', 0))
         dtype, groups = config.get('field_type', 'Int32'), config.get('group_fields', [])
         if dtype not in {*TYPE_MAP, "String"} or position not in (0, 1):
             raise UnsupportedLowering('Unsupported RecordID type/position')
-        storage = TYPE_MAP.get(dtype, "Int64")
-        lines = [f'output = {frame}.copy()']
-        if groups:
-            lines += [f'output = output.sort_values({groups!r}, kind="stable", na_position="first").reset_index(drop=True)',
-                      f'ids = (output.groupby({groups!r}, sort=False, dropna=False).cumcount() + {start}).astype({storage!r})']
-        else:
-            lines += [f'ids = pd.Series(range({start}, {start} + len(output)), index=output.index, dtype={storage!r})']
-        if dtype == "String":
-            width = int(config.get("field_size", 6))
-            if width < 1:
-                raise UnsupportedLowering('RecordID string size must be positive')
-            lines += [f'ids = ids.astype("string").str.zfill({width})']
-        lines += [f'output[{field!r}] = ids']
-        if position == 0:
-            lines += [f'output = output[[{field!r}] + [name for name in output.columns if name != {field!r}]]']
-        return lines + ['return output']
+        width = int(config.get("field_size", 6)) if dtype == "String" else 6
+        if width < 1:
+            raise UnsupportedLowering('RecordID string size must be positive')
+        assign = compiler.linker.function(recordid_frame)
+        return [f'return {assign}({frame}, {field!r}, {start!r}, {dtype!r}, {position!r}, {groups!r}, {width!r}, '
+                'strict_integer_range=True)']
     if kind == 'Sample':
         from alteryx2python.tools.sample import sample_mode
 

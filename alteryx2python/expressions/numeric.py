@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from itertools import repeat
 from math import isfinite
 from numbers import Integral
 import operator
@@ -12,18 +13,6 @@ import pandas as pd
 def as_formula_value(value):
     # Alteryx evaluates FixedDecimal arithmetic as Double before storing the result.
     return float(value) if isinstance(value, Decimal) else value
-
-
-def as_formula_series(series):
-    """Apply FixedDecimal promotion when a column is stored as Python objects."""
-    if series.dtype != object:
-        return series
-    decimal_cells = series.map(lambda value: isinstance(value, Decimal))
-    if not decimal_cells.any():
-        return series
-    result = series.copy()
-    result.loc[decimal_cells] = series.loc[decimal_cells].map(as_formula_value)
-    return result
 
 
 def arithmetic_operand(value):
@@ -78,6 +67,13 @@ def divide(left, right):
     return left / right
 
 
+def subtract_or_multiply(left, right, operation):
+    if pd.isna(left) or pd.isna(right):
+        return None
+    left, right = arithmetic_operand(left), arithmetic_operand(right)
+    return left - right if operation == "-" else left * right
+
+
 def compare_values(left, right, operation):
     left = None if pd.isna(left) else as_formula_value(left)
     right = None if pd.isna(right) else as_formula_value(right)
@@ -116,10 +112,16 @@ def modulo(left, right):
     return -remainder if dividend < 0 else remainder
 
 
-def compare_series(left, right, operation):
+def apply_binary_series(left, right, function, *args, dtype=object):
+    """Apply scalar expression semantics, broadcasting scalar operands."""
+    left_series = isinstance(left, pd.Series)
+    right_series = isinstance(right, pd.Series)
+    index = left.index if left_series else right.index
+    left_values = left if left_series else repeat(left)
+    right_values = right if right_series else repeat(right)
     return pd.Series(
-        (compare_values(a, b, operation) for a, b in zip(left, right)),
-        index=left.index, dtype=bool,
+        (function(a, b, *args) for a, b in zip(left_values, right_values)),
+        index=index, dtype=dtype,
     )
 
 

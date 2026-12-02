@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
+from alteryx2python.expressions.functions import _datetime_format
+from alteryx2python.expressions.verified_functions import datetime_parse
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 
@@ -18,8 +21,25 @@ FORMAT_MAP = {
 }
 
 
-def _format_for(format_name: str) -> str:
-    return FORMAT_MAP.get(format_name, format_name)
+def datetime_tool_format(format_name: str) -> str:
+    if format_name in FORMAT_MAP:
+        return FORMAT_MAP[format_name]
+    if format_name.startswith("%"):
+        return format_name
+    tokens = {
+        "yyyy": "%Y", "yy": "%y", "Month": "%B", "Mon": "%b", "MM": "%m",
+        "day": "%A", "dy": "%a", "dd": "%d", "HH": "%H", "hh": "%H",
+        "mm": "%M", "ss": "%S",
+    }
+    pattern = re.sub("|".join(tokens), lambda match: tokens[match[0]], format_name)
+    if not re.fullmatch(r"(?:%[a-zA-Z]|[^a-zA-Z%])+", pattern):
+        raise ValueError(f"Unsupported DateTime format: {format_name}")
+    return pattern
+
+
+def convert_datetime_series(values, pattern, is_from):
+    convert = _datetime_format if is_from else datetime_parse
+    return values.map(lambda value: convert(value, pattern))
 
 
 def datetime_tool(
@@ -38,15 +58,9 @@ def datetime_tool(
     ensure_fields_exist(input_frame, [input_field])
 
     output = input_frame.copy()
-    if config.get("is_from"):
-        parsed = pd.to_datetime(output[input_field], errors="coerce")
-        output[output_field] = parsed.dt.strftime(_format_for(format_name)).fillna("")
-    else:
-        parsed = pd.to_datetime(output[input_field], format=_format_for(format_name), errors="coerce")
-        if format_name == "HH:mm:ss":
-            output[output_field] = parsed.dt.strftime("%H:%M:%S").fillna("")
-        else:
-            output[output_field] = parsed.dt.strftime("%Y-%m-%d").fillna("")
+    output[output_field] = convert_datetime_series(
+        input_frame[input_field], datetime_tool_format(format_name), bool(config.get("is_from")),
+    )
 
     outputs = {"Output": output}
     context.record_node(

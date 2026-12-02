@@ -17,7 +17,7 @@ from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.fields import field_value
 from alteryx2python.expressions.functions import _to_string, call_function
 from alteryx2python.expressions.numeric import (
-    add_nullable, arithmetic_operand, compare_values, divide, formula_truth, modulo,
+    add_nullable, arithmetic_operand, compare_values, divide, formula_truth, modulo, subtract_or_multiply,
 )
 from alteryx2python.expressions.standard_functions import pow_number, predicate_for_field_type
 
@@ -97,13 +97,7 @@ def _evaluate_binary(node: BinaryExpression, row: dict[str, Any], constants: dic
     if node.operator == "^":
         return pow_number(left, right)
     if node.operator in {"-", "*"}:
-        if pd.isna(left) or pd.isna(right):
-            return None
-        left, right = arithmetic_operand(left), arithmetic_operand(right)
-    if node.operator == "-":
-        return left - right
-    if node.operator == "*":
-        return left * right
+        return subtract_or_multiply(left, right, node.operator)
     if node.operator in {"=", "==", "!=", ">", ">=", "<", "<="}:
         return compare_values(left, right, node.operator)
     raise UnsupportedExpressionError(f"Unsupported binary operator: {node.operator}")

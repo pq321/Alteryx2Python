@@ -40,6 +40,6 @@ def test_recordid_rejects_unsupported_field_type(workflow_context):
     with pytest.raises(ValueError, match="Unsupported RecordID field_type"):
         recordid_tool(
             {"Input": pd.DataFrame({"Name": ["A"]})},
-            {"field_name": "Record ID", "field_type": "String"},
+            {"field_name": "Record ID", "field_type": "Double"},
             workflow_context,
         )

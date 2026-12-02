@@ -16,8 +16,32 @@ TYPE_MAP = {
 }
 
 
-def _sequence(length: int, start_value: int) -> pd.Series:
-    return pd.Series(range(start_value, start_value + length), dtype="Int64")
+def recordid_frame(frame, field, start, dtype, position, groups, width=6, *, strict_integer_range=False):
+    if dtype != "String" and dtype not in TYPE_MAP:
+        raise ValueError(f"Unsupported RecordID field_type: {dtype}")
+    if position not in (0, 1):
+        raise ValueError("RecordID position supports 0 (first) or 1 (last)")
+    if dtype == "String" and width < 1:
+        raise ValueError("RecordID string size must be positive")
+
+    output = frame.copy()
+    storage = TYPE_MAP.get(dtype, "Int64")
+    if groups:
+        missing = [name for name in groups if name not in output.columns]
+        if missing:
+            raise KeyError(f"Missing RecordID group fields: {', '.join(missing)}")
+        output = output.sort_values(groups, kind="stable", na_position="first").reset_index(drop=True)
+        ids = (output.groupby(groups, sort=False, dropna=False).cumcount() + start).astype(storage)
+    else:
+        # Generated packages have always checked the storage range when constructing ungrouped IDs.
+        range_dtype = storage if strict_integer_range else "Int64"
+        ids = pd.Series(range(start, start + len(output)), index=output.index, dtype=range_dtype).astype(storage)
+    if dtype == "String":
+        ids = ids.astype("string").str.zfill(width)
+    output[field] = ids
+    if position == 0:
+        output = output[[field, *(name for name in output.columns if name != field)]]
+    return output
 
 
 def recordid_tool(
@@ -36,26 +60,8 @@ def recordid_tool(
     position = int(config.get("position", 0))
     field_type = str(config.get("field_type", "Int32"))
     group_fields = [str(field) for field in config.get("group_fields", [])]
-    if field_type not in TYPE_MAP:
-        raise ValueError(f"Unsupported RecordID field_type: {field_type}")
-
-    output = input_frame.copy()
-    if group_fields:
-        missing = [field for field in group_fields if field not in output.columns]
-        if missing:
-            raise KeyError(f"Missing RecordID group fields: {', '.join(missing)}")
-        output = output.sort_values(group_fields, kind="stable", na_position="first").reset_index(drop=True)
-        values = output.groupby(group_fields, sort=False, dropna=False).cumcount() + start_value
-    else:
-        values = _sequence(len(output), start_value)
-    values = values.astype(TYPE_MAP[field_type])
-    values.index = output.index
-    output[field_name] = values
-    if position == 0:
-        columns = [field_name] + [column for column in output.columns if column != field_name]
-        output = output[columns]
-    elif position != 1:
-        raise ValueError("RecordID position supports 0 (first) or 1 (last)")
+    width = int(config.get("field_size", 6)) if field_type == "String" else 6
+    output = recordid_frame(input_frame, field_name, start_value, field_type, position, group_fields, width)
 
     outputs = {"Output": output}
     context.record_node(
