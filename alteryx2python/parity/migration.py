@@ -23,6 +23,7 @@ from alteryx2python.runtime.executor import _target_ancestor_node_ids, _topologi
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
 from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
 from alteryx2python.tools.delivery import XLSX_PROFILE
+from alteryx2python.tools.blobinput import blob_input_options
 from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_list_options
 from alteryx2python.workflow_audit import audit_workflow
 from alteryx2python.workflow_events import bind_logging_events, workflow_events
@@ -160,12 +161,18 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
                 )
         if node.tool_type == "BlobInput" and config is not None:
             name = config.find("FileName")
-            if name is not None and name.text and config.findtext("ModifyMethod", "").strip().casefold() in {"", "none"}:
+            _, _, method, stop_on_error, *_ = blob_input_options(node.config["normalized"])
+            if name is not None and name.text and method == "none":
                 raw = _resolve_path(name.text, variables, f"Blob Input {node.node_id}")
                 name.text = _stage_input(
-                    root, source_dir, raw, entries, allow_missing,
+                    root, source_dir, raw, entries, allow_missing or not stop_on_error,
                     consumer={"tool": "Blob Input", "node_id": node.node_id},
                 )
+        if node.tool_type == "Directory" and config is not None:
+            folder = config.find("Directory")
+            if folder is not None and folder.text:
+                path = _resolve_path(folder.text, variables, f"Directory {node.node_id}")
+                folder.text = str((source_dir / path).resolve())
         if node.tool_type == "RunCommand" and config is not None:
             program = config.find("ProgramName")
             if program is not None and program.text:
@@ -262,7 +269,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
     elements = {node.get("ToolID"): node for node in document.iter("Node")}
     variables = workflow_variables(workflow)
     variables.update({f"Question.{name}": value for name, value in (answers or {}).items()})
-    local_tools = _dynamic_local_tools() - {"Directory", "DbFileOutput"}
+    local_tools = _dynamic_local_tools() - {"DbFileOutput"}
     next_id = max(map(int, elements)) + 1
     adapters = {}
     for node_id in _topological_order(workflow.nodes, workflow.edges):
@@ -505,21 +512,27 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
                        as_of=as_of if dynamic_inputs or has_render or "target_workflow_sha256" in frozen_receipt else None,
-                       include_probes=include_probes, tool_commands=tool_commands, command_base=source.parent)
+                       include_probes=include_probes, tool_commands=tool_commands, command_base=source.parent,
+                       blob_source_dir=source.parent)
     if answers is not None:
         instrumented = native / manifest["instrumented_file"]
         configured, _ = configure_workflow(instrumented, answers)
-        render_configs = {
+        isolated_configs = {
             node.get("ToolID"): ET.tostring(node.find("Properties/Configuration"))
             for node in ET.parse(instrumented).iter("Node")
             if node.get("ToolID") in manifest.get("render_folders", {})
+            or node.findtext("Properties/Configuration/ModifyFilename_Field", "").startswith("__capture_blob_path_")
+            or any(field.get("field", "").startswith("__capture_blob_path_")
+                   for field in node.findall("Properties/Configuration/FormulaFields/FormulaField"))
         }
         for node in configured.iter("Node"):
-            expected_render = render_configs.get(node.get("ToolID"))
-            if expected_render is not None and ET.tostring(node.find("Properties/Configuration")) != expected_render:
-                raise ValueError(f"App Action changes the isolated Render configuration for tool {node.get('ToolID')}")
+            expected = isolated_configs.get(node.get("ToolID"))
+            if expected is not None and ET.tostring(node.find("Properties/Configuration")) != expected:
+                raise ValueError(f"App Action changes the isolated file configuration for tool {node.get('ToolID')}")
             filename = manifest["sink_files"].get(node.get("ToolID"))
             if filename is None:
+                continue
+            if expected is not None:
                 continue
             config = node.find("Properties/Configuration")
             actual = config.findtext("File", "").partition("|||")[0]
@@ -537,10 +550,10 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
                 inputs_content_sha256[item["snapshot"]] = item["content_sha256"]
     if inputs_content_sha256:
         manifest["inputs_content_sha256"] = inputs_content_sha256
-    manifest["input_origins"] = {
+    manifest.setdefault("input_origins", {}).update({
         item["snapshot"]: {"source": item["source"], "consumers": item["consumers"]}
         for snapshots in (entries, templates) for item in snapshots.values()
-    }
+    })
     manifest.update(frozen_receipt)
     manifest["original_source"] = str(source)
     manifest["original_source_sha256"] = workflow.source_hash
@@ -554,6 +567,7 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
         "runtime_input_dependencies": [
             node.node_id for node in workflow.nodes
             if node.tool_type in {"DynamicInput", "Directory"} or node.tool_type.startswith("Macro_")
+            or (node.tool_type == "BlobInput" and blob_input_options(node.config["normalized"])[2] != "none")
         ],
         "designer_plan": str(plan), "native_workflow": str(native / manifest["instrumented_file"]),
         "answers": str(directory / "answers.json") if is_app else None,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pandas as pd
@@ -8,54 +8,55 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.blobinput import blob_filename_options, blob_modified_path, resolve_blob_path
 
 
 def blob_output_options(config):
     blob_field = config.get("blob_field")
     file_name = config.get("file_name")
-    method = str(config.get("modify_method") or "").strip().casefold()
-    field = config.get("modify_filename_field")
+    method, field = blob_filename_options(config)
     if not blob_field or (not file_name and method != "path"):
         raise ValueError("Blob Output requires a blob field and a destination")
-    if method not in {"", "none", "suffix", "prefix", "filename", "path"}:
-        raise NotImplementedError(f"Unsupported Blob Output filename mode: {method}")
-    if method not in {"", "none"} and not field:
+    if method != "none" and not field:
         raise ValueError("Blob Output filename mode requires a configured field")
     return blob_field, file_name or "", method, field or ""
 
 
-def write_blob_rows(input_frame, base_dir, blob_field, file_name, method, field, *, output_root=None):
+def write_blob_rows(input_frame, base_dir, blob_field, file_name, method, field, *, output_root=None,
+                    preserve_subdirs=False):
     modify_filename = method not in {"", "none"}
     ensure_fields_exist(input_frame, [blob_field] + ([field] if modify_filename else []))
 
-    base_dir = Path(base_dir)
-    destination = Path(file_name or "")
     output_root = Path(output_root).resolve() if output_root is not None else None
     writes = []
+    redirected_sources = {}
     for row in input_frame.to_dict("records"):
         value = row[blob_field]
         if not isinstance(value, (bytes, bytearray, memoryview)):
             raise TypeError(f"Blob Output field {blob_field!r} must contain binary data")
-        target = destination
+        name = ""
         if modify_filename:
             name = row[field]
             if not isinstance(name, str) or not name.strip():
                 raise ValueError("Blob Output requires a nonempty filename value")
-            if method == "path":
-                target = Path(name)
-            elif method == "prefix":
-                target = destination.with_name(name + destination.name)
-            elif method == "suffix":
-                target = destination.with_name(destination.stem + name + destination.suffix)
-            else:
-                target = destination.with_name(name + destination.suffix)
+        path_text = blob_modified_path(file_name, name, method)
         if output_root is not None:
-            relative = target if method == "path" else Path(target.name)
-            redirected = (output_root / relative).resolve()
-            if not redirected.is_relative_to(output_root):
+            windows_path = PureWindowsPath(path_text)
+            basename = windows_path.name
+            if not basename or PureWindowsPath(basename).is_reserved() or basename.endswith((".", " ")) or any(
+                char in '<>:"/\\|?*' or ord(char) < 32 for char in basename
+            ):
+                raise ValueError("Blob Output requires a valid filename")
+            relative = windows_path.as_posix() if preserve_subdirs and not windows_path.anchor else basename
+            target = (output_root / relative).resolve()
+            if not target.is_relative_to(output_root):
                 raise ValueError("Blob Output path leaves the output directory")
-            target = redirected
-        writes.append((base_dir / target, value))
+            original = PureWindowsPath(resolve_blob_path(path_text, base_dir))
+            if redirected_sources.setdefault(PureWindowsPath(target), original) != original:
+                raise ValueError(f"Distinct Blob Output paths resolve to the same isolated name: {basename}")
+        else:
+            target = resolve_blob_path(path_text, base_dir)
+        writes.append((target, value))
     for target, value in writes:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(value)
@@ -75,9 +76,18 @@ def bloboutput_tool(
         raise TypeError("Input anchor must contain a pandas DataFrame")
 
     runtime = context.runtime_config or {}
+    blob_field, file_name, method, field = blob_output_options(config)
+    # The graph capture binds legacy static sinks directly. Dynamic sinks need
+    # a per-tool directory, including configs using the boolean filename flags.
+    capture_root = config.get("capture_output_root")
+    if method != "none" and runtime.get("capture_output_dir"):
+        capture_root = Path(runtime["capture_output_dir"]) / f"blob-{config['node_id']}"
+    runtime_root = None if runtime.get("use_workflow_output_paths") else runtime.get("output_dir")
+    base_dir = config.get("base_dir") or "."
     writes = write_blob_rows(
-        input_frame, config.get("base_dir", "."), *blob_output_options(config),
-        output_root=config.get("capture_output_root") or (None if runtime.get("use_workflow_output_paths") else runtime.get("output_dir")),
+        input_frame, base_dir, blob_field, file_name, method, field,
+        output_root=capture_root or runtime_root,
+        preserve_subdirs=not capture_root and not runtime.get("capture_output_dir"),
     )
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

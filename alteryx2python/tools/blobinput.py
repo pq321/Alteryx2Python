@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pandas as pd
@@ -10,11 +10,55 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 
 
-def _resolve_path(path_text: str, base_dir: str) -> Path:
-    path = Path(path_text)
-    if path.is_absolute():
+def resolve_blob_path(path_text: str, base_dir: str | Path) -> Path:
+    path = Path(path_text.replace("\\", "/"))
+    if path.is_absolute() or PureWindowsPath(path_text).is_absolute():
         return path
-    return Path(base_dir, path_text).resolve()
+    return (Path(base_dir) / path).resolve()
+
+
+def blob_filename_options(config, *, implicit_field=False):
+    field = str(config.get("modify_filename_field") or config.get("modify_field") or "")
+    method = str(config.get("modify_method") or "").strip().casefold()
+    replace_path = str(config.get("replace_entire_path", "")).casefold() in {"true", "1"}
+    modify = str(config.get("modify_filename", "")).casefold() in {"true", "1"}
+    if replace_path or (not method and modify):
+        method = "path"
+    elif not method and implicit_field and field:
+        # Legacy direct callers supplied only a filename field and could use
+        # the configured name when that field was null.
+        return "", field
+    aliases = {
+        "": "none", "none": "none",
+        "append": "suffix", "suffix": "suffix", "appendsuffix": "suffix",
+        "prepend": "prefix", "prefix": "prefix", "prependprefix": "prefix",
+        "filename": "filename", "changefilename": "filename", "replacefilename": "filename",
+        "directory": "directory", "changepath": "directory", "replacefilepath": "directory",
+        "path": "path", "replacepath": "path", "replaceentirepath": "path",
+        "changeentirepath": "path", "changeentirefilepath": "path",
+    }
+    if method not in aliases:
+        raise NotImplementedError(f"Unsupported Blob filename mode: {method}")
+    return aliases[method], field
+
+
+def blob_modified_path(file_name, value, method):
+    if method in {"", "none"}:
+        return file_name
+    if method == "path":
+        return value
+    path = PureWindowsPath(file_name)
+    if method == "directory":
+        return str(PureWindowsPath(value) / path.name)
+    if any(char in value for char in '/\\:'):
+        raise ValueError("Blob filename modifier must be a filename component")
+    if method == "prefix":
+        stem = value + path.stem
+    elif method == "suffix":
+        stem = path.stem + value
+    else:
+        stem = value
+    return str(path.with_name(stem + path.suffix))
 
 
 def _read_blob(path: Path, stop_on_error: bool) -> bytes:
@@ -33,33 +77,27 @@ def _chunks(blob: bytes, chunk_size: int) -> list[bytes]:
 
 
 def blob_input_options(config):
-    method = str(config.get("modify_method") or "").strip().lower()
-    if method not in {"", "none", "append", "prepend", "filename", "path"}:
-        raise NotImplementedError(f"Unsupported Blob Input filename mode: {method}")
+    method, field = blob_filename_options(config, implicit_field=True)
     native_output = bool(config.get("native_output"))
     split = bool(config.get("split_blobs"))
     chunk_size = int(config.get("blob_chunk_size") or (1024 if native_output else 0)) if split else 0
     if native_output and split and chunk_size <= 0:
         raise ValueError("Blob Input chunk size must be positive")
     return (
-        str(config.get("file_name") or ""), str(config.get("modify_filename_field") or ""), method,
+        str(config.get("file_name") or ""), field, method,
         bool(config.get("stop_on_error", True)), split, chunk_size * (1024 if native_output else 1),
         native_output,
     )
 
 
-def _blob_path(file_name, value, method):
-    if method in {"", "path"}:
-        return value if value is not None else file_name if not method else ""
-    path = Path(file_name)
-    stem = {"append": path.stem + value, "prepend": value + path.stem, "filename": value}[method]
-    return str(path.with_name(stem + path.suffix))
-
-
-def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output):
+def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
+                   *, path_aliases=None):
     if frame is not None and not isinstance(frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
-    use_field = frame is not None and method != "none" and bool(method or field)
+    # Existing generated packages may supply the original short method names.
+    method = {"append": "suffix", "prepend": "prefix"}.get(method, method)
+    implicit_path = not method and bool(field)
+    use_field = frame is not None and (implicit_path or method not in {"", "none"})
     if use_field and field not in frame.columns:
         raise KeyError(f"Blob Input requires filename field {field!r}")
     if not file_name and (not use_field or method not in {"", "path"}):
@@ -70,13 +108,17 @@ def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, spl
     indexes, names, full_paths, blobs, numbers = [], [], [], [], []
     for index, field_value in enumerate(paths):
         value = None if field_value is None or pd.isna(field_value) else str(field_value)
-        path_text = _blob_path(file_name, value, method) if use_field and (value is not None or not method) else (
-            "" if use_field else file_name
-        )
+        if not use_field:
+            path_text = file_name
+        elif implicit_path:
+            path_text = value if value is not None else file_name
+        else:
+            path_text = blob_modified_path(file_name, value, method) if value is not None else ""
         if not path_text and stop_on_error:
             raise ValueError(f"Blob Input observed an empty path in {field!r}")
-        path = _resolve_path(path_text, base_dir) if path_text else None
-        blob = _read_blob(path, stop_on_error) if path else b""
+        path = resolve_blob_path(path_text, base_dir) if path_text else None
+        read_path = Path((path_aliases or {}).get(str(path), path)) if path else None
+        blob = _read_blob(read_path, stop_on_error) if read_path else b""
         for chunk_index, chunk in enumerate(_chunks(blob, chunk_size) if split else [blob], 1):
             indexes.append(index)
             blobs.append(chunk)
@@ -112,7 +154,7 @@ def blobinput_tool(
         config = {**config, "file_name": path}
     options = blob_input_options(config)
     base_dir = (context.runtime_config or {}).get("input_dir") or config.get("base_dir") or "."
-    output = read_blob_rows(input_frame, base_dir, *options)
+    output = read_blob_rows(input_frame, base_dir, *options, path_aliases=runtime.get("input_path_aliases"))
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

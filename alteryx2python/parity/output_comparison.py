@@ -74,6 +74,12 @@ def build_output_comparison(native, delivery):
                          "python": python_copy, "python_phase": phase})
 
     for node_id, filename in manifest.get("sink_files", {}).items():
+        if folder := manifest.get("blob_output_folders", {}).get(node_id):
+            native_files = {path.name: path for path in (native / folder).glob("*") if path.is_file()}
+            first_files = {path.name: path for path in (phase_one / f"blob-{node_id}").glob("*") if path.is_file()}
+            for name in sorted(native_files.keys() | first_files.keys()):
+                add(node_id, name, native_files.get(name), outputs / name, first_files.get(name))
+            continue
         config = nodes[node_id]
         basename = PureWindowsPath((config.get("file") or config["file_name"]).partition("|||")[0]).name
         owner = manifest.get("sink_owners", {}).get(node_id, node_id)

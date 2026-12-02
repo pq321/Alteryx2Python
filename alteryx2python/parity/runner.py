@@ -20,16 +20,20 @@ import pandas as pd
 
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
-from alteryx2python.runtime.executor import run_workflow_graph
+from alteryx2python.runtime.executor import _target_ancestor_node_ids, run_workflow_graph
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
+from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
+from alteryx2python.tools.blobinput import blob_input_options, blob_modified_path, resolve_blob_path
+from alteryx2python.tools.bloboutput import blob_output_options
 from alteryx2python.tools.delivery import XLSX_PROFILE, command_delay_seconds, xlsx_render_options
 from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES, wildcard_files
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 from .local_adapters import (
-    bind_formula_clock, field_reference, formula_text, insert_input_formula, isolated_workbook_name,
-    project_report_snapshot, report_projection_nodes, workbook_artifacts, workbook_digest,
+    add_blob_output_receipt, bind_blob_path, bind_formula_clock, blob_path_formula, drop_blob_path_field,
+    field_reference, formula_text, insert_input_formula, isolated_workbook_name, project_report_snapshot,
+    report_projection_nodes, workbook_artifacts, workbook_digest,
 )
 from .snapshot import encode_value, frame_snapshot, compare_snapshots
 from .checkpoints import anchor_stem
@@ -84,6 +88,7 @@ SIDE_EFFECT_TOOLS = {
     "PortfolioComposerRender",
     "Email",
 }
+ISOLATED_BLOB_TOOLS = {"BlobInput", "BlobOutput"}
 
 
 def _dynamic_local_tools() -> set[str]:
@@ -183,9 +188,8 @@ def verify_sink_artifacts(
     """
     expected_content = expected_content or {}
     sink_files = manifest.get("sink_files", {})
-    present_nodes = {
-        node_id for node_id, filename in sink_files.items() if (directory / filename).is_file()
-    }
+    folders = manifest.get("blob_output_folders", {})
+    present_nodes = {node_id for node_id, filename in sink_files.items() if (directory / filename).is_file()}
     if set(expected_raw) != present_nodes:
         missing = sorted(set(expected_raw) - present_nodes)
         extra = sorted(present_nodes - set(expected_raw))
@@ -202,6 +206,12 @@ def verify_sink_artifacts(
         if not filename:
             failures.append(f"node {node_id}: missing filename in manifest")
             continue
+        if node_id in folders:
+            if node_id in expected_content and file_hash(directory / filename) != expected_content[node_id]:
+                failures.append(f"{filename}: Blob Output path receipt changed")
+            if file_artifacts(directory / folders[node_id]) != expected_digest:
+                failures.append(f"{filename}: Blob Output file names or contents changed")
+            continue
         ok, metadata_only, detail = check_artifact_integrity(
             directory / filename, expected_digest, expected_content.get(node_id)
         )
@@ -214,9 +224,12 @@ def verify_sink_artifacts(
 
 def native_sink_content_artifacts(directory: Path, manifest: dict) -> dict[str, str]:
     result: dict[str, str] = {}
+    blob_nodes = {node["node_id"] for node in manifest.get("nodes", ()) if node["tool_type"] == "BlobOutput"}
     for node_id, filename in manifest.get("sink_files", {}).items():
         path = directory / filename
-        if path.is_file() and path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
+        if node_id in manifest.get("blob_output_folders", {}) and path.is_file():
+            result[node_id] = file_hash(path)
+        elif node_id not in blob_nodes and path.is_file() and path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
             result[node_id] = content_stable_hash(path)
     return result
 
@@ -242,11 +255,17 @@ def file_artifacts(directory: Path) -> dict:
 
 
 def native_sink_artifacts(directory: Path, manifest: dict) -> dict:
-    return {
-        node_id: file_hash(directory / filename)
-        for node_id, filename in manifest.get("sink_files", {}).items()
-        if (directory / filename).is_file()
-    }
+    artifacts = {}
+    folders = manifest.get("blob_output_folders", {})
+    for node_id, filename in manifest.get("sink_files", {}).items():
+        path = directory / filename
+        if not path.is_file():
+            continue
+        if node_id in folders:
+            artifacts[node_id] = file_artifacts(directory / folders[node_id])
+        else:
+            artifacts[node_id] = file_hash(path)
+    return artifacts
 
 
 def native_render_artifacts(directory: Path, manifest: dict) -> dict:
@@ -410,6 +429,11 @@ def _capture_python(
             node_id = path.stem.rsplit("-", 1)[-1]
             binary = context.nodes.get(node_id, {}).get("tool_type") == "BlobOutput"
             sink_artifacts[node_id] = file_hash(path) if binary else sink_digest(path)
+    for node in workflow.nodes:
+        if node.tool_type == "BlobOutput" and context.nodes[node.node_id]["status"] == "success":
+            _, _, method, _ = blob_output_options(node.config.get("normalized", node.config))
+            if method != "none":
+                sink_artifacts[node.node_id] = file_artifacts(output_directory / f"blob-{node.node_id}")
     for node_id, owner in runtime.get("output_node_owners", {}).items():
         if owner in sink_artifacts:
             sink_artifacts[node_id] = sink_artifacts[owner]
@@ -460,6 +484,47 @@ def instrumented_path(directory: Path, manifest: dict) -> Path:
     return directory / manifest.get("instrumented_file", "instrumented.yxmd")
 
 
+def _blob_path_values(workflow, node_id, field, *, as_of):
+    incoming = [edge for edge in workflow.edges
+                if edge.target_node_id == node_id and edge.target_anchor == "Input"]
+    if len(incoming) != 1:
+        return None
+    edge = incoming[0]
+    predecessors = _target_ancestor_node_ids(workflow, {edge.source_node_id})
+    # Only evaluate literal data and its local expressions during preparation.
+    if any(node.node_id in predecessors and node.tool_type not in {"TextInput", "Formula", "Select", "Filter"}
+           for node in workflow.nodes):
+        return None
+    try:
+        run = run_workflow_graph(
+            workflow, WorkflowContext(runtime_config={"_workflow_audit": True, "as_of": as_of}),
+            target_node_ids={edge.source_node_id},
+        )
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, NotImplementedError):
+        return None
+    result = run.node_results.get(edge.source_node_id)
+    frame = result.outputs.get(edge.source_anchor) if result is not None else None
+    if frame is None or field not in frame:
+        return None
+    return list(dict.fromkeys(str(value) for value in frame[field] if not pd.isna(value)))
+
+
+def _stage_blob_snapshot(path, folder, node_id, input_hashes, origins):
+    snapshot = folder / hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16] / path.name
+    if str(snapshot) not in input_hashes:
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        digest = file_hash(path)
+        copyfile(path, snapshot)
+        if file_hash(snapshot) != digest:
+            raise OSError(f"Blob Input changed while being copied: {path}")
+        input_hashes[str(snapshot)] = digest
+        origins[str(snapshot)] = {
+            "source": str(path),
+            "consumers": [{"tool": "Blob Input Snapshot", "node_id": node_id}],
+        }
+    return snapshot
+
+
 def prepare(
     workflow_path: Path, destination: Path, *, answers: dict | None = None,
     event_commands: tuple[str, ...] = (),
@@ -467,7 +532,7 @@ def prepare(
     instrumented_filename: str | None = None, log_event_ids=(),
     dynamic_inputs: dict | None = None, isolate_xlsx_render: bool = False, as_of=None, best_effort=False,
     tool_commands=(), command_base: Path | None = None,
-    include_probes: bool = True, probe_targets: tuple[str, ...] = (),
+    include_probes: bool = True, probe_targets: tuple[str, ...] = (), blob_source_dir: Path | None = None,
 ) -> dict:
     workflow_path = workflow_path.resolve()
     workflow = XmlWorkflowParser().parse(workflow_path)
@@ -512,7 +577,7 @@ def prepare(
     from alteryx2python.parser.tool_catalog import CATALOG as _CATALOG
 
     _gui_only = {entry.tool_type for entry in _CATALOG if entry.gui_only}
-    _local_tools = _dynamic_local_tools()
+    _local_tools = _dynamic_local_tools() | ISOLATED_BLOB_TOOLS
     by_id = {node.node_id: node for node in workflow.nodes}
     static_skips, inactive_detours, detour_skips = set(), set(), set()
     if guard_workflow is not None:
@@ -533,7 +598,6 @@ def prepare(
     if len(renders) > 1:
         raise ValueError("Automatic XLSX capture supports one Render tool per case")
     projected_nodes = report_projection_nodes(workflow, static_skips) if renders else set()
-    local_files = {}
     command_paths = {}
     command_bindings = {}
     allowed_tools = None if tool_commands is None else {Path(path).resolve(strict=True) for path in tool_commands}
@@ -542,14 +606,9 @@ def prepare(
         if node_id in static_skips:
             continue
         cfg = node.config.get("normalized", node.config)
-        if node.tool_type in {"BlobInput", "BlobOutput"}:
-            if cfg.get("file_name") and str(cfg.get("modify_method") or "").casefold() in {"", "none"}:
-                local_files[node_id] = cfg["file_name"]
-        elif node.tool_type == "RunCommand":
+        if node.tool_type == "RunCommand":
             if is_app:
                 raise ValueError(f"Run Command {node_id} requires a workflow with a fixed executable for Designer capture")
-            from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
-
             cfg = resolve_variable_tokens(cfg, workflow_variables(workflow))
             saved_program = cfg.get("program_name", "")
             delay = command_delay_seconds(saved_program, cfg.get("arguments", ""))
@@ -591,7 +650,7 @@ def prepare(
             for node in workflow.nodes
             if node.node_id not in static_skips
             and node.node_id not in dynamic_inputs and node.node_id not in renders
-            and node.node_id not in local_files and node.node_id not in command_paths
+            and node.node_id not in command_paths
             and node.tool_type not in _local_tools
             and node.tool_type not in _gui_only
             and not node.tool_type.startswith("Macro_")
@@ -669,6 +728,9 @@ def prepare(
     emit_probes = include_probes or bool(selected_targets)
     probes = []
     input_hashes = {}
+    blob_origins = {}
+    blob_outputs = {}
+    blob_input_adapters = {}
     sink_files = {}
     sink_seeds = {}
     excel_sinks = {}
@@ -678,6 +740,12 @@ def prepare(
     from alteryx2python.generator.macro_sources import collect_macro_sources, resolve_macro_path
     from alteryx2python.parser.file_references import resolve_file_references
 
+    blob_source_dir = blob_source_dir or workflow_path.parent
+    blob_variables = {}
+    if any(node.tool_type in ISOLATED_BLOB_TOOLS for node in workflow.nodes):
+        blob_variables = workflow_variables(guard_workflow or workflow)
+        blob_variables["Engine.WorkflowDirectory"] = str(blob_source_dir)
+        blob_variables.update({f"Question.{name}": value for name, value in (answers or {}).items()})
     for node in workflow.nodes:
         from alteryx2python.runtime.executor import _metadata_for_node
 
@@ -717,27 +785,67 @@ def prepare(
             for file in files:
                 input_hashes[str(file)] = file_hash(file) if file.is_file() else None
             file_node.text = str(path) + marker + sheet
-        if node.node_id in local_files and node.tool_type in {"BlobInput", "BlobOutput"}:
-            name = original_node.find("Properties/Configuration/FileName")
-            if node.tool_type == "BlobInput":
-                binary = (workflow_path.parent / local_files[node.node_id]).resolve()
-                input_hashes[str(binary)] = file_hash(binary)
-                name.text = str(binary)
+        if node.tool_type == "BlobInput":
+            config = original_node.find("Properties/Configuration")
+            cfg = prepared_nodes[node.node_id].config["normalized"]
+            filename, field, method, stop_on_error, *_ = blob_input_options(cfg)
+            connected = any(edge.target_node_id == node.node_id and edge.target_anchor == "Input"
+                            for edge in workflow.edges)
+            filename = resolve_variable_tokens(filename, blob_variables)
+            if method == "none" or not connected:
+                if not filename:
+                    raise ValueError(f"Blob Input {node.node_id} requires a filename or an input path field")
+                binary = resolve_blob_path(filename, workflow_path.parent)
+                input_hashes[str(binary)] = file_hash(binary) if binary.is_file() else None
+                if input_hashes[str(binary)] is None and stop_on_error and not allow_missing_inputs:
+                    raise FileNotFoundError(binary)
+                bind_blob_path(config, binary)
             else:
-                filename = f"native-sink-{node.node_id}{Path(local_files[node.node_id]).suffix}"
-                sink_files[node.node_id] = filename
-                target = str(destination / filename)
-                name.text = target
-                # Give the native writer an explicitly bound path field inside the case.
+                folder = destination / "blob-inputs" / node.node_id
+                if filename:
+                    base = resolve_blob_path(filename, blob_source_dir)
+                    if base.is_file():
+                        _stage_blob_snapshot(base, folder, node.node_id, input_hashes, blob_origins)
+                snapshots = {}
+                for value in _blob_path_values(guard_workflow or workflow, node.node_id, field, as_of=as_of) or ():
+                    try:
+                        original = blob_modified_path(filename, value, method or "path")
+                    except ValueError:
+                        continue  # The instrumented workflow will handle the invalid row.
+                    if original:
+                        binary = resolve_blob_path(original, blob_source_dir)
+                        if binary.is_file():
+                            snapshots[value] = _stage_blob_snapshot(binary, folder, node.node_id, input_hashes, blob_origins)
                 path_field = f"__capture_blob_path_{node.node_id}"
-                insert_input_formula(root, node.node_id, next_id, path_field, formula_text(target))
+                expression = blob_path_formula(filename, field, method, folder=blob_source_dir, snapshots=snapshots)
+                insert_input_formula(root, node.node_id, next_id, path_field, expression)
+                bind_blob_path(config, folder / "input.bin", path_field)
                 next_id += 1
-                config = original_node.find("Properties/Configuration")
-                for tag, value in (("ModifyMethod", "Path"), ("ModifyFilename_Field", path_field)):
-                    element = config.find(tag)
-                    if element is None:
-                        element = ET.SubElement(config, tag)
-                    element.text = value
+                drop_blob_path_field(root, siblings, node.node_id, next_id, path_field)
+                blob_input_adapters[node.node_id] = str(next_id)
+                next_id += 1
+        if node.tool_type == "BlobOutput":
+            _, filename, method, field = blob_output_options(prepared_nodes[node.node_id].config["normalized"])
+            filename = resolve_variable_tokens(filename, blob_variables)
+            path_field = f"__capture_blob_path_{node.node_id}"
+            if method == "none":
+                location = f"native-sink-{node.node_id}{PureWindowsPath(filename).suffix}"
+                target = destination / location
+                expression = formula_text(target.as_posix())
+            else:
+                location = f"native-blob-paths-{node.node_id}.yxdb"
+                folder = destination / f"blob-output-{node.node_id}"
+                folder.mkdir()
+                blob_outputs[node.node_id] = folder.name
+                target = folder / "output.bin"
+                expression = blob_path_formula(filename, field, method, folder=folder, output=True)
+            sink_files[node.node_id] = location
+            insert_input_formula(root, node.node_id, next_id, path_field, expression)
+            bind_blob_path(original_node.find("Properties/Configuration"), target, path_field)
+            next_id += 1
+            if method != "none":
+                add_blob_output_receipt(root, siblings, next_id - 1, next_id, path_field, destination / location)
+                next_id += 2
         if node.node_id in command_paths:
             config = original_node.find("Properties/Configuration")
             config.find("ProgramName").text = str(command_paths[node.node_id])
@@ -852,7 +960,8 @@ def prepare(
                 EngineDllEntryPoint="AlteryxDbFileOutput",
             )
             connection = ET.SubElement(connections, "Connection")
-            ET.SubElement(connection, "Origin", ToolID=node.node_id, Connection=anchor)
+            origin_id = blob_input_adapters.get(node.node_id, node.node_id) if anchor == "Output" else node.node_id
+            ET.SubElement(connection, "Origin", ToolID=origin_id, Connection=anchor)
             ET.SubElement(
                 connection, "Destination", ToolID=str(next_id), Connection="Input"
             )
@@ -914,8 +1023,10 @@ def prepare(
             "tool_commands_sha256": {str(path): file_hash(path) for path in command_paths.values()}} if command_paths else {}),
         **({"log_event_ids": logging_ids} if logging_ids else {}),
         "inputs_sha256": input_hashes,
+        **({"input_origins": blob_origins} if blob_origins else {}),
         **({"input_patterns": input_patterns} if input_patterns else {}),
         "sink_files": sink_files,
+        **({"blob_output_folders": blob_outputs} if blob_outputs else {}),
         **({"sink_owners": sink_owners} if sink_owners else {}),
         **({"sink_seeds": sink_seeds} if sink_seeds else {}),
         **({"dynamic_inputs": dynamic_inputs} if dynamic_inputs else {}),
@@ -973,6 +1084,9 @@ def prepare(
                 log_event_ids=logging_ids,
                 render_folders=render_folders,
                 as_of=as_of,
+                runtime_config={"input_path_aliases": {
+                    origin["source"]: snapshot for snapshot, origin in blob_origins.items()
+                }},
             ),
         )
     return manifest
@@ -1090,6 +1204,8 @@ def execute_native(directory: Path, engine: Path, timeout: float = 120) -> dict:
             **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
             **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),
             **({"sink_artifacts": native_sink_artifacts(directory, manifest)} if manifest.get("sink_files") else {}),
+            **({"sink_content_artifacts": native_sink_content_artifacts(directory, manifest)}
+               if manifest.get("blob_output_folders") else {}),
             **({"render_artifacts": native_render_artifacts(directory, manifest)} if manifest.get("render_folders") else {}),
         }
     )
@@ -1294,7 +1410,10 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
         for node_id in run["sink_artifacts"]:
             path = directory / manifest["sink_files"][node_id]
             binary = nodes.get(node_id, {}).get("tool_type") == "BlobOutput"
-            sink_artifacts[node_id] = file_hash(path) if binary else sink_digest(path)
+            if node_id in manifest.get("blob_output_folders", {}):
+                sink_artifacts[node_id] = run["sink_artifacts"][node_id]
+            else:
+                sink_artifacts[node_id] = file_hash(path) if binary else sink_digest(path)
     else:
         sink_artifacts = None
     return {

@@ -3,7 +3,7 @@
 from collections import deque
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 from xml.etree import ElementTree as ET
 
@@ -67,6 +67,106 @@ def insert_input_formula(root, target_id, new_id, field, expression):
     edge = ET.SubElement(connections, "Connection")
     ET.SubElement(edge, "Origin", ToolID=str(new_id), Connection="Output")
     ET.SubElement(edge, "Destination", ToolID=target_id, Connection="Input")
+
+
+def drop_blob_path_field(root, parent, node_id, new_id, field):
+    builder = WorkflowBuilder(next_tool_id=new_id)
+    builder.add_select([(field, "False")])
+    parent.append(ET.fromstring(builder.nodes_xml[-1]))
+    connections = root.find("Connections")
+    for edge in connections.findall("Connection"):
+        origin = edge.find("Origin")
+        if origin.get("ToolID") == node_id and origin.get("Connection") == "Output":
+            origin.set("ToolID", str(new_id))
+    edge = ET.SubElement(connections, "Connection")
+    ET.SubElement(edge, "Origin", ToolID=node_id, Connection="Output")
+    ET.SubElement(edge, "Destination", ToolID=str(new_id), Connection="Input")
+
+
+def bind_blob_path(config, filename, field=None):
+    values = {
+        "FileName": str(filename),
+        "ModifyMethod": "Path" if field else "None",
+        "ModifyFilename_Field": field or "",
+    }
+    for tag, value in values.items():
+        element = config.find(tag)
+        if element is None:
+            element = ET.SubElement(config, tag)
+        element.text = value
+
+
+def add_blob_output_receipt(root, parent, formula_id, new_id, field, filename):
+    builder = WorkflowBuilder(next_tool_id=new_id)
+    select_id = builder.add_select([(field, "True")], include_unknown=False)
+    output_id = builder._node(
+        "DbFileOutput",
+        '<File FileFormat="19" MaxRecords="" /><Passwords /><FormatSpecificOptions /><MultiFile value="False" />',
+        (250, 250),
+    )
+    select, output = map(ET.fromstring, builder.nodes_xml)
+    output.find("Properties/Configuration/File").text = str(filename)
+    parent.extend((select, output))
+    connections = root.find("Connections")
+    for source, target in ((formula_id, select_id), (select_id, output_id)):
+        edge = ET.SubElement(connections, "Connection")
+        ET.SubElement(edge, "Origin", ToolID=str(source), Connection="Output")
+        ET.SubElement(edge, "Destination", ToolID=str(target), Connection="Input")
+
+
+def blob_path_formula(file_name, field, method, *, folder, output=False, snapshots=None):
+    def literal(value):
+        return formula_text(str(value).replace("\\", "\\\\"))
+
+    use_base_for_null = not method
+    method = method or "path"
+    path = PureWindowsPath(file_name)
+    source = field_reference(field) if method != "none" else None
+    value = f"ToString({source})" if source else '""'
+    normalized = f'Replace({value}, CharFromInt(92), "/")'
+    if method == "path":
+        candidate = normalized
+    elif method == "directory":
+        candidate = f'IF {normalized} == "" THEN {literal(path.name)} ELSE {normalized} + "/" + {literal(path.name)} ENDIF'
+    else:
+        stem, suffix = literal(path.stem), literal(path.suffix)
+        names = {
+            "none": literal(path.name),
+            "prefix": f"{value} + {stem} + {suffix}",
+            "suffix": f"{stem} + {value} + {suffix}",
+            "filename": f"{value} + {suffix}",
+        }
+        candidate = names[method]
+        if not output and path.parent != PureWindowsPath("."):
+            candidate = f'{literal(path.parent.as_posix() + "/")} + {candidate}'
+    prefix = literal(folder.as_posix().rstrip("/") + "/")
+    if output:
+        basename = f'REGEX_Replace({candidate}, "^.*/", "")' if method == "path" else (
+            literal(path.name) if method == "directory" else candidate
+        )
+        valid = f'Regex_Match({basename}, "^[^<>:/|?*]+$")'
+        valid += f' AND !Contains({basename}, CharFromInt(92)) AND !Contains({basename}, CharFromInt(34))'
+        valid += f' AND !Regex_Match({basename}, ".*[ .]$")'
+        valid += (
+            f' AND !Regex_Match({basename}, '
+            '"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN[$]|CONOUT[$])([.].*)?$")'
+        )
+        if source:
+            valid += f' AND !IsNull({source}) AND Trim({value}) != ""'
+        return f"IF {valid} THEN {prefix} + {basename} ELSE Null() ENDIF"
+    absolute = f'Regex_Match({candidate}, "^(/|[A-Za-z]:/).*")'
+    fallback = f"IF {absolute} THEN {candidate} ELSE {prefix} + {candidate} ENDIF"
+    if source:
+        null_value = "Null()"
+        if use_base_for_null and file_name:
+            base = literal(path.as_posix())
+            null_value = base if path.is_absolute() else f"{prefix} + {base}"
+        fallback = f"IF IsNull({source}) THEN {null_value} ELSE {fallback} ENDIF"
+    if snapshots:
+        branches = [f"{value} == {literal(key)} THEN {literal(snapshot.as_posix())}"
+                    for key, snapshot in snapshots.items()]
+        return "IF " + " ELSEIF ".join(branches) + f" ELSE {fallback} ENDIF"
+    return fallback
 
 
 def report_projection_nodes(workflow, skipped):
