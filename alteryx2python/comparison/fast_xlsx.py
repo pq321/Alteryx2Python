@@ -5,13 +5,15 @@ Streams worksheet values with stdlib ZIP and Expat parsing.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 import codecs
 import csv
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 import hashlib
 from io import StringIO
-from itertools import zip_longest
+from itertools import islice, repeat, zip_longest
 import json
 from json.encoder import encode_basestring
 import math
@@ -34,10 +36,13 @@ _EXCEL_EPOCH_1900 = datetime(1899, 12, 30)
 _EXCEL_EPOCH_1904 = datetime(1904, 1, 1)
 _NUMERIC_DIFFS = {"numeric_roundoff", "numeric_string_roundoff"}
 _COARSE_DIFFS = _NUMERIC_DIFFS | {"date_cell_representation", "cell_type_representation"}
+# Preserve the ordered null/empty verdict, but allow the representation difference after reordering.
+_ROW_ORDER_COARSE_DIFFS = _COARSE_DIFFS | {"null_vs_empty_string"}
 _NUMERIC_REASON = "only floating-point precision roundoff (absolute 1e-6 or relative 1e-9)"
 _COARSE_REASON = "coarse_match: values equivalent; only numeric roundoff / cell representation differs"
 _NUMERIC_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 _PADDED_NUMBER = re.compile(r"[+-]?0[0-9]")
+_NAN_CELL = ("n", math.nan)
 
 
 def _is_date_format_code(code: str | None) -> bool:
@@ -384,6 +389,119 @@ def _same_cell(left: tuple[str, Any] | None, right: tuple[str, Any] | None) -> b
     return lv == rv
 
 
+@dataclass(frozen=True, slots=True)
+class _IndexedRow:
+    cells: tuple[tuple[str, Any] | None, ...]
+    number: int = field(compare=False)
+
+
+def _workbook_data_rows(
+    rows: Iterator[tuple[int, list[tuple[str, Any] | None], int]], last_row: int,
+) -> Iterator[_IndexedRow]:
+    # Tuple equality gives equal int/float values the same key without casting large integers.
+    # Use one NaN object across both sides so equal NaN cells also cancel.
+    for number, cells, _ in islice(rows, 1, last_row):
+        while cells and cells[-1] is None:
+            cells.pop()
+        for index, cell in enumerate(cells):
+            if cell is None:
+                continue
+            kind, value = cell
+            if kind == "n" and type(value) is float and math.isnan(value):
+                cells[index] = _NAN_CELL
+            elif kind == "f":
+                # Cached formula results keep their exact types and numeric representations.
+                cells[index] = ("f", _cell_digest_token(cell))
+        yield _IndexedRow(tuple(cells), number)
+
+
+def _coarse_row_sort_key(row: _IndexedRow) -> tuple:
+    stable = []
+    numeric = []
+    for cell in row.cells:
+        if cell is None or cell == ("s", ""):
+            stable.append(("s", ""))
+            continue
+        kind, value = cell
+        if kind == "n" or (kind == "s" and _NUMERIC_TEXT.fullmatch(value) and not _PADDED_NUMBER.match(value)):
+            number = float(value)
+            if math.isfinite(number):
+                stable.append(("n", ""))
+                numeric.append(number)
+                continue
+        temporal = _date_iso(cell)
+        stable.append(("s", temporal if temporal is not None else str(value)))
+    while stable and stable[-1] == ("s", ""):
+        stable.pop()
+    # Group stable identifiers first, even when a numeric field precedes them in the file.
+    return tuple(stable), tuple(round(number, 5) for number in numeric), tuple(numeric), repr(row.cells)
+
+
+def _row_order_diff(
+    expected: Iterable[_IndexedRow],
+    actual: Iterable[_IndexedRow],
+    headers: list[Any],
+    max_samples: int,
+    *,
+    sheet: str | None = None,
+) -> dict[str, Any] | None:
+    counts_expected, counts_actual = Counter(expected), Counter(actual)
+    only_expected = counts_expected - counts_actual
+    only_actual = counts_actual - counts_expected
+    del counts_expected, counts_actual
+    if only_expected.total() != only_actual.total():
+        return None
+
+    def sorted_rows(counts: Counter[_IndexedRow]) -> Iterator[_IndexedRow]:
+        for row in sorted(counts, key=_coarse_row_sort_key):
+            yield from repeat(row, counts[row])
+
+    categories: Counter[str] = Counter()
+    columns: dict[str, Counter[str]] = {}
+    first_rows: dict[str, int] = {}
+    samples: list[dict[str, Any]] = []
+    for left, right in zip(sorted_rows(only_expected), sorted_rows(only_actual)):
+        if sheet is None and len(left.cells) != len(right.cells):
+            return None
+        for index, (ce, ca) in enumerate(zip_longest(left.cells, right.cells)):
+            if _same_cell(ce, ca):
+                continue
+            category = _classify_cell_diff(ce, ca)
+            if category not in _ROW_ORDER_COARSE_DIFFS:
+                return None
+            col = str(headers[index]) if index < len(headers) and headers[index] is not None else f"Col{index + 1}"
+            categories[category] += 1
+            columns.setdefault(col, Counter())[category] += 1
+            first_rows[col] = min(first_rows.get(col, left.number), left.number)
+            if len(samples) < max_samples:
+                sample = {"row": left.number, "column": col, "category": category}
+                if sheet is None:
+                    sample.update(alteryx=repr(ce[1] if ce is not None else None), python=repr(ca[1] if ca is not None else None))
+                else:
+                    sample.update(sheet=sheet, cell=f"{_index_to_col(index)}{left.number}",
+                                  alteryx=_fmt_cell(ce), python=_fmt_cell(ca))
+                samples.append(sample)
+
+    return {
+        "row_order_diff": True,
+        "diff_cells": categories.total(),
+        "categories": {"row_order": 1, **categories},
+        "columns_with_diffs": [
+            {"column": col, "diff_rows": counts.total(), "first_row": first_rows[col], "categories": dict(counts)}
+            for col, counts in sorted(columns.items(), key=lambda item: (-item[1].total(), item[0]))
+        ],
+        "samples": samples,
+    }
+
+
+def _row_order_reason(categories: set[str]) -> str:
+    if not categories:
+        return "row order differs (identical rows and values)"
+    if categories <= _NUMERIC_DIFFS:
+        return "row order differs and " + _NUMERIC_REASON.removeprefix("only ")
+    return "row order differs and formatting/precision representation differences"
+
+
 def diff_workbooks(
     expected_path: Path,
     actual_path: Path,
@@ -420,6 +538,7 @@ def diff_workbooks(
 
         total_categories: Counter[str] = Counter()
         samples: list[dict[str, Any]] = []
+        all_coarse = True
 
         for (title, m_exp), (_, m_act) in zip(s_exp, s_act):
             it_exp = _iter_sheet_rows(z_exp, m_exp, epoch_1904=e1904_exp, date_styles=ds_exp, shared_strings=ss_exp, compare=True)
@@ -433,6 +552,9 @@ def diff_workbooks(
             col_diffs: dict[str, Counter[str]] = {}
             col_first_row: dict[str, int] = {}
             sheet_diff_cells = 0
+            sheet_categories: Counter[str] = Counter()
+            sheet_samples: list[dict[str, Any]] = []
+            sample_budget = max_samples - len(samples)
 
             for idx, (item_e, item_a) in enumerate(zip_longest(it_exp, it_act), 1):
                 row_e = item_e[1] if item_e is not None else []
@@ -449,9 +571,9 @@ def diff_workbooks(
                     )
                     if not headers_match:
                         sheet_diff_cells += 1
-                        total_categories["header_mismatch"] += 1
-                        if len(samples) < max_samples:
-                            samples.append({
+                        sheet_categories["header_mismatch"] += 1
+                        if len(sheet_samples) < sample_budget:
+                            sheet_samples.append({
                                 "sheet": title,
                                 "row": 1,
                                 "column": "<header>",
@@ -473,11 +595,11 @@ def diff_workbooks(
                         else f"Col{c_idx + 1}"
                     )
                     cat = _classify_cell_diff(ce, ca)
-                    total_categories[cat] += 1
+                    sheet_categories[cat] += 1
                     col_diffs.setdefault(col_name, Counter())[cat] += 1
                     col_first_row.setdefault(col_name, idx)
-                    if len(samples) < max_samples:
-                        samples.append({
+                    if len(sheet_samples) < sample_budget:
+                        sheet_samples.append({
                             "sheet": title,
                             "row": idx,
                             "cell": f"{_index_to_col(c_idx)}{idx}",
@@ -487,7 +609,7 @@ def diff_workbooks(
                             "python": _fmt_cell(ca),
                         })
 
-            summary["sheets"].append({
+            sheet = {
                 "sheet": title,
                 "rows_alteryx": exp_nonempty_last,
                 "rows_python": act_nonempty_last,
@@ -504,8 +626,27 @@ def diff_workbooks(
                     }
                     for col, counts in sorted(col_diffs.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))
                 ],
-            })
-            summary["total_diff_cells"] += sheet_diff_cells
+            }
+            row_order = None
+            if (headers_match and exp_nonempty_last == act_nonempty_last
+                    and not sheet_categories.keys() <= _ROW_ORDER_COARSE_DIFFS):
+                re_exp = _iter_sheet_rows(z_exp, m_exp, epoch_1904=e1904_exp, date_styles=ds_exp, shared_strings=ss_exp)
+                re_act = _iter_sheet_rows(z_act, m_act, epoch_1904=e1904_act, date_styles=ds_act, shared_strings=ss_act)
+                row_order = _row_order_diff(
+                    _workbook_data_rows(re_exp, exp_nonempty_last),
+                    _workbook_data_rows(re_act, act_nonempty_last),
+                    headers_exp, sample_budget, sheet=title,
+                )
+            if row_order is not None:
+                sheet_samples = row_order.pop("samples")
+                sheet_categories = Counter(row_order["categories"])
+                sheet.update(row_order)
+            else:
+                all_coarse &= sheet_categories.keys() <= _COARSE_DIFFS
+            summary["sheets"].append(sheet)
+            summary["total_diff_cells"] += sheet["diff_cells"]
+            total_categories.update(sheet_categories)
+            samples.extend(sheet_samples)
 
         summary["categories"] = dict(total_categories)
         summary["samples"] = samples
@@ -513,9 +654,12 @@ def diff_workbooks(
         row_counts_match = all(sheet["rows_alteryx"] == sheet["rows_python"] for sheet in summary["sheets"])
         if (summary["sheets_match"] and summary["vba_match"] and row_counts_match
                 and all(sheet["headers_match"] for sheet in summary["sheets"])
-                and summary["total_diff_cells"] > 0 and cats <= _COARSE_DIFFS):
+                and cats and all_coarse):
             summary["coarse_match_eligible"] = True
-            summary["coarse_match_reason"] = _NUMERIC_REASON if cats <= _NUMERIC_DIFFS else _COARSE_REASON
+            if "row_order" in cats:
+                summary["coarse_match_reason"] = _row_order_reason(cats - {"row_order"})
+            else:
+                summary["coarse_match_reason"] = _NUMERIC_REASON if cats <= _NUMERIC_DIFFS else _COARSE_REASON
         if not summary["vba_match"]:
             summary["primary_reason"] = "xl/vbaProject.bin differs"
         elif not row_counts_match:
@@ -523,7 +667,7 @@ def diff_workbooks(
         elif summary["coarse_match_eligible"]:
             summary["primary_reason"] = summary["coarse_match_reason"]
         elif total_categories:
-            top_cat, top_n = total_categories.most_common(1)[0]
+            top_cat, top_n = next((cat, count) for cat, count in total_categories.most_common() if cat != "row_order")
             diff_col_count = sum(len(s["columns_with_diffs"]) for s in summary["sheets"])
             if diff_col_count:
                 summary["primary_reason"] = f"{top_cat} ({top_n} cells across {diff_col_count} column(s))"
@@ -551,6 +695,11 @@ def _delimited_rows(text: str, delimiter: str) -> list[list[str | None]]:
         ["" if cell == empty_token else cell or None for cell in row]
         for row in csv.reader(StringIO(text, newline=""), delimiter=delimiter, strict=True)
     ]
+
+
+def _delimited_data_rows(rows: list[list[str | None]]) -> Iterator[_IndexedRow]:
+    for number, row in enumerate(islice(rows, 1, None), 2):
+        yield _IndexedRow(tuple(("s", cell) if cell is not None else None for cell in row), number)
 
 
 def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples: int = 15) -> dict[str, Any]:
@@ -584,7 +733,7 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
                 "alteryx": headers_e,
                 "python": headers_a,
             })
-    for r_idx, (re_row, ra_row) in enumerate(zip_longest(exp_rows[1:], act_rows[1:]), 2):
+    for r_idx, (re_row, ra_row) in enumerate(zip_longest(islice(exp_rows, 1, None), islice(act_rows, 1, None)), 2):
         if re_row == ra_row:
             continue
         exp_fields, act_fields = re_row or (), ra_row or ()
@@ -609,6 +758,21 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
                     "alteryx": repr(ve),
                     "python": repr(va),
                 })
+    if headers_e == headers_a and len(exp_rows) == len(act_rows) and not categories.keys() <= _ROW_ORDER_COARSE_DIFFS:
+        row_order = _row_order_diff(_delimited_data_rows(exp_rows), _delimited_data_rows(act_rows), headers_e, max_samples)
+        if row_order is not None:
+            reason = _row_order_reason(set(row_order["categories"]) - {"row_order"})
+            return {
+                "kind": "delimited",
+                "rows_alteryx": len(exp_rows),
+                "rows_python": len(act_rows),
+                "headers_match": True,
+                "total_diff_cells": row_order["diff_cells"],
+                "coarse_match_eligible": True,
+                "coarse_match_reason": reason,
+                "primary_reason": reason,
+                **row_order,
+            }
     coarse_reason = None
     if len(exp_rows) != len(act_rows):
         reason = f"row count differs (Alteryx={len(exp_rows)} vs Python={len(act_rows)}, {diff_cells} diff cells)"

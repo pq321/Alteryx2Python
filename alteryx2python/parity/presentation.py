@@ -1142,7 +1142,7 @@ def _write_target_summary(args, case, destination, result, *, verbose):
                 details.append(
                     f"- Sheet `{sh['sheet']}`: rows Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']}, "
                     f"headers_match={sh['headers_match']} ({sh['column_count_alteryx']} vs {sh['column_count_python']} cols), "
-                    f"diff_cells={sh['diff_cells']}"
+                    f"diff_cells={sh['diff_cells']}" + (", row_order_diff=True" if sh.get("row_order_diff") else "")
                 )
                 if sh.get("columns_with_diffs"):
                     details.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
