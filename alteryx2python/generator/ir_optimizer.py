@@ -1665,21 +1665,25 @@ def _is_identity_select(cfg: dict[str, Any]) -> bool:
 
 def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[str, Any] | None:
     """Compose Select_1 -> Select_2 into a single Select config when lossless."""
-    from alteryx2python.tools.select import _normalize_select_fields, _preserves_cast_order
+    from alteryx2python.tools.select import _normalize_select_fields
 
     fields1 = _normalize_select_fields(cfg1)
     fields2 = _normalize_select_fields(cfg2)
+    input_fields1 = [f for f in fields1 if f["source"] != "*Unknown"]
+    sources1 = {f["source"] for f in input_fields1}
+    if len(sources1) != len(input_fields1):
+        return None
     unknown1 = any(f["source"] == "*Unknown" and f["selected"] for f in fields1)
     unknown2 = any(f["source"] == "*Unknown" and f["selected"] for f in fields2)
-    explicit1 = [f for f in fields1 if f["selected"] and f["source"] != "*Unknown"]
-    explicit2 = [f for f in fields2 if f["selected"] and f["source"] != "*Unknown"]
-    # The second Select can read the first Select's order through a forced cast
-    # or through wildcard expansion. The composed field list may reorder either.
-    if _preserves_cast_order(cfg2.get("order_changed"), explicit2):
+    explicit1 = [f for f in input_fields1 if f["selected"]]
+    preserve_first = cfg1.get("order_changed") is False
+    preserve_second = cfg2.get("order_changed") is False
+    # A second Select that preserves input order must see any reorder by the first.
+    if preserve_second and not preserve_first:
         return None
     if unknown2 and (
-        cfg1.get("expected_output_schema")
-        or _preserves_cast_order(cfg1.get("order_changed"), explicit1)
+        (not preserve_first and cfg1.get("expected_output_schema"))
+        or (not preserve_second and preserve_first and explicit1)
         or (unknown1 and explicit1)
     ):
         return None
@@ -1687,9 +1691,7 @@ def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[
     # Map intermediate column name -> Select_1 explicit entry
     produced_by_1: dict[str, dict[str, Any]] = {}
     dropped_by_1: set[str] = set()
-    for f1 in fields1:
-        if f1["source"] == "*Unknown":
-            continue
+    for f1 in input_fields1:
         if f1["selected"]:
             produced_by_1[str(f1["rename"])] = f1
         else:
@@ -1747,7 +1749,7 @@ def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[
             })
             excluded_from_unknown.add(str(f1["source"]))
         else:
-            if src2 in dropped_by_1 or not unknown1:
+            if src2 in sources1 or not unknown1:
                 # Select_2 references a column dropped by Select_1 -> let runtime raise missing field error
                 return None
             composed_fields.append(deepcopy(f2))
@@ -1774,9 +1776,8 @@ def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[
     return {
         **cfg2,
         "select_fields": composed_fields,
-        # The entries above encode the output order. Do not reinterpret inherited
-        # forced flag combinations as a cast-only Select on the original input.
-        "order_changed": True,
+        # Two order-preserving projections retain the order of surviving source fields.
+        "order_changed": not preserve_second,
     }
 
 

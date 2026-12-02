@@ -178,6 +178,31 @@ class _BulkExcelUnsupported(Exception):
     """Use the general Excel writer for values outside the bulk serializer."""
 
 
+def _excel_temporal_value(value, parse, date_only):
+    if not isinstance(value, str) or isinstance(value, _ExcelError):
+        return value
+    try:
+        temporal = parse(value)
+    except ValueError:
+        return value
+    return temporal.date() if date_only else temporal.replace(tzinfo=None)
+
+
+def _convert_excel_temporal_columns(frame):
+    from datetime import datetime, time
+
+    parsers = {"Date": datetime.fromisoformat, "DateTime": datetime.fromisoformat, "Time": time.fromisoformat}
+    declared_types = {field["name"]: field.get("type") for field in frame.attrs.get("alteryx_schema", [])}
+    for index, (name, series) in enumerate(frame.items()):
+        dtype = declared_types.get(name)
+        if dtype in parsers:
+            parse = parsers[dtype]
+            date_only = dtype == "Date"
+            values = [_excel_temporal_value(value, parse, date_only) for value in series]
+            frame.isetitem(index, pd.Series(values, index=series.index, dtype=object))
+    return frame
+
+
 def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
     """Write a new workbook, returning false when it needs the general serializer."""
     from datetime import date, datetime, time, timedelta
@@ -337,6 +362,7 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
 
     ensure_output_directory(path.parent)
     frame = _normalize_excel_mixed_columns(frame.copy(deep=False))
+    frame = _convert_excel_temporal_columns(frame)
 
     def prepare_cell(value):
         if isinstance(value, _ExcelError):

@@ -75,15 +75,15 @@ def _convert_series(series: pd.Series, dtype: str | None, size=None, *, semantic
     return coerce_field(series, dtype, size, semantics=semantics)
 
 
+def _preserves_cast_order(order_changed, _selected):
+    """Keep the Phase 1 contract helper compatible with saved Select ordering."""
+    return order_changed is False
+
+
 def _projection_order(input_columns, selected_fields, output_columns):
-    renames = {field["source"]: field.get("rename", field["source"]) for field in selected_fields}
-    return [renames.get(name, name) for name in input_columns if renames.get(name, name) in output_columns]
-
-
-def _preserves_cast_order(order_changed, selected):
-    return (order_changed is False and bool(selected)
-            and all(field.get("forced") and field.get("rename", field["source"]) == field["source"]
-                    for field in selected))
+    sources = {field.get("rename", field["source"]): field["source"] for field in selected_fields}
+    positions = {name: index for index, name in enumerate(input_columns)}
+    return sorted(dict.fromkeys(output_columns), key=lambda name: positions[sources.get(name, name)])
 
 
 def project_select(input_frame, select_fields, order_changed=None, saved_columns=(), *, semantics="strict"):
@@ -96,6 +96,8 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
     ]
     ensure_fields_exist(input_frame, [field["source"] for field in selected_explicit_fields])
 
+    preserve_input_order = order_changed is False
+    declared = {field["rename"]: field for field in selected_explicit_fields}
     output_columns: dict[str, pd.Series] = {}
     output_names: list[str] = []
     for field in select_fields:
@@ -103,7 +105,8 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
             continue
         if field["source"] == "*Unknown":
             for column in input_frame.columns:
-                if column not in explicit_sources and column not in output_columns:
+                if (column not in explicit_sources and column not in output_columns
+                        and not (preserve_input_order and column in declared)):
                     output_names.append(column)
                     output_columns[column] = input_frame[column].copy()
             continue
@@ -116,26 +119,21 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
         )
     output_fields = [{"source": name, "rename": name, "dtype": None} for name in output_names]
     _validate_unique_output_names(output_fields)
-    if _preserves_cast_order(order_changed, selected_explicit_fields):
-        output_names = _projection_order(input_frame.columns, selected_explicit_fields, output_columns)
-        output_columns = {name: output_columns[name] for name in output_names}
-
-    output_frame = _order_output_frame(
-        pd.DataFrame(output_columns, index=input_frame.index),
-        saved_columns,
-    )
+    if preserve_input_order:
+        output_names = _projection_order(input_frame.columns, selected_explicit_fields, output_names)
+    output_frame = pd.DataFrame(output_columns, index=input_frame.index, columns=output_names)
+    if not preserve_input_order:
+        output_frame = _order_output_frame(output_frame, saved_columns)
     inherited = {item['name']: item for item in input_frame.attrs.get('alteryx_schema', [])}
     schemas = []
-    declared = {field['rename']: field for field in selected_explicit_fields}
     for column in output_frame.columns:
         field = declared.get(column)
+        source = field["source"] if field else column
         contract = field_contract(field['dtype'], field.get('size')) if field else None
         if contract:
             schemas.append({'name': column, **contract})
-        elif field and field['source'] in inherited:
-            schemas.append({**inherited[field['source']], 'name': column})
-        elif column in inherited:
-            schemas.append(dict(inherited[column]))
+        elif source in inherited:
+            schemas.append({**inherited[source], 'name': column})
     output_frame.attrs['alteryx_schema'] = schemas
     return output_frame
 
