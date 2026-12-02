@@ -18,7 +18,16 @@ def render_init_py() -> str:
 
 def render_io_adapters() -> dict[str, str]:
     return {
-        "adapters/__init__.py": '"""Runtime I/O adapters for the generated workflow."""\n',
+        "adapters/__init__.py": textwrap.dedent('''
+            """Runtime I/O adapters for the generated workflow."""
+
+            from .base import IOAdapter
+            from .databricks import DatabricksAdapter
+            from .fabric_onelake import FabricOneLakeAdapter
+            from .local_fs import LocalFilesystemAdapter
+
+            __all__ = ["IOAdapter", "LocalFilesystemAdapter", "FabricOneLakeAdapter", "DatabricksAdapter"]
+            ''').lstrip(),
         "adapters/base.py": textwrap.dedent('''
             """I/O contract for workflow inputs, outputs and file operations."""
 
@@ -53,30 +62,235 @@ def render_io_adapters() -> dict[str, str]:
                 def run_operation(self, key, *args, **kwargs):
                     return self.operations[key](*args, **kwargs)
             ''').lstrip(),
+        "adapters/_mounted.py": textwrap.dedent('''
+            """Shared bindings for mounted files and optional Delta Lake I/O."""
+
+            from pathlib import Path, PureWindowsPath
+
+            from pandas import RangeIndex
+
+
+            def _deltalake():
+                try:
+                    import deltalake
+                except ImportError as exc:
+                    raise ImportError("Delta I/O requires deltalake. Install it with `pip install deltalake`.") from exc
+                return deltalake
+
+
+            def _write_delta(path, frame, mode):
+                write_deltalake = _deltalake().write_deltalake
+                if not hasattr(frame, "__arrow_c_stream__"):
+                    # pandas 2.x needs an explicit Arrow export for recent delta-rs versions.
+                    from pyarrow import Table
+
+                    frame = Table.from_pandas(frame, preserve_index=False)
+                elif not isinstance(frame.index, RangeIndex):
+                    # Keep the Delta schema aligned with the workflow's output columns.
+                    frame = frame.reset_index(drop=True)
+                write_deltalake(path, frame, mode=mode)
+                return path
+
+
+            class _MountedFilesystemAdapter:
+                def __init__(self, config, read_local, write_local, operations, root, input_subdir, output_subdir):
+                    self.config = config if config is not None else {}
+                    self._read_local = read_local
+                    self._write_local = write_local
+                    self._operations = operations if operations is not None else {}
+                    self.input_dir = Path(root) / input_subdir
+                    self.output_dir = Path(root) / output_subdir
+
+                def _effective_config(self, section, key):
+                    runtime = {**self.config.get("runtime", {}),
+                               "input_dir": self.input_dir, "output_dir": self.output_dir}
+                    config = {**self.config, "runtime": runtime}
+                    if section == "inputs":
+                        entries = config.get(section, {})
+                        entry = entries.get(key, {})
+                        path = entry.get("path")
+                        if path and PureWindowsPath(path).is_absolute():
+                            config[section] = {**entries, key: {**entry, "path": PureWindowsPath(path).name}}
+                        parameter = entry.get("parameter")
+                        parameters = config.get("parameters", {})
+                        value = parameters.get(parameter)
+                        if value and PureWindowsPath(str(value)).is_absolute():
+                            config["parameters"] = {**parameters, parameter: PureWindowsPath(str(value)).name}
+                    return config
+
+                def read_table(self, section, key, label):
+                    if self._read_local is None:
+                        raise NotImplementedError(f"Configure a local reader for {section}/{key}.")
+                    if section == "references":
+                        return self._read_local(section, key, label)
+                    return self._read_local(section, key, label, config_override=self._effective_config(section, key))
+
+                def write_table(self, frame, key, label):
+                    if self._write_local is None:
+                        raise NotImplementedError(f"Configure a local writer for output {key}.")
+                    return self._write_local(frame, key, label, config_override=self._effective_config("outputs", key))
+
+                def list_files(self, key):
+                    return self.run_operation(key)
+
+                def read_blob(self, key, frame):
+                    return self.run_operation(key, frame)
+
+                def run_operation(self, key, *args, **kwargs):
+                    operation = self._operations.get(key)
+                    if operation is None:
+                        raise NotImplementedError(f"Operation {key!r} is unavailable on {type(self).__name__}.")
+                    return operation(*args, **kwargs)
+            ''').lstrip(),
         "adapters/fabric_onelake.py": textwrap.dedent('''
             """OneLake interface for a Microsoft Fabric Python notebook."""
 
+            from fnmatch import fnmatchcase
+            from pathlib import Path
 
-            class FabricOneLakeAdapter:
-                def __init__(self, *, workspace, lakehouse, files_root="Files"):
+            import pandas as pd
+
+            from ._mounted import _deltalake, _MountedFilesystemAdapter, _write_delta
+
+
+            class FabricOneLakeAdapter(_MountedFilesystemAdapter):
+                def __init__(self, config=None, *, read_local=None, write_local=None, operations=None,
+                             workspace=None, lakehouse=None, files_root="/lakehouse/default/Files",
+                             tables_root="/lakehouse/default/Tables", input_subdir="", output_subdir="",
+                             default_format="files", write_mode="overwrite"):
+                    super().__init__(config, read_local, write_local, operations, files_root, input_subdir, output_subdir)
                     self.workspace = workspace
                     self.lakehouse = lakehouse
                     self.files_root = files_root
+                    self.tables_root = tables_root
+                    self.input_subdir = input_subdir
+                    self.default_format = default_format
+                    self.write_mode = write_mode
+
+                def _uses_delta(self, entry):
+                    return (entry.get("storage") == "delta" or entry.get("delta_table")
+                            or (self.default_format == "delta" and entry.get("storage") != "files"))
+
+                def _delta_path(self, entry, key):
+                    table = entry.get("delta_table") or entry.get("table") or key
+                    return entry.get("delta_path") or str(Path(self.tables_root) / table)
 
                 def read_table(self, section, key, label):
-                    raise NotImplementedError(f"Bind OneLake table {section}/{key} in the Fabric adapter.")
+                    entry = self.config.get(section, {}).get(key, {})
+                    if section != "references" and self._uses_delta(entry):
+                        return _deltalake().DeltaTable(self._delta_path(entry, key)).to_pandas()
+                    return super().read_table(section, key, label)
 
                 def write_table(self, frame, key, label):
-                    raise NotImplementedError(f"Bind OneLake output {key} in the Fabric adapter.")
+                    entry = self.config.get("outputs", {}).get(key, {})
+                    if self._uses_delta(entry):
+                        return _write_delta(self._delta_path(entry, key), frame, entry.get("write_mode", self.write_mode))
+                    return super().write_table(frame, key, label)
 
                 def list_files(self, key):
-                    raise NotImplementedError(f"Bind OneLake file listing {key} in the Fabric adapter.")
+                    root = str(self.files_root)
+                    if root.startswith("abfss://"):
+                        try:
+                            from notebookutils import fs
+                        except ImportError:
+                            pass
+                        else:
+                            entry = self.config.get("operations", {}).get(key, {})
+                            parts = (root.rstrip("/"), self.input_subdir, entry.get("directory", ""))
+                            directory = "/".join(part.strip("/") for part in parts if part not in ("", "."))
+                            return _list_onelake_directory(fs, directory, entry)
+                    return super().list_files(key)
 
-                def read_blob(self, key, frame):
-                    raise NotImplementedError(f"Bind OneLake blob {key} in the Fabric adapter.")
 
-                def run_operation(self, key, *args, **kwargs):
-                    raise NotImplementedError(f"Bind operation {key} in the Fabric adapter.")
+            def _list_onelake_directory(fs, directory, entry):
+                columns = ["FullPath", "Directory", "FileName", "ShortFileName", "CreationTime",
+                           "LastAccessTime", "LastWriteTime", "Size"]
+                attributes = ["Attribute" + name for name in (
+                    "Archive", "Compressed", "Encrypted", "Hidden", "Normal", "Offline", "Readonly",
+                    "ReparsePoint", "SparseFile", "System", "Temporary",
+                )]
+                rows = []
+                pending = [directory]
+                pattern = entry.get("file_spec") or "*"
+                while pending:
+                    parent = pending.pop()
+                    subdirs = []
+                    for item in fs.ls(parent):
+                        if item.isDir:
+                            if entry.get("include_subdirs"):
+                                subdirs.append(item.path)
+                        elif fnmatchcase(item.name, "*" if pattern == "*.*" else pattern):
+                            rows.append([item.path, parent.rstrip("/") + "/", item.name, "", None, None, None,
+                                         item.size, *([None] * len(attributes))])
+                    pending.extend(reversed(subdirs))
+                frame = pd.DataFrame(rows, columns=columns + attributes, dtype=object)
+                return frame.astype({"Size": "Int64", **dict.fromkeys(attributes, "boolean")})
+            ''').lstrip(),
+        "adapters/databricks.py": textwrap.dedent('''
+            """Databricks Volumes and optional Unity Catalog Delta tables."""
+
+            from pathlib import Path
+
+            from ._mounted import _deltalake, _MountedFilesystemAdapter, _write_delta
+
+
+            class DatabricksAdapter(_MountedFilesystemAdapter):
+                def __init__(self, config=None, *, read_local=None, write_local=None, operations=None,
+                             catalog=None, schema=None, volume_root="/Volumes/main/default/files",
+                             input_subdir="", output_subdir="", default_format="volumes", write_mode="overwrite",
+                             spark=None):
+                    super().__init__(config, read_local, write_local, operations, volume_root, input_subdir, output_subdir)
+                    self.catalog = catalog
+                    self.schema = schema
+                    self.volume_root = volume_root
+                    self.default_format = default_format
+                    self.write_mode = write_mode
+                    self.spark = spark
+
+                def _uses_delta(self, entry):
+                    storage = entry.get("storage")
+                    return (storage == "delta" or entry.get("delta_table") or entry.get("table")
+                            or (self.default_format == "delta" and storage not in {"files", "volumes"}))
+
+                def _spark_session(self):
+                    if self.spark is not None:
+                        return self.spark
+                    try:
+                        from pyspark.sql import SparkSession
+                    except ImportError:
+                        return None
+                    return SparkSession.getActiveSession()
+
+                def _table_name(self, table):
+                    if self.catalog and self.schema and "." not in table:
+                        return f"{self.catalog}.{self.schema}.{table}"
+                    return table
+
+                def _delta_path(self, entry, table):
+                    return entry.get("delta_path") or str(Path(self.volume_root) / "tables" / table)
+
+                def read_table(self, section, key, label):
+                    entry = self.config.get(section, {}).get(key, {})
+                    if section == "references" or not self._uses_delta(entry):
+                        return super().read_table(section, key, label)
+                    table = entry.get("table") or entry.get("delta_table") or key
+                    spark = self._spark_session()
+                    if spark is not None:
+                        return spark.read.table(self._table_name(table)).toPandas()
+                    return _deltalake().DeltaTable(self._delta_path(entry, table)).to_pandas()
+
+                def write_table(self, frame, key, label):
+                    entry = self.config.get("outputs", {}).get(key, {})
+                    if not self._uses_delta(entry):
+                        return super().write_table(frame, key, label)
+                    table = entry.get("table") or entry.get("delta_table") or key
+                    mode = entry.get("write_mode", self.write_mode)
+                    spark = self._spark_session()
+                    if spark is not None:
+                        full_name = self._table_name(table)
+                        spark.createDataFrame(frame).write.format("delta").mode(mode).saveAsTable(full_name)
+                        return full_name
+                    return _write_delta(self._delta_path(entry, table), frame, mode)
             ''').lstrip(),
     }
 
@@ -89,6 +303,7 @@ def render_runner_py(
         imports.append("from pathlib import Path")
     relative = ["from .audit_utils import create_audit_logger", "from .pipeline import _transform",
                 "from .adapters.base import IOAdapter, RuntimeConfig",
+                "from .adapters.databricks import DatabricksAdapter",
                 "from .adapters.fabric_onelake import FabricOneLakeAdapter",
                 "from .adapters.local_fs import LocalFilesystemAdapter"]
     if io_helpers:
@@ -177,8 +392,59 @@ def render_runner_py(
         "    written_outputs = {}",
         "    operations = {}",
     ]
+    lines.extend([
+        "",
+        "    def read_table(section, key, label, config_override=None):",
+        "        active_config = config if config_override is None else config_override",
+    ])
+    for section, reader in (("inputs", "read_input_table"), ("references", "read_reference_table")):
+        if reader in io_helpers:
+            lines.extend([
+                f"        if section == {section!r}:",
+                f"            return {reader}(active_config, key, audit=audit, tool_label=label)",
+            ])
+    lines.append("        raise KeyError((section, key))")
+    sink = ""
+    if "write_output_table" in io_helpers:
+        lines.extend([
+            "",
+            "    def write_result(frame, key, label, config_override=None):",
+            "        active_config = config if config_override is None else config_override",
+        ])
+        if "render_xlsx" in operation_helpers:
+            lines.extend([
+                '        entry = active_config["outputs"][key]',
+                '        if entry["format"] == "render_xlsx":',
+                '            destination = resolve_output_path(active_config, entry)',
+                f"            return {operation_helpers['render_xlsx']}(",
+                '                frame, destination, entry["field"], entry["group_field"] or None, entry["modifier"] or None,',
+                '            )',
+            ])
+        lines.append("        return write_output_table(frame, active_config, key, audit=audit, tool_label=label)")
+        sink = ", write_result=write_adapter_result"
+    writer = "write_result" if sink else "None"
+    lines.extend([
+        "",
+        "    if adapter is None:",
+        '        profile = config.get("profile", {})',
+        '        adapter_kind = profile.get("adapter", "local_fs")',
+        '        if adapter_kind == "fabric_onelake":',
+        '            adapter = FabricOneLakeAdapter(',
+        f'                config=config, read_local=read_table, write_local={writer}, operations=operations,',
+        '                **profile.get("options", {}),',
+        '            )',
+        '        elif adapter_kind == "databricks":',
+        '            adapter = DatabricksAdapter(',
+        f'                config=config, read_local=read_table, write_local={writer}, operations=operations,',
+        '                **profile.get("options", {}),',
+        '            )',
+        '        elif adapter_kind != "local_fs":',
+        '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
+        '    if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):',
+        '        runtime = {**runtime, "input_dir": adapter.input_dir, "output_dir": adapter.output_dir}',
+    ])
     if spec.operations:
-        lines.append('    input_dir = Path(runtime.get("input_dir", "."))')
+        lines.extend(["", '    input_dir = Path(runtime.get("input_dir", "."))'])
         for key in spec.operations:
             if key.startswith("directory_"):
                 call = "_list_directory, entry, input_dir"
@@ -194,64 +460,35 @@ def render_runner_py(
             ])
     if "file_exists" in operation_helpers:
         lines.append('    operations["file_exists"] = partial(_file_exists, runtime)')
-    lines.extend(["", "    def read_table(section, key, label):"])
-    for section, reader in (("inputs", "read_input_table"), ("references", "read_reference_table")):
-        if reader in io_helpers:
-            lines.extend([
-                f"        if section == {section!r}:",
-                f"            return {reader}(config, key, audit=audit, tool_label=label)",
-            ])
-    lines.append("        raise KeyError((section, key))")
-    sink = ""
-    if "write_output_table" in io_helpers:
-        lines.extend(["", "    def write_result(frame, key, label):"])
-        if "render_xlsx" in operation_helpers:
-            lines.extend([
-                '        entry = config["outputs"][key]',
-                '        if entry["format"] == "render_xlsx":',
-                '            destination = resolve_output_path(config, entry)',
-                f"            written_outputs[key] = {operation_helpers['render_xlsx']}(",
-                '                frame, destination, entry["field"], entry["group_field"] or None, entry["modifier"] or None,',
-                '            )',
-                '            return',
-            ])
-        lines.append("        written_outputs[key] = write_output_table(frame, config, key, audit=audit, tool_label=label)")
-        sink = ", write_result=write_result"
     lines.extend([
         "",
         "    if adapter is None:",
-        '        profile = config.get("profile", {})',
-        '        adapter_kind = profile.get("adapter", "local_fs")',
-        '        if adapter_kind == "fabric_onelake":',
-        '            adapter = FabricOneLakeAdapter(**profile.get("options", {}))',
-        '        elif adapter_kind != "local_fs":',
-        '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
+        f"        adapter = LocalFilesystemAdapter(read_table, {writer}, operations)",
     ])
     if sink:
         lines.extend([
-            "    if adapter is not None:",
-            "        def write_result(frame, key, label):",
-            "            written_outputs[key] = adapter.write_table(frame, key, label)",
+            "",
+            "    def write_adapter_result(frame, key, label):",
+            "        written_outputs[key] = adapter.write_table(frame, key, label)",
         ])
-    lines.extend([
-        "    if adapter is None:",
-        f"        adapter = LocalFilesystemAdapter(read_table, {'write_result' if sink else 'None'}, operations)",
-    ])
     if spec.operations or "file_exists" in operation_helpers:
         lines.extend([
+            "    bound_operations = {}",
             "    for key in operations:",
             "        if key.startswith('directory_'):",
-            "            operations[key] = partial(adapter.list_files, key)",
+            "            bound_operations[key] = partial(adapter.list_files, key)",
             "        elif key.startswith('blob_input_'):",
-            "            operations[key] = partial(adapter.read_blob, key)",
+            "            bound_operations[key] = partial(adapter.read_blob, key)",
             "        else:",
-            "            operations[key] = partial(adapter.run_operation, key)",
+            "            bound_operations[key] = partial(adapter.run_operation, key)",
         ])
+    else:
+        lines.append("    bound_operations = operations")
     lines.extend([
         "",
         "    audit.start_pipeline(parameters=parameters)",
         "    try:",
-        f"        result = _transform(adapter.read_table, parameters, operations, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
+        f"        result = _transform(adapter.read_table, parameters, bound_operations, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
         "    except Exception as exc:",
         "        audit.fail_pipeline(exc)",
         "        raise",
