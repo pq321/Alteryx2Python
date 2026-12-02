@@ -68,14 +68,17 @@ def lower_reshape(compiler, kind, config, frame):
                 f'output[{output_field!r}] = output[{input_field!r}].map(lambda value: {convert}(value, {pattern!r}))',
                 'return output']
     if kind == 'RegEx':
-        from alteryx2python.expressions.functions import normalize_regex_replacement
+        from alteryx2python.expressions.functions import normalize_regex_pattern, normalize_regex_replacement
+        from alteryx2python.generator.native_fields import declaration
+        from alteryx2python.tools.field_contracts import coerce_field
         from alteryx2python.tools.regex import (
             token_overflow_message, tokenize_columns, tokenize_rows, tokenize_settings,
         )
         compiler.linker.imports.add('import re')
         field, method = config.get('field', ''), config.get('method', 'Match')
         flags = 're.IGNORECASE' if config.get('case_insensitive', True) else '0'
-        lines = [f'output = {frame}.copy()', f'pattern = re.compile({config.get("regex_expression", "")!r}, flags={flags})']
+        pattern = normalize_regex_pattern(config.get("regex_expression", ""))
+        lines = [f'output = {frame}.copy()', f'pattern = re.compile({pattern!r}, flags={flags})']
         if method == 'Match':
             if config.get('match_error_unmatched'):
                 raise UnsupportedLowering('RegEx Match with ErrorUnmatched requires native failure boundaries')
@@ -93,12 +96,21 @@ def lower_reshape(compiler, kind, config, frame):
                       f'    lambda value: None if pd.isna(value) else {result}',
                       ')']
         elif method == 'ParseComplex':
-            names = [str(name) for name in config.get('parse_complex_fields', [])]
-            for name in names:
-                lines += [f'output[{name!r}] = ""']
-            lines += [f'for index, value in output[{field!r}].items():', '    text = "" if pd.isna(value) else str(value)']
-            lines += ['    match = pattern.search(text)', '    if match is None:', '        continue', '    parts = match.groups()']
-            lines += [f'    for name, part in zip({names!r}, parts):', '        output.at[index, name] = "" if part is None else part']
+            fields = config.get('parse_complex_field_specs') or [
+                {'field': name} for name in config.get('parse_complex_fields', [])
+            ]
+            lines += [f'matches = [None if pd.isna(value) else pattern.search(str(value))',
+                      f'           for value in output[{field!r}]]']
+            for index, capture in enumerate(fields, start=1):
+                name, dtype, size = capture['field'], capture.get('type'), capture.get('size')
+                lines += [f'output[{name!r}] = pd.Series(',
+                          f'    [match.group({index}) if match and {index} <= pattern.groups else None for match in matches],',
+                          '    index=output.index, dtype=object,',
+                          ')']
+                if dtype:
+                    convert = compiler.linker.function(coerce_field)
+                    lines += [f'output[{name!r}] = {convert}(output[{name!r}], {dtype!r}, {size!r})',
+                              declaration(compiler, 'output', name, dtype, size)]
         elif method == 'ParseSimple':
             try:
                 split, mode, names = tokenize_settings(config)

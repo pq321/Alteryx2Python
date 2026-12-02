@@ -43,8 +43,11 @@ def parse_json_field(frame, field, include_source, *, single_field):
     scalar_columns = {str: 0, int: 1, float: 2, bool: 3}
     rows = []
     for row in frame.to_dict("records"):
+        payload = row[field]
+        if pd.isna(payload) or (isinstance(payload, str) and not payload.strip()):
+            continue
         source_values = [row[name] for name in columns]
-        for name, value in _flatten_json(json.loads(row[field])):
+        for name, value in _flatten_json(json.loads(payload)):
             if single_field:
                 if isinstance(value, bool):
                     value = str(int(value))

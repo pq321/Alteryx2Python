@@ -99,7 +99,13 @@ def normalize_regex_replacement(replacement):
 def normalize_regex_pattern(pattern: str) -> str:
     pattern = re.sub(r"\\x\{([0-9a-fA-F]{1,6})\}", lambda match: r"\U" + match[1].zfill(8), pattern)
     pattern = pattern.replace("[[:alpha:]]", r"[^\W\d_]")
-    return pattern.replace("[[:punct:]]", r"[!-/:-@\[-`{-~]")
+    pattern = pattern.replace("[[:punct:]]", r"[!-/:-@\[-`{-~]")
+    # Protect escaped metacharacters and character classes from group rewrites.
+    return re.sub(
+        r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\(\?<([A-Za-z_][A-Za-z_0-9]*)>",
+        lambda match: f"(?P<{match[1]}>" if match[1] else match[0],
+        pattern,
+    )
 
 
 def _regex_match(value: Any, pattern: str, case_insensitive: Any = True) -> bool:

@@ -1,0 +1,171 @@
+{
+  "confirmation_parsing_stress": {
+    "regex_parse_ci": {
+      "columns": ["Confirmation", "Account", "Ccy", "Amount"],
+      "fixed_decimal": ["Amount"],
+      "rows": [
+        ["CF-01", "000345", "USD", "1250000.2500"],
+        ["CF-02", "098123", "gbp", "-42.5000"],
+        ["CF-03", null, null, null], ["CF-04", null, null, null],
+        ["CF-05", null, null, null], ["CF-06", "765432", "CHF", null]
+      ]
+    },
+    "regex_parse_cs": {
+      "columns": ["Confirmation", "Account", "Ccy", "Amount"],
+      "keys": ["CF-01", "CF-02", "CF-06"],
+      "rows": [["CF-01", "000345", "USD", "1250000.2500"], ["CF-02", null, null, null], ["CF-06", "765432", "CHF", null]]
+    },
+    "regex_instrument_ids": {
+      "columns": ["Confirmation", "ValidISIN", "ValidLEI"],
+      "keys": ["CF-01", "CF-02", "CF-03", "CF-04", "CF-05"],
+      "rows": [["CF-01", true, true], ["CF-02", true, true], ["CF-03", false, false], ["CF-04", false, false], ["CF-05", null, null]]
+    },
+    "regex_replace_copy": {
+      "columns": ["Confirmation", "OrderRef"],
+      "keys": ["CF-01", "CF-03", "CF-04", "CF-05"],
+      "rows": [["CF-01", "desk ABC-1234 confirmed"], ["CF-03", "pending allocation"], ["CF-04", ""], ["CF-05", null]]
+    },
+    "regex_replace_only": {
+      "columns": ["Confirmation", "OrderRef"],
+      "keys": ["CF-01", "CF-03", "CF-04", "CF-05"],
+      "rows": [["CF-01", "ABC-1234"], ["CF-03", ""], ["CF-04", ""], ["CF-05", null]]
+    },
+    "regex_token_ignore": {
+      "columns": ["Confirmation", "Tag1", "Tag2"],
+      "keys": ["CF-01", "CF-03", "CF-05"],
+      "rows": [["CF-01", "FIX", "SWIFT"], ["CF-03", null, null], ["CF-05", null, null]]
+    },
+    "regex_token_warn": {
+      "columns": ["Confirmation", "Tag1", "Tag2"],
+      "keys": ["CF-01", "CF-06"],
+      "rows": [["CF-01", "FIX", "SWIFT"], ["CF-06", "BUY", null]]
+    },
+    "regex_token_rows": {
+      "columns": ["Confirmation", "Tags"],
+      "keys": ["CF-02", "CF-03", "CF-04", "CF-05"],
+      "rows": [["CF-02", "A"], ["CF-02", "B"], ["CF-03", null], ["CF-04", null], ["CF-05", null]]
+    },
+    "text_columns_last": {
+      "columns": ["Confirmation", "Part1", "Part2", "Part3"],
+      "keys": ["CF-01", "CF-02", "CF-03", "CF-04", "CF-05"],
+      "rows": [
+        ["CF-01", "EMEA", "\"desk;LDN\"", "USD;T+2"], ["CF-02", "APAC", "JPY", null],
+        ["CF-03", "US", "", "\"bond|desk\";USD"], ["CF-04", "", null, null], ["CF-05", null, null, null]
+      ]
+    },
+    "text_columns_ignore": {
+      "columns": ["Confirmation", "Part3"],
+      "keys": ["CF-01", "CF-02"],
+      "rows": [["CF-01", "USD"], ["CF-02", null]]
+    },
+    "text_rows_keep_empty": {
+      "columns": ["Confirmation", "Tags"],
+      "keys": ["CF-02", "CF-04", "CF-05"],
+      "rows": [["CF-02", "A"], ["CF-02", ""], ["CF-02", "B"], ["CF-04", ""], ["CF-05", null]]
+    },
+    "text_rows_skip_empty": {
+      "columns": ["Confirmation", "Tags"],
+      "keys": ["CF-02", "CF-04", "CF-05"],
+      "rows": [["CF-02", "A"], ["CF-02", "B"], ["CF-05", null]]
+    },
+    "json_typed_with_payload": {
+      "columns": ["APIRequest", "JSON_Name", "JSON_ValueString", "JSON_ValueInt", "JSON_ValueFloat", "JSON_ValueBool"],
+      "present": ["Payload"],
+      "rows": [
+        ["OMR-248", "trade.id", null, 4711, null, null],
+        ["OMR-248", "trade.desk", "Zürich", null, null, null],
+        ["OMR-248", "trade.rate", null, null, 1.075, null],
+        ["OMR-248", "trade.cleared", null, null, null, true],
+        ["OMR-248", "trade.settled", null, null, null, null],
+        ["OMR-248", "legs.0.ccy", "USD", null, null, null],
+        ["OMR-248", "legs.0.qty", null, 500, null, null],
+        ["OMR-248", "legs.1.ccy", "CHF", null, null, null],
+        ["OMR-248", "legs.1.qty", null, -500, null, null],
+        ["OMR-249", "trade.id", null, 9007199254740993, null, null],
+        ["OMR-249", "trade.rate", null, null, 0.00025, null],
+        ["OMR-249", "trade.cleared", null, null, null, false],
+        ["OMR-249", "legs.0.ccy", "EUR", null, null, null],
+        ["OMR-249", "legs.0.qty", null, 1, null, null]
+      ]
+    },
+    "json_text_without_payload": {
+      "columns": ["APIRequest", "JSON_Name", "JSON_ValueString"],
+      "absent": ["Payload", "JSON_ValueInt"],
+      "keys": ["OMR-249", "OMR-250", "OMR-251", "OMR-252", "OMR-253"],
+      "rows": [
+        ["OMR-249", "trade.id", "9007199254740993"], ["OMR-249", "trade.rate", "0.00025"],
+        ["OMR-249", "trade.cleared", "0"], ["OMR-249", "legs.0.ccy", "EUR"], ["OMR-249", "legs.0.qty", "1"]
+      ]
+    },
+    "xml_trade_fields": {
+      "columns": ["ReportID", "id", "currency", "Qty", "Flag", "Flag_2", "Venue_code"],
+      "absent": ["Trade_OuterXML"],
+      "rows": [
+        ["REG-011", "TX-17", "USD", "125", "A", "B", "XLON"],
+        ["REG-012", "TX-18", "CHF", "25", null, null, null],
+        ["REG-012", "TX-19", "EUR", "3", "C", null, null],
+        ["REG-013", null, null, null, null, null, null]
+      ]
+    },
+    "xml_trade_outer": {
+      "columns": ["ReportID", "id", "Flag_2_OuterXML"],
+      "present": ["Trade_OuterXML"],
+      "keys": ["REG-011", "REG-013"],
+      "rows": [["REG-011", "TX-17", "<Flag>B</Flag>"], ["REG-013", null, null]]
+    },
+    "settlement_dates": {
+      "columns": ["DateID", "LondonParsed", "NYParsed", "StatementParsed", "LongDateParsed", "ISOParsed", "CompactDate", "LondonTimestamp"],
+      "rows": [
+        ["D1", "2024-02-29", "2024-02-29", "2024-02-29", "2024-02-29", "2024-02-29", "20240229", "29/02/2024 23:59:11"],
+        ["D2", "2024-01-31", "2023-12-31", "2024-01-31", "2024-01-31", null, "20240131", "31/01/2024 09:10:01"],
+        ["D3", null, null, null, null, null, null, null], ["D4", null, null, null, null, null, null, null],
+        ["D5", null, null, null, null, null, null, null]
+      ]
+    }
+  },
+  "pricing_suppression_formula_stress": {
+    "pricing_calculations": {
+      "columns": ["TradeID", "Region", "Confirm Rule", "Booked Amount", "Book Cents", "Rounded Cents",
+                  "Parsed Amt", "Amount Display", "Settlement Next Month", "Closing Month", "Status Rule"],
+      "fixed_decimal": ["Booked Amount", "Book Cents", "Rounded Cents"],
+      "keys": ["TR-101", "TR-102", "TR-103", "TR-106"],
+      "rows": [
+        ["TR-101", "EMEA_GZ", "EMEA_GZ-PROD", "1234.5650", "1234.57", "1234.57", 1234.56, "1,234.57",
+         "2024-02-29 18:00:00", "2024-01-31 23:59:59", "SEND"],
+        ["TR-102", "EMEA_GZ", "REVIEW", "0.0050", "0.01", "0.01", -42.5, "0.01",
+         "2024-03-29 00:00:00", "2024-02-29 23:59:59", "REVIEW"],
+        ["TR-103", "APAC_AHJ", "APAC_AHJ-PROD", "-0.0050", "-0.01", "0.00", 0, "-0.01",
+         "2024-04-01 15:30:00", "2024-03-31 23:59:59", "SEND"],
+        ["TR-106", "OTHER", "REVIEW", "105.5000", "105.50", "105.50", 42.5, "105.50",
+         "2024-01-31 08:10:00", "2023-12-31 23:59:59", "MISSING"]
+      ]
+    },
+    "custom_suppression_true": {
+      "columns": ["TradeID"], "rows": [["TR-101"], ["TR-105"], ["TR-106"]]
+    },
+    "custom_amount_true": {
+      "columns": ["TradeID", "Amount"], "rows": [["TR-101", 1234.565], ["TR-106", 105.5]]
+    },
+    "custom_amount_false": {
+      "columns": ["TradeID", "Amount"],
+      "rows": [["TR-102", 0.005], ["TR-103", -0.005], ["TR-104", -42.5], ["TR-105", null], ["TR-107", 5.01], ["TR-108", null]]
+    },
+    "simple_date_false": {
+      "columns": ["TradeID", "TradeDate"], "rows": [["TR-104", null], ["TR-105", null], ["TR-108", null]]
+    },
+    "simple_string_true": {
+      "columns": ["TradeID"], "rows": [["TR-103"], ["TR-105"]]
+    },
+    "simple_number_false": {
+      "columns": ["TradeID", "Amount"], "rows": [["TR-102", 0.005]]
+    },
+    "normalized_rates": {
+      "columns": ["TradeID", "CurrencyLocal", "CurrencyBook", "Bid", "Ask"],
+      "keys": ["TR-101", "TR-102", "TR-103", "TR-104", "TR-105"],
+      "rows": [
+        ["TR-101", "USD", "EUR", 1.0746, 1.0755], ["TR-102", "GBP BOOK", "CHF", 0, 0.005],
+        ["TR-103", "", "JPY", 0.005, 0], ["TR-104", "EUR", "", 0.9999, 1.0001], ["TR-105", "USD DESK", "USD", 1.22, 1.23]
+      ]
+    }
+  }
+}

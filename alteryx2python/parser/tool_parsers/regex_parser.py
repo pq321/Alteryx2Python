@@ -16,6 +16,11 @@ def parse_regex_config(raw_config: dict[str, Any]) -> ToolParserResult:
     parse_simple = child(raw_config, "ParseSimple")
     parse_complex = child(raw_config, "ParseComplex")
     match = child(raw_config, "Match")
+    captures = [
+        attrs
+        for field in as_list(child(parse_complex, "Field"))
+        if (attrs := attributes(field)).get("field") not in (None, "", "No Marked Groups Found")
+    ]
     return ToolParserResult(
         normalized_config={
             "field": text(raw_config.get("Field")),
@@ -30,10 +35,10 @@ def parse_regex_config(raw_config: dict[str, Any]) -> ToolParserResult:
                 "num_fields": int(str(attributes(child(parse_simple, "NumFields")).get("value", "1")) or "1"),
                 "error_handling": text(child(parse_simple, "ErrorHandling")),
             },
-            "parse_complex_fields": [
-                str(attributes(field).get("field", ""))
-                for field in as_list(child(parse_complex, "Field"))
-                if attributes(field).get("field") and attributes(field).get("field") != "No Marked Groups Found"
+            "parse_complex_fields": [str(attrs["field"]) for attrs in captures],
+            "parse_complex_field_specs": [
+                {"field": str(attrs["field"]), "type": attrs.get("type"), "size": attrs.get("size")}
+                for attrs in captures
             ],
             "match_field": text(child(match, "Field"), f"{text(raw_config.get('Field'))}_Matched"),
             "match_error_unmatched": _bool_value(child(match, "ErrorUnmatched")),
