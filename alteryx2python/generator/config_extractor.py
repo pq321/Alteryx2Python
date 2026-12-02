@@ -683,7 +683,11 @@ def extract_config(
                     "data_field": cfg.get("data_field") or "Report",
                 }
             else:
-                raise UnsupportedLowering("PortfolioComposerRender requires html-draft-v1, html-smtp-v1, or xlsx-table-v1 profile")
+                raise UnsupportedLowering(
+                    "PortfolioComposerRender requires a delivery profile. "
+                    "Use --delivery-profile html-draft-v1 for local HTML and email drafts "
+                    "(other profiles: html-smtp-v1, xlsx-table-v1)."
+                )
 
         elif kind == "Email":
             if delivery_profile not in {delivery_tools.PROFILE, delivery_tools.SMTP_PROFILE}:

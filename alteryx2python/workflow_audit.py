@@ -205,7 +205,7 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
 
 def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,
                    log_event_ids=(), staged_input_preflight=False, delivery_scan=False):
-    from alteryx2python.generator.readable import ReadablePythonGenerator
+    from alteryx2python.generator.package_compiler import ModularPackageGenerator
     from alteryx2python.runtime.executor import run_workflow_graph, workflow_uses_amp
 
     engine = 'amp' if workflow_uses_amp(workflow.source_xml) else 'classic'
@@ -229,23 +229,37 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
                        if item['code'] != 'contract_audit_unavailable' else item)
                       for item in original if item not in issues)
 
+    target_format = 'package' if parameter_mode == 'dynamic' or delivery_scan else 'single-file'
     compilation = {'status': 'compiled'}
     simulated_inputs = {}
     try:
         if staged_input_preflight and prepared is not None:
             simulated_inputs = portable_staging_bindings(prepared)
         input_bindings = {**simulated_inputs, **((runtime or {}).get('input_bindings') or {})}
-        if delivery_scan:
-            from alteryx2python.generator.package_compiler import ModularPackageGenerator
+        if target_format == 'single-file':
+            from alteryx2python.generator.readable import ReadablePythonGenerator
 
-            package = ModularPackageGenerator().generate(workflow, answers=answers, input_bindings=input_bindings)
-            compilation['file_outputs'] = len(package.config_spec.outputs)
-        else:
             ReadablePythonGenerator().generate(workflow, answers=answers, parameter_mode=parameter_mode,
                                                delivery_profile=delivery_profile, log_event_ids=log_event_ids,
                                                input_bindings=input_bindings, collect_expression_issues=True)
+        else:
+            package = ModularPackageGenerator().generate(
+                workflow, answers=answers, parameter_mode=parameter_mode, delivery_profile=delivery_profile,
+                log_event_ids=log_event_ids, input_bindings=input_bindings,
+            )
+            if delivery_scan:
+                compilation['file_outputs'] = len(package.config_spec.outputs)
     except (KeyError, ValueError, NotImplementedError, UnsupportedExpressionError, OSError, ET.ParseError) as error:
-        compilation = {'status': 'blocked', 'issues': getattr(error, 'issues', None) or [{'reason': str(error)}]}
+        blockers = getattr(error, 'issues', None) or [{'node_id': None, 'reason': str(error)}]
+        if target_format == 'package':
+            # Package lowering stops at the first failure. Preserve independently diagnosed syntax gaps.
+            blockers.extend(
+                {**item, 'reason': item.get('message') or f"Unknown functions: {', '.join(item['functions'])}"}
+                for item in issues if item['active'] and item['code'] in {
+                    'unregistered_expression_functions', 'expression_needs_review',
+                }
+            )
+        compilation.update(status='blocked', issues=blockers)
     if simulated_inputs:
         compilation['staged_input_nodes'] = list(simulated_inputs)
 

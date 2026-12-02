@@ -1,0 +1,1 @@
+Regional FX rate submissions.

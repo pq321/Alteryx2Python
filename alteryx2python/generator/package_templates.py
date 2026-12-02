@@ -797,7 +797,12 @@ def render_io_utils_py(
                     raise ValueError(f"Input file parameter {param_key!r} must have {expected_suffix} extension")
                 raw = _expand_path_tokens(raw)
                 candidate = Path(raw)
-                return candidate.resolve() if candidate.is_absolute() else (input_dir / candidate).resolve()
+                if candidate.is_absolute():
+                    return candidate.resolve()
+                rooted = input_dir / candidate
+                if param_key and not rooted.exists() and candidate.is_file():
+                    return candidate.resolve()
+                return rooted.resolve()
 
 
             def resolve_output_path(config: dict, entry: dict) -> Path:
@@ -841,7 +846,7 @@ def render_io_utils_py(
     from alteryx2python.generator.native_io import csv_text_fields, read_json_table, read_xml_table
 
     from alteryx2python.tools.bloboutput import write_blob_rows
-    from alteryx2python.yxdb_writer import write_yxdb_table
+    from alteryx2python.yxdb_writer import _amp_record, write_yxdb_table
 
     write_blob = io_linker.function(write_blob_rows) if any(
         entry.get("format") == "blob" for entry in spec.outputs.values()
@@ -849,6 +854,32 @@ def render_io_utils_py(
     yxdb_writer = io_linker.function(write_yxdb_table) if any(
         entry.get("format") == "yxdb" for entry in spec.outputs.values()
     ) else None
+    if yxdb_writer and any(entry.get("amp") and not entry.get("compatible") for entry in spec.outputs.values()):
+        amp_record = io_linker.function(_amp_record)
+        scalar_record = f"{amp_record}_scalar"
+        io_linker.definitions[scalar_record] = io_linker.definitions[amp_record].replace(
+            f"def {amp_record}(", f"def {scalar_record}(", 1,
+        )
+        io_linker.definitions[amp_record] = textwrap.dedent(f'''
+            def {amp_record}(values, fields):
+                if all(field["type"] != "FixedDecimal" for field in fields):
+                    return {scalar_record}(values, fields)
+                body = bytearray()
+                for value, field in zip(values, fields, strict=True):
+                    if field["type"] != "FixedDecimal":
+                        body.extend({scalar_record}((value,), (field,)))
+                    elif pd.isna(value):
+                        body.append(0x44)
+                    else:
+                        sign, digits, exponent = value.as_tuple()
+                        # The AMP FixedDecimal record stores packed BCD and a separate sign/scale byte.
+                        if not 1 <= len(digits) <= 256 or not 0 <= -exponent <= 127:
+                            raise ValueError(f"FixedDecimal is outside AMP YXDB bounds: {{value}}")
+                        body.extend((0x04, len(digits) - 1, (sign << 7) | -exponent))
+                        padded = (*digits, 0) if len(digits) % 2 else digits
+                        body.extend((high << 4) | low for high, low in zip(padded[::2], padded[1::2], strict=True))
+                return body
+        ''').strip()
     expand_files = io_linker.function(wildcard_files)
     filename_field = io_linker.function(add_input_filename)
     combine_files = io_linker.function(stack_union_rows)
@@ -1146,13 +1177,22 @@ def render_io_utils_py(
             '        return path'
         )
     if yxdb_writer:
-        writer_code += (
-            '\n\n    if fmt == "yxdb":\n'
-            '        path = resolve_output_path(config, entry)\n'
-            f'        {yxdb_writer}(path, out_df, amp=entry["amp"], compatible=entry["compatible"],\n'
-            '            save_source=entry["save_source"], text_input=entry["text_input"])\n'
-            '        return path'
-        )
+        writer_code += "\n\n" + textwrap.indent(textwrap.dedent(f'''
+            if fmt == "yxdb":
+                path = resolve_output_path(config, entry)
+                fields = []
+                for field in out_df.attrs.get("alteryx_schema", []):
+                    if field["type"] == "FixedDecimal" and "." in str(field.get("size", "")):
+                        width, scale = str(field["size"]).split(".")
+                        field = dict(field, size=int(width), scale=int(scale))
+                    fields.append(field)
+                if fields:
+                    out_df = out_df.copy(deep=False)
+                    out_df.attrs["alteryx_schema"] = fields
+                {yxdb_writer}(path, out_df, amp=entry["amp"], compatible=entry["compatible"],
+                    save_source=entry["save_source"], text_input=entry["text_input"])
+                return path
+        ''').strip(), "    ")
     if has_csv_out:
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
@@ -1521,9 +1561,7 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
                         date.fromisoformat(val)
                 if meta.get("choices") and val not in meta["choices"]:
                     raise ValueError(f"Invalid choice for {{key}}: {{val!r}} not in {{meta['choices']!r}}")
-                if meta.get("expression_text") and isinstance(val, str):
-                    if any(ch in val for ch in ("'", '"', "\\\\", "\\n", "\\r")):
-                        raise ValueError(f"Parameter {{key}} contains unsupported quote or newline characters")
+                # Expression actions compile to parameter references. Runtime text is data.
                 cleaned[key] = val
             return cleaned
         '''

@@ -163,6 +163,7 @@ class _SubgraphEmitter:
         self.operators = {operator.node_id: operator for operator in self.canonical_plan.operators}
         self.workflow = opt.workflow
         self.config_spec = config_spec
+        self.writes_yxdb = any(entry.get("format") == "yxdb" for entry in config_spec.outputs.values())
         self.delivery_profile = delivery_profile
         self.linker = helper_linker if helper_linker is not None else SourceLinker()
         self.is_macro = is_macro
@@ -390,6 +391,21 @@ class _SubgraphEmitter:
             explicit_sources = [f["source"] for f in fields_list if f["source"] != "*Unknown"]
             out_kinds: dict[str, str] = {}
 
+            def preserve_schema(lines):
+                if self.writes_yxdb:
+                    from alteryx2python.generator.native_fields import declaration
+
+                    names = {f["source"]: f["rename"] for f in selected}
+                    lines.append(f"field_names = {names!r}")
+                    lines.append(
+                        f"out.attrs['alteryx_schema'] = [{{**field, 'name': field_names.get(field['name'], field['name'])}} "
+                        f"for field in {frame}.attrs.get('alteryx_schema', []) "
+                        "if field_names.get(field['name'], field['name']) in out.columns]"
+                    )
+                    lines.extend(declaration(self, "out", f["rename"], f["dtype"], f.get("size"))
+                                 for f in selected if f["dtype"])
+                return [*lines, "return out"]
+
             if not unknown:
                 pure_subset = all(
                     f["rename"] == f["source"]
@@ -404,6 +420,8 @@ class _SubgraphEmitter:
                     for c in cols:
                         if c in in_kinds:
                             out_kinds[c] = in_kinds[c]
+                    if self.writes_yxdb:
+                        return preserve_schema([f"out = {frame}[{cols!r}].copy()"]), imps, params_used, [], False, out_kinds
                     return [f"return {frame}[{cols!r}].copy()"], imps, params_used, [], True, out_kinds
 
                 col_exprs: list[str] = []
@@ -425,8 +443,7 @@ class _SubgraphEmitter:
                     order_fields = self.linker.function(_projection_order)
                     mappings = [{"source": field["source"], "rename": field["rename"]} for field in selected]
                     lines.append(f"out = out.loc[:, {order_fields}({frame}.columns, {mappings!r}, out.columns)]")
-                lines.append("return out")
-                return lines, imps, params_used, [], True, out_kinds
+                return preserve_schema(lines), imps, params_used, [], not self.writes_yxdb, out_kinds
 
             # Select with *Unknown enabled
             out_kinds.update(in_kinds)
@@ -448,8 +465,7 @@ class _SubgraphEmitter:
                     )
                     lines.append(f"out[{dst!r}] = {cast_code}")
                     out_kinds[dst] = k_tag
-            lines.append("return out")
-            return lines, imps, params_used, [], True, out_kinds
+            return preserve_schema(lines), imps, params_used, [], not self.writes_yxdb, out_kinds
 
         if kind == "Formula":
             lines = [f"out = {frame}.copy()"]
@@ -494,6 +510,10 @@ class _SubgraphEmitter:
                     )
                     if cast_code != f"out[{target_col!r}]":
                         lines.append(f"out[{target_col!r}] = {cast_code}")
+                    if self.writes_yxdb:
+                        from alteryx2python.generator.native_fields import declaration
+
+                        lines.append(declaration(self, "out", target_col, f_type, f_entry.get("size")))
                 out_kinds[target_col] = k_tag
 
             lines.append("return out")
@@ -1558,11 +1578,18 @@ class _SubgraphEmitter:
                 var_by_anchor[(node_id, "Output")] = var_name
                 used_io_helpers.add("read_input_table")
                 tool_lbl = f"DbFileInput #{node.source_tool_id or node_id}"
-                if self.is_macro:
-                    orchestration_lines.append(f"    {var_name} = read_input_table(config, {in_key!r})")
+                read = (f"read_input_table(config, {in_key!r})" if self.is_macro
+                        else f"read_table('inputs', {in_key!r}, {tool_lbl!r})")
+                read_lines = [f"    {var_name} = {read}", *self._trace_lines(node_id, ("Output",), (var_name,))]
+                guards = self._build_guards(node, by_id, var_by_anchor, param_names, container_guards)
+                if guards:
+                    fields = (node.expected_output_schema or {}).get("fields", [])
+                    columns = [field["name"] for field in fields]
+                    orchestration_lines.append(f"    if {' and '.join(guards)}:")
+                    orchestration_lines.extend("    " + line for line in read_lines)
+                    orchestration_lines.extend(["    else:", f"        {var_name} = pd.DataFrame(columns={columns!r})"])
                 else:
-                    orchestration_lines.append(f"    {var_name} = read_table('inputs', {in_key!r}, {tool_lbl!r})")
-                orchestration_lines.extend(self._trace_lines(node_id, ("Output",), (var_name,)))
+                    orchestration_lines.extend(read_lines)
                 mapping_entries.append({
                     "node_id": node_id,
                     "source_tool_id": node.source_tool_id,
