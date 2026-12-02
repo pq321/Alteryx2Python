@@ -10,6 +10,7 @@ from alteryx2python.expressions.standard_functions import frame_field_types, pre
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.field_contracts import coerce_field, set_field_contract
 
 
 OTHER_ROWS_MODES = ("Empty", "NULL", "Nearest")
@@ -43,10 +44,12 @@ def _empty_row_values(frame: pd.DataFrame) -> dict[str, Any]:
     return {name: _empty_value_for(field_type) for name, field_type in frame_field_types(frame).items()}
 
 
-def _coerce_value(value: Any, field_type: str) -> Any:
+def _coerce_value(value: Any, field_type: str, size: str = "") -> Any:
     if value is None or pd.isna(value):
         return value
     normalized = field_type.lower()
+    if normalized == "fixeddecimal" and size:
+        return coerce_field(pd.Series([value], dtype=object), "FixedDecimal", size).iloc[0]
     if normalized == "bool":
         return bool(value)
     if normalized in {"byte", "int16", "int32", "int64"}:
@@ -57,7 +60,8 @@ def _coerce_value(value: Any, field_type: str) -> Any:
 
 
 def _group_key(row: dict[str, Any], group_by_fields: list[str]) -> tuple[Any, ...]:
-    return tuple(row.get(field) for field in group_by_fields)
+    values = (row.get(field) for field in group_by_fields)
+    return tuple(None if pd.isna(value) else value for value in values)
 
 
 def _resolve_reference_index(position: int, offset: int, group_positions: list[int], other_rows: str) -> int | None:
@@ -85,11 +89,11 @@ def _add_row_references(
             continue
         reference_index = _resolve_reference_index(position, offset, group_positions, other_rows)
         for field_name in field_types:
-            key = f"Row{offset}:{field_name}"
-            if reference_index is None:
-                row_context[key] = boundary.get(field_name)
-            else:
-                row_context[key] = rows[reference_index].get(field_name)
+            source = boundary if reference_index is None else rows[reference_index]
+            value = source.get(field_name)
+            row_context[f"Row{offset}:{field_name}"] = value
+            if offset > 0:
+                row_context[f"Row+{offset}:{field_name}"] = value
 
 
 def multirowformula_tool(
@@ -113,6 +117,8 @@ def multirowformula_tool(
     ensure_fields_exist(input_frame, group_by_fields)
     other_rows = other_rows_mode(config)
     num_rows = int(config.get("num_rows", 1))
+    create_type = config.get("create_field_type", "")
+    create_size = config.get("create_field_size", "")
 
     rows = input_frame.copy().to_dict("records")
     field_types = frame_field_types(input_frame)
@@ -148,12 +154,12 @@ def multirowformula_tool(
             computed = evaluate_expression(parsed_expression, row_context, field_types=field_types)
         except TypeError:
             computed = None
-        row[target_field] = _coerce_value(
-            computed,
-            str(config.get("create_field_type", "")),
-        )
+        row[target_field] = _coerce_value(computed, create_type, create_size)
 
-    output = pd.DataFrame(rows)
+    output = input_frame.copy()
+    output[target_field] = pd.Series([row[target_field] for row in rows], index=output.index, dtype=object)
+    if not config.get("update_field") and create_type and (create_size or create_type != "FixedDecimal"):
+        set_field_contract(output, target_field, create_type, create_size or None)
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from sys import float_info
 
 from alteryx2python.expressions.ast import (
     BinaryExpression,
@@ -132,7 +133,8 @@ class _ExpressionParser:
         if _is_number(token):
             self._advance()
             if any(marker in token.lower() for marker in ".e"):
-                return LiteralExpression(float(token))
+                number = float(token)
+                return LiteralExpression(0.0 if abs(number) < float_info.min else number)
             integer = int(token)
             return LiteralExpression(integer if integer <= (1 << 63) - 1 else float(token))
         if token.startswith("#"):

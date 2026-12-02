@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from math import floor, isfinite, isinf
 from pathlib import Path
@@ -14,9 +14,9 @@ import pandas as pd
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.finance_functions import FINANCE_FUNCTIONS
-from alteryx2python.expressions.numeric import in_list
+from alteryx2python.expressions.numeric import formula_truth, in_list
 from alteryx2python.expressions.standard_functions import STANDARD_FUNCTIONS
-from alteryx2python.expressions.verified_functions import VERIFIED_FUNCTIONS, datetime_unit
+from alteryx2python.expressions.verified_functions import VERIFIED_FUNCTIONS, datetime_unit, normalize_regex_pattern
 
 
 def _is_null(value: Any) -> bool:
@@ -87,31 +87,23 @@ def _right(value: Any, count: Any) -> str | None:
     return text if width < 0 else text[max(0, len(text) - width):]
 
 
-def _regex_replace(value: Any, pattern: str, replacement: str) -> str:
-    return re.sub(normalize_regex_pattern(pattern), normalize_regex_replacement(replacement),
-                  "" if pd.isna(value) else str(value))
+def _regex_replace(value: Any, pattern: str, replacement: str, case_insensitive: Any = True) -> str | None:
+    if _is_null(pattern):
+        return None
+    flags = re.IGNORECASE if formula_truth(case_insensitive) else 0
+    return re.sub(normalize_regex_pattern(pattern),
+                  "" if _is_null(replacement) else normalize_regex_replacement(replacement),
+                  "" if _is_null(value) else str(value), flags=flags)
 
 
 def normalize_regex_replacement(replacement):
     return re.sub(r"(?<!\\)\$(\d+)", lambda match: rf"\g<{match[1]}>", replacement)
 
 
-def normalize_regex_pattern(pattern: str) -> str:
-    pattern = re.sub(r"\\x\{([0-9a-fA-F]{1,6})\}", lambda match: r"\U" + match[1].zfill(8), pattern)
-    pattern = pattern.replace("[[:alpha:]]", r"[^\W\d_]")
-    pattern = pattern.replace("[[:punct:]]", r"[!-/:-@\[-`{-~]")
-    # Protect escaped metacharacters and character classes from group rewrites.
-    return re.sub(
-        r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\(\?<([A-Za-z_][A-Za-z_0-9]*)>",
-        lambda match: f"(?P<{match[1]}>" if match[1] else match[0],
-        pattern,
-    )
-
-
 def _regex_match(value: Any, pattern: str, case_insensitive: Any = True) -> bool:
     if _is_null(value) or _is_null(pattern):
         return False
-    flags = re.IGNORECASE if case_insensitive else 0
+    flags = re.IGNORECASE if formula_truth(case_insensitive) else 0
     return re.fullmatch(normalize_regex_pattern(pattern), str(value), flags) is not None
 
 
@@ -119,14 +111,14 @@ def _starts_with(value: Any, prefix: Any, ignore_case: Any = True) -> bool:
     if _is_null(value) or _is_null(prefix):
         return False
     text, prefix = str(value), str(prefix)
-    return text.casefold().startswith(prefix.casefold()) if ignore_case else text.startswith(prefix)
+    return text.casefold().startswith(prefix.casefold()) if formula_truth(ignore_case) else text.startswith(prefix)
 
 
 def _contains(value: Any, substring: Any, case_insensitive: Any = True) -> bool:
     if _is_null(value) or _is_null(substring):
         return False
     text, part = str(value), str(substring)
-    return part.casefold() in text.casefold() if case_insensitive else part in text
+    return part.casefold() in text.casefold() if formula_truth(case_insensitive) else part in text
 
 
 def _to_string(value: Any, decimals=None, thousands=False, decimal_separator=".", *, boolean_sign=1) -> str:
@@ -134,42 +126,61 @@ def _to_string(value: Any, decimals=None, thousands=False, decimal_separator="."
         return ""
     if pd.api.types.is_bool(value):
         value = boolean_sign * int(value)
+    if isinstance(value, Decimal):
+        value = float(value)
     if pd.api.types.is_float(value) and isinf(value):
         return "-1.#INF" if value < 0 else "1.#INF"
-    if decimals is not None and int(decimals) >= 0:
-        if int(decimals) > 100:
+    if pd.isna(decimals) or isinstance(value, (str, date)):
+        return str(value) if not pd.api.types.is_float(value) else _format_default_double(value)
+    precision = int(decimals)
+    if precision >= 0:
+        if precision > 100:
             raise UnsupportedExpressionError("ToString precision cannot exceed 100 digits")
-        grouping = "," if thousands else ""
-        rendered = format(float(value), f"{grouping}.{int(decimals)}f")
-        if decimal_separator == ",":
+        grouping = "," if formula_truth(thousands) else ""
+        if pd.api.types.is_integer(value):
+            rendered = format(value, grouping) + ("." + "0" * precision if precision else "")
+        else:
+            rendered = format(float(value), f"{grouping}.{precision}f")
+        if isinstance(decimal_separator, str) and decimal_separator == ",":
             return rendered.translate(str.maketrans(",.", ".,"))
         return rendered
-    if pd.api.types.is_float(value) and isfinite(value):
-        rounded = Decimal(format(value, ".15g"))
-        if abs(value) < 1e15 and (abs(value) >= 0.1 or rounded.as_tuple().exponent >= -14):
-            return format(rounded, "f")
-        mantissa, exponent = format(value, ".14e").split("e")
-        return f"{mantissa.rstrip('0')}e{exponent}"
-    return str(value)
+    return _format_default_double(value) if pd.api.types.is_float(value) else str(value)
 
 
-def _to_number(value: Any, ignore_errors=False, keep_nulls=False, decimal_separator=".") -> float | None:
+def _format_default_double(value: float) -> str:
+    rounded = Decimal(format(value, ".15g"))
+    if abs(value) < 1e15 and (abs(value) >= 0.1 or rounded.as_tuple().exponent >= -14):
+        return format(rounded, "f")
+    mantissa, exponent = format(value, ".14e").split("e")
+    return f"{mantissa.rstrip('0')}e{exponent}"
+
+
+def _to_number(value: Any, ignore_errors=False, keep_nulls=False, decimal_separator=".") -> int | float | None:
+    keep_nulls = formula_truth(keep_nulls)
     if _is_null(value):
         return None if keep_nulls else 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
+    if pd.api.types.is_bool(value) or pd.api.types.is_integer(value):
+        return int(value)
+    if pd.api.types.is_float(value) or isinstance(value, Decimal):
+        return float(value) if isfinite(value) else None
     text = str(value).strip()
     if not text:
         return None if keep_nulls else 0.0
-    separator = "." if decimal_separator != "," else ","
+    separator = "," if isinstance(decimal_separator, str) and decimal_separator == "," else "."
     whole, radix, fraction = text.partition(separator)
     grouping = "," if separator == "." else "."
-    text = whole.replace(grouping, "") + ("." + fraction if radix else "")
-    match = re.match(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", text)
+    text = whole.translate(str.maketrans("", "", grouping + " '’\u00a0\u202f")) + ("." + fraction if radix else "")
+    match = re.match(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text)
     if match:
-        number = float(match[0])
+        token = match[0]
+        digits = token.lstrip("+-").lstrip("0")
+        if len(digits) <= 19 and (not digits or digits.isdecimal()):
+            integer = int(digits or "0") * (-1 if token.startswith("-") else 1)
+            if -(1 << 63) <= integer < (1 << 63):
+                return integer
+        number = float(token)
         return number if isfinite(number) else None
-    if not ignore_errors:
+    if not formula_truth(ignore_errors):
         import warnings
 
         warnings.warn("ToNumber could not convert a value", RuntimeWarning, stacklevel=2)
@@ -211,13 +222,13 @@ def _decompose_unicode_for_match(value):
 
 
 def _uppercase(value: Any) -> str | None:
-    if value is None:
+    if _is_null(value):
         return None
     return str(value).upper()
 
 
 def _lowercase(value: Any) -> str | None:
-    if value is None:
+    if _is_null(value):
         return None
     return str(value).lower()
 

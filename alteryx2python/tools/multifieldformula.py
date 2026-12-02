@@ -11,6 +11,7 @@ from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.field_contracts import set_field_contract
 
 
 def _matching_fields(columns, configured):
@@ -64,11 +65,21 @@ def multifieldformula_tool(
         output_field = _output_field_name(field, config)
         field_types = frame_field_types(output)
         field_types["_CurrentField_"] = field_types[field]
+        field_types["_CurrentFieldName_"] = "V_WString"
         values = []
         for row in output.to_dict("records"):
-            scoped_row = {**row, "_CurrentField_": row[field]}
+            scoped_row = {**row, "_CurrentField_": row[field], "_CurrentFieldName_": field}
             values.append(evaluate_expression(parsed, scoped_row, field_types=field_types))
-        output[output_field] = values
+        output_type = config.get("output_field_type", {})
+        dtype = output_type.get("type") if config.get("change_field_type") else None
+        if dtype:
+            size = output_type.get("size")
+            if dtype == "FixedDecimal" and size and output_type.get("scale") is not None:
+                size = f'{size}.{output_type["scale"]}'
+            output[output_field] = pd.Series(values, index=output.index, dtype=object)
+            set_field_contract(output, output_field, dtype, size)
+        else:
+            output[output_field] = values
         applied.append({"field": field, "output_field": output_field})
 
     outputs = {"Output": output}

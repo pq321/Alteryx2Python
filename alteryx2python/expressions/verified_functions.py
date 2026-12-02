@@ -9,6 +9,8 @@ import re
 
 import pandas as pd
 
+from alteryx2python.expressions.numeric import formula_truth
+
 
 def between(value, lower, upper):
     if any(pd.isna(item) for item in (value, lower, upper)):
@@ -71,7 +73,19 @@ def ends_with(value, target, ignore_case=True):
     if pd.isna(value) or pd.isna(target):
         return False
     text, suffix = str(value), str(target)
-    return text.casefold().endswith(suffix.casefold()) if ignore_case else text.endswith(suffix)
+    return text.casefold().endswith(suffix.casefold()) if formula_truth(ignore_case) else text.endswith(suffix)
+
+
+def normalize_regex_pattern(pattern: str) -> str:
+    pattern = re.sub(r"\\x\{([0-9a-fA-F]{1,6})\}", lambda match: r"\U" + match[1].zfill(8), pattern)
+    pattern = pattern.replace("[[:alpha:]]", r"[^\W\d_]")
+    pattern = pattern.replace("[[:punct:]]", r"[!-/:-@\[-`{-~]")
+    # Protect escaped metacharacters and character classes from group rewrites.
+    return re.sub(
+        r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\(\?<([A-Za-z_][A-Za-z_0-9]*)>",
+        lambda match: f"(?P<{match[1]}>" if match[1] else match[0],
+        pattern,
+    )
 
 
 def regex_count_matches(value, pattern, ignore_case=True):
@@ -79,8 +93,8 @@ def regex_count_matches(value, pattern, ignore_case=True):
         return 0
     if pd.isna(pattern):
         return None
-    flags = re.IGNORECASE if ignore_case else 0
-    return sum(1 for _ in re.finditer(str(pattern), str(value), flags))
+    flags = re.IGNORECASE if formula_truth(ignore_case) else 0
+    return sum(1 for _ in re.finditer(normalize_regex_pattern(str(pattern)), str(value), flags))
 
 
 def md5_ascii(value):

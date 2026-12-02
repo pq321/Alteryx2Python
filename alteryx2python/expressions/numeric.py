@@ -1,7 +1,8 @@
 """Numeric coercion shared by the expression evaluator and generated Python."""
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from math import isfinite
 from numbers import Integral
 import operator
 
@@ -26,7 +27,24 @@ def as_formula_series(series):
 
 
 def arithmetic_operand(value):
-    return float('nan') if value is None else as_formula_value(value)
+    if pd.isna(value):
+        return float('nan')
+    if isinstance(value, str):
+        return _numeric_text(value)
+    return as_formula_value(value)
+
+
+def _numeric_text(value):
+    text = value.strip()
+    if not text:
+        return float('nan')
+    try:
+        number = Decimal(text)
+    except InvalidOperation as exc:
+        raise TypeError(f"Cannot use {value!r} as a numeric expression operand") from exc
+    if number.is_finite() and number.as_tuple().exponent == 0 and -(1 << 63) <= number < (1 << 63):
+        return int(number)
+    return float(number)
 
 
 def formula_truth(value):
@@ -43,6 +61,12 @@ def add_nullable(left, right):
         return left
     if pd.isna(left) or pd.isna(right):
         return None
+    if isinstance(left, str) != isinstance(right, str):
+        if isinstance(left, date) or isinstance(right, date):
+            return str(left) + str(right)
+        left, right = arithmetic_operand(left), arithmetic_operand(right)
+        if pd.isna(left) or pd.isna(right):
+            return None
     if isinstance(left, Integral) and isinstance(right, Integral):
         total = int(left) + int(right)
         return total if -(1 << 63) <= total < (1 << 63) else float(total)
@@ -50,9 +74,12 @@ def add_nullable(left, right):
 
 
 def divide(left, right):
+    if pd.isna(left) or pd.isna(right):
+        return None
+    left, right = arithmetic_operand(left), arithmetic_operand(right)
     if pd.isna(left) or pd.isna(right) or right == 0:
         return None
-    return as_formula_value(left) / as_formula_value(right)
+    return left / right
 
 
 def compare_values(left, right, operation):
@@ -66,6 +93,10 @@ def compare_values(left, right, operation):
             right = datetime.fromisoformat(str(right))
         except ValueError:
             return operation == "!="
+    elif isinstance(left, str) and pd.api.types.is_number(right):
+        left = arithmetic_operand(left)
+    elif isinstance(right, str) and pd.api.types.is_number(left):
+        right = arithmetic_operand(right)
     if operation in {"=", "=="}:
         return left == right
     if operation == "!=":
@@ -77,6 +108,9 @@ def compare_values(left, right, operation):
 
 def modulo(left, right):
     if pd.isna(left) or pd.isna(right):
+        return None
+    left, right = arithmetic_operand(left), arithmetic_operand(right)
+    if not isfinite(left) or not isfinite(right):
         return None
     divisor = int(right)
     if not divisor:

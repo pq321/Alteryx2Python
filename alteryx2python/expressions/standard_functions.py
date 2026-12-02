@@ -139,11 +139,17 @@ def strip_quotes(value):
 
 
 def replace_char(value, targets, replacement):
-    return None if pd.isna(value) else str(value).translate({ord(char): str(replacement) for char in str(targets)})
+    if pd.isna(value):
+        return None
+    chars = "" if pd.isna(targets) else str(targets)
+    first = None if pd.isna(replacement) else str(replacement)[:1] or None
+    return str(value).translate(dict.fromkeys(map(ord, chars), first))
 
 
 def replace_first(value, old, new):
-    return None if pd.isna(value) else str(value).replace(str(old), str(new), 1)
+    if pd.isna(value) or pd.isna(old) or old == "":
+        return None if pd.isna(value) else str(value)
+    return str(value).replace(str(old), "" if pd.isna(new) else str(new), 1)
 
 
 def reverse_string(value):

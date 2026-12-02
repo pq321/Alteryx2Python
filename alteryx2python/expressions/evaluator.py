@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pandas as pd
+
 from alteryx2python.expressions.ast import (
     BinaryExpression,
     ConditionalExpression,
@@ -9,12 +11,15 @@ from alteryx2python.expressions.ast import (
     FunctionExpression,
     LiteralExpression,
     UnaryExpression,
+    is_predicate,
 )
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.fields import field_value
-from alteryx2python.expressions.functions import call_function
-from alteryx2python.expressions.standard_functions import predicate_for_field_type
-from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, divide, modulo
+from alteryx2python.expressions.functions import _to_string, call_function
+from alteryx2python.expressions.numeric import (
+    add_nullable, arithmetic_operand, compare_values, divide, formula_truth, modulo,
+)
+from alteryx2python.expressions.standard_functions import pow_number, predicate_for_field_type
 
 
 def evaluate_expression(node, row: dict[str, Any], constants: dict[str, Any] | None = None, *, field_types=None) -> Any:
@@ -38,14 +43,15 @@ def evaluate_expression(node, row: dict[str, Any], constants: dict[str, Any] | N
                     return constants[bare]
             raise
     if isinstance(node, ConditionalExpression):
-        branch = node.true_value if bool(evaluate_expression(node.condition, row, constants, field_types=field_types)) else node.false_value
+        condition = evaluate_expression(node.condition, row, constants, field_types=field_types)
+        branch = node.true_value if formula_truth(condition) else node.false_value
         return evaluate_expression(branch, row, constants, field_types=field_types)
     if isinstance(node, UnaryExpression):
         value = evaluate_expression(node.operand, row, constants, field_types=field_types)
         if node.operator == "!":
-            return not bool(value)
+            return not formula_truth(value)
         if node.operator == "-":
-            return -arithmetic_operand(value)
+            return None if pd.isna(value) else -arithmetic_operand(value)
         raise UnsupportedExpressionError(f"Unsupported unary operator: {node.operator}")
     if isinstance(node, BinaryExpression):
         return _evaluate_binary(node, row, constants, field_types=field_types)
@@ -67,17 +73,20 @@ def evaluate_expression(node, row: dict[str, Any], constants: dict[str, Any] | N
             if node.args:
                 raise UnsupportedExpressionError(f"{node.name} takes no arguments")
             return call_function(node.name, [ACTIVE_VARIABLES.get().get("__as_of__")])
-        return call_function(node.name, [evaluate_expression(arg, row, constants, field_types=field_types) for arg in node.args])
+        args = [evaluate_expression(arg, row, constants, field_types=field_types) for arg in node.args]
+        if predicate == "TOSTRING" and node.args and is_predicate(node.args[0]):
+            return _to_string(*args, boolean_sign=-1)
+        return call_function(node.name, args)
     raise UnsupportedExpressionError("Expression evaluator does not support this node yet")
 
 
 def _evaluate_binary(node: BinaryExpression, row: dict[str, Any], constants: dict[str, Any] | None = None, *, field_types=None) -> Any:
-    if node.operator == "AND":
-        return bool(evaluate_expression(node.left, row, constants, field_types=field_types)) and bool(evaluate_expression(node.right, row, constants, field_types=field_types))
-    if node.operator == "OR":
-        return bool(evaluate_expression(node.left, row, constants, field_types=field_types)) or bool(evaluate_expression(node.right, row, constants, field_types=field_types))
-
     left = evaluate_expression(node.left, row, constants, field_types=field_types)
+    if node.operator == "AND":
+        return formula_truth(left) and formula_truth(evaluate_expression(node.right, row, constants, field_types=field_types))
+    if node.operator == "OR":
+        return formula_truth(left) or formula_truth(evaluate_expression(node.right, row, constants, field_types=field_types))
+
     right = evaluate_expression(node.right, row, constants, field_types=field_types)
     if node.operator == "+":
         return add_nullable(left, right)
@@ -85,14 +94,16 @@ def _evaluate_binary(node: BinaryExpression, row: dict[str, Any], constants: dic
         return modulo(left, right)
     if node.operator == "/":
         return divide(left, right)
-    if node.operator in {"-", "*", "^"}:
+    if node.operator == "^":
+        return pow_number(left, right)
+    if node.operator in {"-", "*"}:
+        if pd.isna(left) or pd.isna(right):
+            return None
         left, right = arithmetic_operand(left), arithmetic_operand(right)
     if node.operator == "-":
         return left - right
     if node.operator == "*":
         return left * right
-    if node.operator == "^":
-        return left ** right
     if node.operator in {"=", "==", "!=", ">", ">=", "<", "<="}:
         return compare_values(left, right, node.operator)
     raise UnsupportedExpressionError(f"Unsupported binary operator: {node.operator}")
