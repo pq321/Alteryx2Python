@@ -17,7 +17,7 @@ from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 
 FIXTURES = Path(__file__).parent / "fixtures" / "stress_s2"
-SCENARIOS = Path(__file__).resolve().parents[1] / "reports" / "stress_s2"
+SCENARIOS = FIXTURES
 
 
 def _read_csv(path):

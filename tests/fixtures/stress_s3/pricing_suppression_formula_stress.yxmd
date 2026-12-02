@@ -1,0 +1,874 @@
+<?xml version='1.0' encoding='utf-8'?>
+<AlteryxDocument yxmdVer="2025.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput">
+        <Position x="60" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <NumRows value="8" />
+          <Fields>
+            <Field name="TradeID" />
+            <Field name="RefRaw" />
+            <Field name="Status" />
+            <Field name="ClientID" />
+            <Field name="AmountRaw" />
+            <Field name="TradeDateRaw" />
+            <Field name="Channel" />
+            <Field name="CurrencyLocal" />
+            <Field name="CurrencyBook" />
+            <Field name="RateBid" />
+            <Field name="RateAsk" />
+          </Fields>
+          <Data>
+            <r>
+              <c>TR-101</c>
+              <c>G245789</c>
+              <c>LIVE</c>
+              <c>CL-190</c>
+              <c>1234.5650</c>
+              <c>2024-01-31 18:00:00</c>
+              <c>1,234.56</c>
+              <c> usd </c>
+              <c> eur</c>
+              <c>1.07455</c>
+              <c>1.07545</c>
+            </r>
+            <r>
+              <c>TR-102</c>
+              <c>z831020</c>
+              <c>cancelled</c>
+              <c>CL-190</c>
+              <c>0.005</c>
+              <c>2024-02-29 00:00:00</c>
+              <c>-42.5</c>
+              <c> GBP	  book </c>
+              <c> chf </c>
+              <c />
+              <c>0.005</c>
+            </r>
+            <r>
+              <c>TR-103</c>
+              <c>A007 ABC bank  </c>
+              <c>LIVE</c>
+              <c />
+              <c>-0.005</c>
+              <c>2024-03-01 15:30:00</c>
+              <c>N/A</c>
+              <c />
+              <c>jpy</c>
+              <c>0.005</c>
+              <c />
+            </r>
+            <r>
+              <c>TR-104</c>
+              <c>H004991</c>
+              <c>TEST</c>
+              <c>CL-209</c>
+              <c>-42.5000</c>
+              <c>TBD</c>
+              <c>&lt;blank&gt;</c>
+              <c>  eur </c>
+              <c />
+              <c>0.99994</c>
+              <c>1.00005</c>
+            </r>
+            <r>
+              <c>TR-105</c>
+              <c>J-BANK 57</c>
+              <c>LIVE</c>
+              <c>CL-210</c>
+              <c />
+              <c />
+              <c />
+              <c>usd
+  desk</c>
+              <c>usd</c>
+              <c>1.22</c>
+              <c>1.23</c>
+            </r>
+            <r>
+              <c>TR-106</c>
+              <c>000042</c>
+              <c />
+              <c>CL-210</c>
+              <c>105.50</c>
+              <c>2023-12-31 08:10:00</c>
+              <c>42.50 pips</c>
+              <c> JPY </c>
+              <c> HKD </c>
+              <c>1</c>
+              <c>2</c>
+            </r>
+            <r>
+              <c>TR-107</c>
+              <c>&lt;blank&gt;</c>
+              <c>LIVE</c>
+              <c>CL-211</c>
+              <c>5.01</c>
+              <c>2024-10-27 01:00:00</c>
+              <c>-5</c>
+              <c>aud</c>
+              <c> sgd </c>
+              <c>0.92</c>
+              <c>0.94</c>
+            </r>
+            <r>
+              <c>TR-108</c>
+              <c />
+              <c>LIVE</c>
+              <c>CL-212</c>
+              <c />
+              <c />
+              <c>1,000</c>
+              <c>  gbp </c>
+              <c>gbp</c>
+              <c>1</c>
+              <c>0</c>
+            </r>
+          </Data>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxTextInput" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula">
+        <Position x="195" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField field="Order Reference" type="V_WString" size="256" expression="IF [RefRaw] = &quot;&lt;blank&gt;&quot; THEN &quot;&quot; ELSE [RefRaw] ENDIF" />
+            <FormulaField field="AmountText" type="V_WString" size="256" expression="IF [Channel] = &quot;&lt;blank&gt;&quot; THEN &quot;&quot; ELSE [Channel] ENDIF" />
+            <FormulaField field="Amount" type="Double" size="8" expression="IF IsNull([AmountRaw]) THEN Null() ELSE ToNumber([AmountRaw]) ENDIF" />
+            <FormulaField field="TradeDate" type="Date" size="10" expression="ToDate(DateTimeParse([TradeDateRaw], &quot;%Y-%m-%d %H:%M:%S&quot;))" />
+            <FormulaField field="Bid" type="Double" size="8" expression="IF IsNull([RateBid]) THEN Null() ELSE ToNumber([RateBid]) ENDIF" />
+            <FormulaField field="Ask" type="Double" size="8" expression="IF IsNull([RateAsk]) THEN Null() ELSE ToNumber([RateAsk]) ENDIF" />
+          </FormulaFields>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFormula" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula">
+        <Position x="330" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField field="Region" type="V_WString" size="256" expression="IF Left([Order Reference], 1) IN (&quot;G&quot;, &quot;Z&quot;) THEN &quot;EMEA_GZ&quot; ELSEIF Left([Order Reference], 1) IN (&quot;A&quot;, &quot;H&quot;, &quot;J&quot;) THEN &quot;APAC_AHJ&quot; ELSE &quot;OTHER&quot; ENDIF" />
+            <FormulaField field="Confirm Rule" type="V_WString" size="256" expression="// Account policy&#10;IF [Region] NOT IN (&quot;other&quot;) /* routed desk */ AND NOT ([Status] IN (&quot;CANCELLED&quot;, &quot;TEST&quot;)) THEN [Region] + &quot;-PROD&quot; ELSE &quot;REVIEW&quot; ENDIF" />
+            <FormulaField field="Ref Length" type="Int32" size="4" expression="Length([Order Reference])" />
+            <FormulaField field="Bank Position" type="Int32" size="4" expression="FindString([Order Reference], &quot;BANK&quot;)" />
+            <FormulaField field="Word Count" type="Int32" size="4" expression="CountWords([Order Reference])" />
+            <FormulaField field="Digit Runs" type="Int32" size="4" expression="REGEX_CountMatches([Order Reference], &quot;[0-9]+&quot;)" />
+            <FormulaField field="Numeric Ref" type="Bool" size="1" expression="IsNumber([Order Reference])" />
+            <FormulaField field="Integer Ref" type="Bool" size="1" expression="IsInteger([Order Reference])" />
+            <FormulaField field="Empty Ref" type="Bool" size="1" expression="IsEmpty([Order Reference])" />
+            <FormulaField field="Null Ref" type="Bool" size="1" expression="IsNull([Order Reference])" />
+            <FormulaField field="Bank Insensitive" type="Bool" size="1" expression="Contains([Order Reference], &quot;BANK&quot;, 1)" />
+            <FormulaField field="Bank Sensitive" type="Bool" size="1" expression="Contains([Order Reference], &quot;BANK&quot;, 0)" />
+            <FormulaField field="Starts G" type="Bool" size="1" expression="StartsWith([Order Reference], &quot;g&quot;)" />
+            <FormulaField field="Ends 57" type="Bool" size="1" expression="EndsWith([Order Reference], &quot;57&quot;)" />
+            <FormulaField field="Full Ref Format" type="Bool" size="1" expression="REGEX_Match([Order Reference], &quot;[A-Z]-?[0-9]{6}&quot;)" />
+            <FormulaField field="Trim Ref" type="V_WString" size="256" expression="Trim([Order Reference])" />
+            <FormulaField field="LTrim Ccy" type="V_WString" size="256" expression="TrimLeft([CurrencyLocal])" />
+            <FormulaField field="RTrim Ref" type="V_WString" size="256" expression="TrimRight([Order Reference])" />
+            <FormulaField field="Padded Ref" type="V_WString" size="256" expression="PadLeft([Order Reference], 10, &quot;0&quot;)" />
+            <FormulaField field="Ref Slice" type="V_WString" size="256" expression="Substring([Order Reference], 4, 60)" />
+            <FormulaField field="Missing Slice" type="V_WString" size="256" expression="Substring([Order Reference], 50, 8)" />
+            <FormulaField field="Desk Word" type="V_WString" size="256" expression="GetWord([Order Reference], 1)" />
+            <FormulaField field="Title Ref" type="V_WString" size="256" expression="TitleCase([Order Reference])" />
+            <FormulaField field="Upper Ref" type="V_WString" size="256" expression="Uppercase([Order Reference])" />
+            <FormulaField field="Lower Ref" type="V_WString" size="256" expression="Lowercase([Order Reference])" />
+            <FormulaField field="Replaced Ref" type="V_WString" size="256" expression="Replace([Order Reference], &quot;BANK&quot;, &quot;CLIENT&quot;)" />
+            <FormulaField field="Replace Separators" type="V_WString" size="256" expression="ReplaceChar([Order Reference], &quot;- &quot;, &quot;_&quot;)" />
+            <FormulaField field="Redacted Ref" type="V_WString" size="256" expression="REGEX_Replace([Order Reference], &quot;[0-9]{4}&quot;, &quot;####&quot;)" />
+            <FormulaField field="Booked Amount" type="FixedDecimal" size="19.4" expression="[Amount]" />
+            <FormulaField field="Book Cents" type="FixedDecimal" size="19.2" expression="[Booked Amount]" />
+            <FormulaField field="Rounded Cents" type="FixedDecimal" size="19.2" expression="Round([Amount], 0.01)" />
+            <FormulaField field="Ceiling Amt" type="Double" size="8" expression="CEIL([Amount])" />
+            <FormulaField field="Floor Amt" type="Double" size="8" expression="Floor([Amount])" />
+            <FormulaField field="Magnitude" type="Double" size="8" expression="Abs([Amount])" />
+            <FormulaField field="Odd Lot" type="Double" size="8" expression="Mod([Amount], 5)" />
+            <FormulaField field="Bounded" type="Double" size="8" expression="Bound([Amount], -100, 100)" />
+            <FormulaField field="Low Price" type="Double" size="8" expression="Min([Amount], 25)" />
+            <FormulaField field="High Price" type="Double" size="8" expression="Max([Amount], 25)" />
+            <FormulaField field="Parsed Amt" type="Double" size="8" expression="ToNumber([AmountText])" />
+            <FormulaField field="Integer Quotient" type="Double" size="8" expression="5 / 2" />
+            <FormulaField field="Float Quotient" type="Double" size="8" expression="5 / 2.0" />
+            <FormulaField field="Amount Display" type="V_WString" size="256" expression="ToString([Amount], 2, 1)" />
+            <FormulaField field="Trade Time" type="DateTime" size="19" expression="DateTimeParse([TradeDateRaw], &quot;%Y-%m-%d %H:%M:%S&quot;)" />
+            <FormulaField field="Settlement Next Month" type="DateTime" size="19" expression="DateTimeAdd([Trade Time], 1, &quot;months&quot;)" />
+            <FormulaField field="Settlement Next Day" type="DateTime" size="19" expression="DateTimeAdd([Trade Time], 1, &quot;days&quot;)" />
+            <FormulaField field="Settlement Next Year" type="DateTime" size="19" expression="DateTimeAdd([Trade Time], 1, &quot;years&quot;)" />
+            <FormulaField field="Opening Month" type="DateTime" size="19" expression="DateTimeTrim([Trade Time], &quot;firstofmonth&quot;)" />
+            <FormulaField field="Closing Month" type="DateTime" size="19" expression="DateTimeTrim([Trade Time], &quot;lastofmonth&quot;)" />
+            <FormulaField field="Day Start" type="DateTime" size="19" expression="DateTimeTrim([Trade Time], &quot;day&quot;)" />
+            <FormulaField field="Year Start" type="DateTime" size="19" expression="DateTimeTrim([Trade Time], &quot;year&quot;)" />
+            <FormulaField field="Settlement Days" type="Int32" size="4" expression="DateTimeDiff([Settlement Next Month], [Trade Time], &quot;days&quot;)" />
+            <FormulaField field="Trade Year" type="Int32" size="4" expression="DateTimeYear([Trade Time])" />
+            <FormulaField field="Trade Month" type="Int32" size="4" expression="DateTimeMonth([Trade Time])" />
+            <FormulaField field="Trade Day" type="Int32" size="4" expression="DateTimeDay([Trade Time])" />
+            <FormulaField field="Trade Date Label" type="V_WString" size="256" expression="DateTimeFormat([Trade Time], &quot;%d/%m/%Y %H:%M:%S&quot;)" />
+            <FormulaField field="Status Rule" type="V_WString" size="256" expression="SWITCH([Status], &quot;REVIEW&quot;, &quot;LIVE&quot;, &quot;SEND&quot;, &quot;TEST&quot;, &quot;REJECT&quot;, Null(), &quot;MISSING&quot;)" />
+          </FormulaFields>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFormula" />
+    </Node>
+    <Node ToolID="4">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="465" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">pricing_calculations.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="5">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter">
+        <Position x="600" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Mode>Custom</Mode>
+          <Simple>
+            <Operator>=</Operator>
+            <Operands />
+          </Simple>
+          <Expression>NOT ([Status] IN ("CANCELLED", "TEST") OR IsNull([ClientID])) AND Length(Trim([Order Reference])) &gt;= 6</Expression>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFilter" />
+    </Node>
+    <Node ToolID="6">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="735" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">custom_suppression_true.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="7">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="870" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">custom_suppression_false.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="8">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter">
+        <Position x="1005" y="70" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Mode>Custom</Mode>
+          <Simple>
+            <Operator>=</Operator>
+            <Operands />
+          </Simple>
+          <Expression>[Amount] &gt; 100</Expression>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFilter" />
+    </Node>
+    <Node ToolID="9">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="60" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">custom_amount_true.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="10">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="195" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">custom_amount_false.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="11">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter">
+        <Position x="330" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Mode>Simple</Mode>
+          <Simple>
+            <Operator>IsNotNull</Operator>
+            <Field>TradeDate</Field>
+            <Operands>
+              <DateType>fixed</DateType>
+              <Operand />
+            </Operands>
+          </Simple>
+          <Expression>!IsNull([TradeDate])</Expression>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFilter" />
+    </Node>
+    <Node ToolID="12">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="465" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">simple_date_true.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="13">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="600" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">simple_date_false.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="14">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter">
+        <Position x="735" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Mode>Simple</Mode>
+          <Simple>
+            <Operator>Contains</Operator>
+            <Field>Order Reference</Field>
+            <Operands>
+              <DateType>fixed</DateType>
+              <Operand>BANK</Operand>
+            </Operands>
+          </Simple>
+          <Expression>Contains([Order Reference], "BANK")</Expression>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFilter" />
+    </Node>
+    <Node ToolID="15">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="870" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">simple_string_true.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="16">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="1005" y="185" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">simple_string_false.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="17">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Filter.Filter">
+        <Position x="60" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Mode>Simple</Mode>
+          <Simple>
+            <Operator>!=</Operator>
+            <Field>Amount</Field>
+            <Operands>
+              <DateType>fixed</DateType>
+              <Operand>0.005</Operand>
+            </Operands>
+          </Simple>
+          <Expression>[Amount] != 0.005</Expression>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFilter" />
+    </Node>
+    <Node ToolID="18">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="195" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">simple_number_true.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="19">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="330" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">simple_number_false.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="20">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DataCleansePro.DataCleansePro">
+        <Position x="465" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <RemoveTabsLineBreaksAndDuplicates value="True" />
+          <RemoveLeadingAndTrailingWhitespace value="True" />
+          <Checkbox_ReplaceStringColumns value="True" />
+          <Checkbox_ReplaceNumericColumns value="True" />
+          <radioButton_ReplaceNullwithBlanks value="True" />
+          <radioButton_ReplaceNullwithZero value="True" />
+          <ReplaceWithBlanks value="True" />
+          <ReplaceWithZero value="True" />
+          <Fields>
+            <Field value="CurrencyLocal" selected="True" />
+            <Field value="CurrencyBook" selected="True" />
+            <Field value="Bid" selected="True" />
+            <Field value="Ask" selected="True" />
+            <Field value="*Unknown" selected="False" />
+          </Fields>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDataCleanse" />
+    </Node>
+    <Node ToolID="21">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="600" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">cleanse_selected.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+    <Node ToolID="22">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MultiFieldFormula.MultiFieldFormula">
+        <Position x="735" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FieldType>Text</FieldType>
+          <Fields orderChanged="False">
+            <Field name="CurrencyLocal" />
+            <Field name="CurrencyBook" />
+            <Field name="*Unknown" selected="False" />
+          </Fields>
+          <CopyOutput value="False" />
+          <Expression>Uppercase([_CurrentField_])</Expression>
+          <ChangeFieldType value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxMultiFieldFormula" />
+    </Node>
+    <Node ToolID="23">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MultiFieldFormula.MultiFieldFormula">
+        <Position x="870" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FieldType>Numeric</FieldType>
+          <Fields orderChanged="False">
+            <Field name="Bid" />
+            <Field name="Ask" />
+            <Field name="*Unknown" selected="False" />
+          </Fields>
+          <CopyOutput value="False" />
+          <Expression>Round([_CurrentField_], 0.0001)</Expression>
+          <ChangeFieldType value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxMultiFieldFormula" />
+    </Node>
+    <Node ToolID="24">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput">
+        <Position x="1005" y="300" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <File MaxRecords="" FileFormat="0">normalized_rates.csv</File>
+          <Passwords />
+          <FormatSpecificOptions>
+            <LineEndStyle>CRLF</LineEndStyle>
+            <Delimeter>,</Delimeter>
+            <ForceQuotes>False</ForceQuotes>
+            <HeaderRow>True</HeaderRow>
+            <CodePage>65001</CodePage>
+            <WriteBOM>False</WriteBOM>
+          </FormatSpecificOptions>
+          <MultiFile value="False" />
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="2" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="3" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="3" Connection="Output" />
+      <Destination ToolID="4" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="5" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="5" Connection="True" />
+      <Destination ToolID="6" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="5" Connection="False" />
+      <Destination ToolID="7" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="8" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="8" Connection="True" />
+      <Destination ToolID="9" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="8" Connection="False" />
+      <Destination ToolID="10" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="11" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="11" Connection="True" />
+      <Destination ToolID="12" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="11" Connection="False" />
+      <Destination ToolID="13" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="14" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="14" Connection="True" />
+      <Destination ToolID="15" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="14" Connection="False" />
+      <Destination ToolID="16" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="17" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="17" Connection="True" />
+      <Destination ToolID="18" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="17" Connection="False" />
+      <Destination ToolID="19" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="20" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="20" Connection="Output" />
+      <Destination ToolID="21" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="20" Connection="Output" />
+      <Destination ToolID="22" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="22" Connection="Output" />
+      <Destination ToolID="23" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="23" Connection="Output" />
+      <Destination ToolID="24" Connection="Input" />
+    </Connection>
+  </Connections>
+  <Properties>
+    <Memory default="True" />
+    <GlobalRecordLimit value="0" />
+    <TempFiles fileCollation="True" />
+    <RuntimeProperties>
+      <Actions />
+      <Questions />
+    </RuntimeProperties>
+    <RunWithE2 value="False" />
+  </Properties>
+</AlteryxDocument>

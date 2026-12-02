@@ -12,7 +12,7 @@ from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 
 
-SCENARIOS = Path(__file__).resolve().parents[1] / "reports" / "stress_s3"
+SCENARIOS = Path(__file__).parent / "fixtures" / "stress_s3"
 GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "stress_s3" / "business_rows.json").read_text(
     encoding="utf-8"
 ))
@@ -98,3 +98,84 @@ def test_compiled_business_rows(tmp_path, scenario, amp, level):
 ])
 def test_regex_pattern_normalizes_only_named_group_syntax(native, python):
     assert normalize_regex_pattern(native) == python
+
+
+@pytest.mark.parametrize("level", [0, 2])
+def test_padleft_and_padright_preserve_nulls_and_pad_empty_strings(tmp_path, level):
+    workflow = tmp_path / "pad_null.yxmd"
+    workflow.write_text(
+        """<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2025.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput" />
+      <Properties>
+        <Configuration>
+          <NumRows value="3" />
+          <Fields><Field name="RowID" /><Field name="RefRaw" /></Fields>
+          <Data>
+            <r><c>1</c><c>42</c></r>
+            <r><c>2</c><c>&lt;blank&gt;</c></r>
+            <r><c>3</c><c /></r>
+          </Data>
+        </Configuration>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxTextInput" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula" />
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField field="Ref" type="V_WString" size="16" expression='IF [RefRaw] = "&lt;blank&gt;" THEN "" ELSE [RefRaw] ENDIF' />
+            <FormulaField field="LeftPad" type="V_WString" size="16" expression='PadLeft([Ref], 6, "0")' />
+            <FormulaField field="RightPad" type="V_WString" size="16" expression='PadRight([Ref], 6, "0")' />
+          </FormulaFields>
+        </Configuration>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFormula" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput" />
+      <Properties>
+        <Configuration><File FileFormat="0">out.csv</File></Configuration>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection><Origin ToolID="1" Connection="Output" /><Destination ToolID="2" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="2" Connection="Output" /><Destination ToolID="3" Connection="Input" /></Connection>
+  </Connections>
+</AlteryxDocument>
+""",
+        encoding="utf-8",
+    )
+    ir = XmlWorkflowParser().parse(workflow)
+    ModularPackageGenerator().generate(ir, optimization_level=level).write(tmp_path / "target")
+    verify = """
+from pathlib import Path
+import sys
+import pandas as pd
+
+sys.path.insert(0, str(Path.cwd()))
+from target.io_utils import load_config
+from target import runner
+
+captured = []
+orig = runner.write_output_table
+def hook(frame, config, key, **kwargs):
+    captured.append(frame.copy())
+    return orig(frame, config, key, **kwargs)
+
+runner.write_output_table = hook
+runner.run_pipeline(load_config(output_dir=Path.cwd() / "out"))
+frame = captured[0]
+def norm(v):
+    return None if pd.isna(v) else str(v)
+assert [norm(v) for v in frame["LeftPad"]] == ["000042", "000000", None], list(frame["LeftPad"])
+assert [norm(v) for v in frame["RightPad"]] == ["420000", "000000", None], list(frame["RightPad"])
+"""
+    result = subprocess.run([sys.executable, "-I", "-c", verify], cwd=tmp_path,
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+    assert result.returncode == 0, result.stderr

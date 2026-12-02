@@ -77,6 +77,10 @@ def test_expression_accepts_symbolic_boolean_operators():
 def test_expression_evaluates_mifid_reshape_functions():
     assert eval_expr('Replace([_CurrentField_], "result_exceptions_0_", "")', {"_CurrentField_": "result_exceptions_0_assetClass"}) == "assetClass"
     assert eval_expr('PadLeft(ToString([OutputOrder]), 3, "0") + "_" + [TargetField]', {"OutputOrder": 7, "TargetField": "Report_Status"}) == "007_Report_Status"
+    assert eval_expr('PadLeft([Ref], 6, "0")', {"Ref": None}) is None
+    assert eval_expr('PadLeft([Ref], 6, "0")', {"Ref": ""}) == "000000"
+    assert eval_expr('PadRight([Ref], 6, "0")', {"Ref": None}) is None
+    assert eval_expr('PadRight([Ref], 6, "0")', {"Ref": ""}) == "000000"
     assert eval_expr('IF IsEmpty([Value]) THEN "" ELSE ToString([Value]) ENDIF', {"Value": None}) == ""
     assert eval_expr('IF IsEmpty([Value]) THEN "" ELSE ToString([Value]) ENDIF', {"Value": 10}) == "10"
 

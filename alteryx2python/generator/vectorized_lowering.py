@@ -604,9 +604,9 @@ def try_lower_vectorized(
                     return None
                 method = "rjust" if fn == "PADLEFT" else "ljust"
                 value = args[0]
-                text = value.code if value.kind == "string" else f'{value.code}.astype("string")'
+                text = f'{value.code}.astype("string")'
                 return LoweredExpr(
-                    f'{text}.fillna("None").str.{method}({width}, {fill[0]!r})',
+                    f'{text}.str.{method}({width}, {fill[0]!r})',
                     is_series=True, kind="string", imports=imps,
                 )
 

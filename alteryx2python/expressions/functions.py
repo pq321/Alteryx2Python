@@ -185,11 +185,14 @@ def to_string_series(values: pd.Series, *, boolean_sign=1) -> pd.Series:
     return values.astype("string").fillna("")
 
 
-def _pad_left(value: Any, width: Any, fill: Any = " ") -> str:
-    fill_text = str(fill)
+def _pad_left(value: Any, width: Any, fill: Any = " ") -> str | None:
+    if _is_null(value):
+        return None
+    fill_text = "" if _is_null(fill) else str(fill)
     if not fill_text:
         raise UnsupportedExpressionError("PadLeft fill argument must contain a character")
-    return str(value).rjust(int(width), fill_text[0])
+    target_width = 0 if _is_null(width) else int(width)
+    return str(value).rjust(target_width, fill_text[0])
 
 
 def _titlecase(value: Any) -> str | None:
@@ -388,11 +391,14 @@ def _absolute(value):
     return None if pd.isna(value) else abs(float(value))
 
 
-def _pad_right(value, width, fill=" "):
-    fill = str(fill)
-    if not fill:
+def _pad_right(value: Any, width: Any, fill: Any = " ") -> str | None:
+    if _is_null(value):
+        return None
+    fill_text = "" if _is_null(fill) else str(fill)
+    if not fill_text:
         raise UnsupportedExpressionError("PadRight fill argument must contain a character")
-    return str(value).ljust(int(width), fill[0])
+    target_width = 0 if _is_null(width) else int(width)
+    return str(value).ljust(target_width, fill_text[0])
 
 
 FUNCTION_REGISTRY = {
