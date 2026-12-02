@@ -68,13 +68,19 @@ def coerce(compiler, series, dtype, size=None):
     if dtype in STRING_TYPES:
         compiler.linker.imports.add('import warnings')
         if modern:
+            compiler.linker.imports.add('from datetime import date, datetime')
             compiler.linker.definitions['modern_text'] = '''def modern_text(values, width, kind):
+    if values.dtype == object:
+        values = values.map(lambda v: v.date().isoformat() if isinstance(v, (pd.Timestamp, datetime)) and v.hour == 0 and v.minute == 0 and v.second == 0 and v.microsecond == 0 else (v.isoformat() if isinstance(v, date) and not isinstance(v, datetime) else v))
     values = values.astype('string')
     if width and values.str.len().gt(width).fillna(False).any():
         warnings.warn(f'{kind} values exceeded legacy Alteryx width {width}; preserved without truncation (modern semantics)', RuntimeWarning, stacklevel=2)
     return values'''
             return f'modern_text({series}, {width!r}, {dtype!r})'
+        compiler.linker.imports.add('from datetime import date, datetime')
         compiler.linker.definitions['bounded_text'] = '''def bounded_text(values, width, kind, ansi=False):
+    if values.dtype == object:
+        values = values.map(lambda v: v.date().isoformat() if isinstance(v, (pd.Timestamp, datetime)) and v.hour == 0 and v.minute == 0 and v.second == 0 and v.microsecond == 0 else (v.isoformat() if isinstance(v, date) and not isinstance(v, datetime) else v))
     values = values.astype('string')
     if ansi:
         values = values.map(lambda value: value if pd.isna(value) else value.encode('latin-1', errors='replace').decode('latin-1')).astype('string')

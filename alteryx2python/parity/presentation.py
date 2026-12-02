@@ -973,14 +973,82 @@ def _compare_target(args, case, manifest):
     markdown = [
         "# Designer and Python target comparison", "",
         f"Overall status **{result['status']}**", "",
-        "| Tool ID | -O0 | -O2 |", "| --- | --- | --- |",
-        *(f"| {row['node_id']} | {row['targets']['o0']['status']} | {row['targets']['o2']['status']} |"
-          for row in result["sinks"]),
+        "| Tool ID | -O0 | -O2 | -O0 vs -O2 | Summary |", "| --- | --- | --- | --- | --- |",
+    ]
+    for row in result["sinks"]:
+        o0 = row["targets"].get("o0", {})
+        o2 = row["targets"].get("o2", {})
+        o0_o2 = "identical" if row.get("o0_vs_o2_match") is True else ("DIFFERENT" if row.get("o0_vs_o2_match") is False else "—")
+        diff_obj = o2.get("diff") or o0.get("diff")
+        note = diff_obj.get("primary_reason", "—") if diff_obj else ("match" if o0.get("status") == "match" and o2.get("status") == "match" else "—")
+        markdown.append(
+            f"| {row['node_id']} | {o0.get('status', '—')} | {o2.get('status', '—')} | {o0_o2} | {_table_text(note)} |"
+        )
+        if diff_obj:
+            display.append(f"Tool {row['node_id']} diff (-O0 vs -O2 {o0_o2}): {note}")
+            col_summaries: list[str] = []
+            if diff_obj.get("kind") == "workbook":
+                for sh in diff_obj.get("sheets", []):
+                    for col_entry in sh.get("columns_with_diffs", [])[:8]:
+                        cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
+                        col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows: {cats})")
+            elif diff_obj.get("kind") == "delimited":
+                for col_entry in diff_obj.get("columns_with_diffs", [])[:8]:
+                    col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows)")
+            if col_summaries:
+                display.append("  Affected columns: " + "; ".join(col_summaries))
+            for sample in diff_obj.get("samples", [])[:5]:
+                display.append(
+                    f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
+                    f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
+                )
+    for row in result["sinks"]:
+        o0 = row["targets"].get("o0", {})
+        o2 = row["targets"].get("o2", {})
+        diff_obj = o2.get("diff") or o0.get("diff")
+        if not diff_obj:
+            continue
+        markdown.extend(["", f"## Tool {row['node_id']} differences (`{Path(row['native']).name}`)", ""])
+        markdown.append(f"- Primary finding: **{diff_obj.get('primary_reason', 'differs')}**")
+        if row.get("o0_vs_o2_match") is not None:
+            markdown.append(f"- `-O0` vs `-O2` logical content: **{'identical' if row['o0_vs_o2_match'] else 'DIFFERENT'}**")
+        if diff_obj.get("kind") == "workbook":
+            for sh in diff_obj.get("sheets", []):
+                markdown.append(
+                    f"- Sheet `{sh['sheet']}`: rows Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']}, "
+                    f"headers_match={sh['headers_match']} ({sh['column_count_alteryx']} vs {sh['column_count_python']} cols), "
+                    f"diff_cells={sh['diff_cells']}"
+                )
+                if sh.get("columns_with_diffs"):
+                    markdown.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
+                    for col_entry in sh["columns_with_diffs"][:20]:
+                        cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
+                        markdown.append(
+                            f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} | {_table_text(cats)} |"
+                        )
+        elif diff_obj.get("kind") == "delimited":
+            markdown.append(
+                f"- Rows: Alteryx={diff_obj['rows_alteryx']} vs Python={diff_obj['rows_python']}, "
+                f"headers_match={diff_obj['headers_match']}, diff_cells={diff_obj['total_diff_cells']}"
+            )
+            if diff_obj.get("columns_with_diffs"):
+                markdown.extend(["", "| Column | Diff rows | First row |", "| --- | ---: | ---: |"])
+                for col_entry in diff_obj["columns_with_diffs"][:20]:
+                    markdown.append(f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} |")
+        if diff_obj.get("samples"):
+            markdown.extend(["", "### Sample differing cells", "", "| Sheet / Row | Column | Category | Alteryx | Python |", "| --- | --- | --- | --- | --- |"])
+            for sample in diff_obj["samples"]:
+                loc = f"{sample['sheet']}!{sample.get('cell', sample['row'])}" if sample.get("sheet") else f"Row {sample.get('row')}"
+                markdown.append(
+                    f"| {_table_text(loc)} | {_table_text(sample.get('column', ''))} | {_table_text(sample.get('category', ''))} | "
+                    f"`{_table_text(sample.get('alteryx', ''))}` | `{_table_text(sample.get('python', ''))}` |"
+                )
+    markdown.extend([
         "",
         *(f"- {reason}" for reason in result.get("reasons", [])),
         "",
         "[Acceptance report](acceptance.json)", "",
-    ]
+    ])
     summary = destination / "comparison-summary.md"
     summary.write_text("\n".join(markdown), encoding="utf-8")
     display.append(f"Comparison report: {summary}")

@@ -148,6 +148,53 @@ def excel_selection_options(selector, options, *, allow_bare=False):
             "skiprows": int(start) - 1 + offset, "nrows": rows if limit is None else min(rows, limit)}
 
 
+def _format_excel_mixed_value(value: Any) -> Any:
+    from datetime import date, datetime, time
+
+    if value is None or pd.isna(value):
+        return None
+    if isinstance(value, (pd.Timestamp, datetime)):
+        if value.hour == 0 and value.minute == 0 and value.second == 0 and value.microsecond == 0:
+            return value.date().isoformat()
+        return value.isoformat(sep=" ", timespec="seconds")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, time):
+        return value.isoformat(timespec="seconds")
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _normalize_excel_mixed_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    """Match Alteryx XlsxReadSheetData promotion when an Excel column mixes dates and other scalar types."""
+    from datetime import date, datetime, time
+
+    temporal_types = (pd.Timestamp, datetime, date, time)
+    for col_idx in range(frame.shape[1]):
+        series = frame.iloc[:, col_idx]
+        if series.dtype != object:
+            continue
+        has_temporal = False
+        has_other = False
+        for item in series:
+            if item is None or (isinstance(item, float) and pd.isna(item)) or item is pd.NA or item is pd.NaT:
+                continue
+            if isinstance(item, temporal_types):
+                has_temporal = True
+            else:
+                has_other = True
+            if has_temporal and has_other:
+                break
+        if has_temporal and has_other:
+            frame.iloc[:, col_idx] = pd.Series(
+                [_format_excel_mixed_value(item) for item in series],
+                index=frame.index,
+                dtype=object,
+            )
+    return frame
+
+
 def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, defined_name=None, sheet_list=False, **options):
     if defined_name is not None or sheet_list:
         with pd.ExcelFile(path) as workbook:
@@ -216,6 +263,7 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
             frame = frame.reindex(range(options["nrows"]))
     if header == 0:
         frame.columns = fill_excel_blank_headers(frame.columns, labels, start)
+    frame = _normalize_excel_mixed_columns(frame)
     return frame.infer_objects() if "dtype" not in options else frame
 
 

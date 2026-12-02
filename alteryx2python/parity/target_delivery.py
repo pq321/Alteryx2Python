@@ -249,6 +249,8 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                 }
                 _vprint(verbose, f"  -O{level} failed after {elapsed:.1f}s: {type(error).__name__}: {error}")
         _vprint(verbose, "[4/4] Comparing target outputs against Designer outputs...")
+        from alteryx2python.comparison.fast_xlsx import describe_file_difference
+
         native_digest_cache: dict[Path, str] = {}
         for node, native_filename in manifest["sink_files"].items():
             native_path = native / native_filename
@@ -261,29 +263,66 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                 **({"native_content_sha256": sink_content_hashes[node]} if node in sink_content_hashes else {}),
                 "targets": {},
             }
+            diff_by_digest: dict[str, dict] = {}
+            target_content_digests: dict[str, str] = {}
             for key, target in report["targets"].items():
                 filename = target.get("files", {}).get(node)
                 path = destination / key / "outputs" / filename if filename else None
                 status = "incomplete"
                 cmp_t0 = perf_counter()
                 try:
+                    target_entry: dict[str, object] = {"status": status}
+                    if path and path.is_file():
+                        target_entry["path"] = str(path)
+                        target_entry["sha256"] = file_hash(path)
                     if target["status"] == "success" and path and path.is_file():
-                        matched = _compare_file(native_path, path, native_digest_cache=native_digest_cache)
+                        if native_path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
+                            expected_digest = native_digest_cache.get(native_path)
+                            if expected_digest is None:
+                                expected_digest = content_stable_hash(native_path)
+                                native_digest_cache[native_path] = expected_digest
+                            actual_digest = content_stable_hash(path)
+                            target_entry["content_sha256"] = actual_digest
+                            target_content_digests[key] = actual_digest
+                            matched = expected_digest == actual_digest
+                            cache_key = actual_digest
+                        else:
+                            matched = _compare_file(native_path, path, native_digest_cache=native_digest_cache)
+                            cache_key = str(target_entry.get("sha256", ""))
+                            target_content_digests[key] = cache_key
                         status = "match" if matched else "mismatch"
+                        target_entry["status"] = status
                         _vprint(
                             verbose,
                             f"  Tool {node} ({native_filename}) vs {key} ({_format_size(path)}): {status} in {perf_counter() - cmp_t0:.1f}s",
                         )
-                    target_entry = {"status": status}
-                    if path and path.is_file():
-                        target_entry["path"] = str(path)
-                        target_entry["sha256"] = file_hash(path)
-                        if path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
-                            target_entry["content_sha256"] = content_stable_hash(path)
+                        if status == "mismatch":
+                            diff_info = diff_by_digest.get(cache_key)
+                            if diff_info is None:
+                                diff_t0 = perf_counter()
+                                diff_info = describe_file_difference(native_path, path)
+                                diff_by_digest[cache_key] = diff_info
+                                _vprint(
+                                    verbose,
+                                    f"  Tool {node} diff summary ({perf_counter() - diff_t0:.1f}s): {diff_info.get('primary_reason')}",
+                                )
+                                for sample in diff_info.get("samples", [])[:5]:
+                                    _vprint(
+                                        verbose,
+                                        f"    Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
+                                        f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}",
+                                    )
+                            target_entry["diff"] = diff_info
                     row["targets"][key] = target_entry
                 except (ValueError, RuntimeError, OSError, BadZipFile, InvalidFileException, YxdbAmpError) as error:
                     row["targets"][key] = {"status": "incomplete", "reason": str(error)}
                     _vprint(verbose, f"  Tool {node} vs {key}: incomplete ({type(error).__name__}: {error})")
+            if "o0" in target_content_digests and "o2" in target_content_digests:
+                row["o0_vs_o2_match"] = target_content_digests["o0"] == target_content_digests["o2"]
+                _vprint(
+                    verbose,
+                    f"  Tool {node} -O0 vs -O2 content: {'identical' if row['o0_vs_o2_match'] else 'DIFFERENT'}",
+                )
             report["sinks"].append(row)
         statuses = {item["status"] for row in report["sinks"] for item in row["targets"].values()}
         unexpected = any(target.get("unexpected_files") for target in report["targets"].values())

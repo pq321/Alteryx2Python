@@ -176,11 +176,45 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     from openpyxl.utils.cell import range_boundaries
     from openpyxl.utils.dataframe import dataframe_to_rows
 
+    from datetime import date, datetime, time
+
     ensure_output_directory(path.parent)
+    temporal_types = (pd.Timestamp, datetime, date, time)
     cleaned_cols = []
     for idx in range(frame.shape[1]):
         series = frame.iloc[:, idx]
-        if series.dtype == object or pd.api.types.is_string_dtype(series.dtype):
+        if series.dtype == object:
+            has_temporal = False
+            has_other = False
+            for item in series:
+                if item is None or (isinstance(item, float) and pd.isna(item)) or item is pd.NA or item is pd.NaT:
+                    continue
+                if isinstance(item, temporal_types):
+                    has_temporal = True
+                else:
+                    has_other = True
+                if has_temporal and has_other:
+                    break
+            if has_temporal and has_other:
+                def _mixed_text(v):
+                    if v is None or (isinstance(v, float) and pd.isna(v)) or v is pd.NA or v is pd.NaT:
+                        return None
+                    if isinstance(v, (pd.Timestamp, datetime)):
+                        if v.hour == 0 and v.minute == 0 and v.second == 0 and v.microsecond == 0:
+                            return v.date().isoformat()
+                        return v.isoformat(sep=" ", timespec="seconds")
+                    if isinstance(v, date):
+                        return v.isoformat()
+                    if isinstance(v, time):
+                        return v.isoformat(timespec="seconds")
+                    if isinstance(v, float) and v.is_integer():
+                        return str(int(v))
+                    return v.replace("\r\n", "\n") if isinstance(v, str) else str(v)
+
+                cleaned_cols.append(series.map(_mixed_text))
+            else:
+                cleaned_cols.append(series.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value))
+        elif pd.api.types.is_string_dtype(series.dtype):
             cleaned_cols.append(series.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value))
         else:
             cleaned_cols.append(series)

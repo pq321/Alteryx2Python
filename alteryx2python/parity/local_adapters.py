@@ -108,10 +108,15 @@ def workbook_artifacts(directory):
 
 
 def workbook_digest(path):
+    target = Path(path)
+    if target.suffix.lower() in {".xlsx", ".xlsm"}:
+        from alteryx2python.comparison.fast_xlsx import fast_workbook_digest
+
+        return fast_workbook_digest(target)
     from openpyxl import load_workbook
 
     digest = hashlib.sha256()
-    workbook = load_workbook(path, read_only=True, data_only=False)
+    workbook = load_workbook(target, read_only=True, data_only=False)
     try:
         for sheet in workbook.worksheets:
             sheet.reset_dimensions()
