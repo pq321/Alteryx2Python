@@ -221,3 +221,107 @@ def test_user_parameters_cannot_shadow_generated_runtime_names(tmp_path, questio
     delivered = {'__file__': str(tmp_path / 'business.py')}
     exec(artifact.source, delivered)
     delivered['run_workflow'](output_dir=tmp_path / 'delivery', **{name: 5})
+
+
+def test_delivery_preserves_pass_in_except_and_compound_suites():
+    from alteryx2python.generator.business_source import assemble
+
+    source = '''
+def helper(value):
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        pass
+    try:
+        value = str(value)
+    finally:
+        pass
+    for _ in ():
+        pass
+    while False:
+        pass
+    return value
+
+
+def noop():
+    pass
+
+
+def run_workflow(*, checkpoints=None):
+    noop()
+    result = helper('abc')
+    if checkpoints is not None:
+        checkpoints['one'] = {'Output': result}
+    return result
+'''
+    mapping = [{'node_id': 'one', 'function': 'helper', 'variables': {'Output': 'result'}, 'inputs': {}}]
+    delivery, verification = assemble(source, mapping)
+    for code in (delivery, verification):
+        ast.parse(code)
+        namespace = {}
+        exec(code, namespace)
+        assert namespace['run_workflow']() == 'abc'
+
+
+def test_simple_filter_readable_and_audit_compile_without_syntax_error(tmp_path):
+    from xml.etree import ElementTree as ET
+    from alteryx2python.workflow_audit import audit_workflow
+
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(['Count'], [['1'], ['2'], ['3']])
+    config = ET.Element('Configuration')
+    ET.SubElement(config, 'Mode').text = 'Simple'
+    simple = ET.SubElement(config, 'Simple')
+    ET.SubElement(simple, 'Field').text = 'Count'
+    ET.SubElement(simple, 'Operator').text = '='
+    ET.SubElement(ET.SubElement(simple, 'Operands'), 'Operand').text = '2'
+    flt = builder._node('Filter', ''.join(ET.tostring(item, encoding='unicode') for item in config), (250, 100))
+    builder.connect(source, flt)
+    path = tmp_path / 'simple-filter.yxmd'
+    path.write_text(builder.render(), encoding='utf-8')
+    workflow = XmlWorkflowParser().parse(path)
+
+    artifact = ReadablePythonGenerator().generate(workflow)
+    ast.parse(artifact.source)
+    namespace = {'__file__': str(tmp_path / 'business.py')}
+    exec(artifact.verification_source, namespace)
+    checkpoints = {}
+    namespace['run_workflow'](output_dir=tmp_path / 'out', checkpoints=checkpoints)
+    assert checkpoints[str(flt)]['True']['Count'].tolist() == [2]
+
+    audit = audit_workflow(workflow, parameter_mode='specialized', staged_input_preflight=True)
+    assert audit['phase_two']['status'] == 'compiled'
+
+
+def test_source_linker_and_python_tool_preserve_nonempty_suites():
+    from alteryx2python.generator.python_tool import lower_python_script
+    from alteryx2python.generator.source_linker import RemoveTracing, simplify_template
+
+    simplified = simplify_template(ast.parse('''
+def f(x):
+    try:
+        return int(x)
+    except ValueError:
+        if False:
+            x = 1
+    return x
+'''))
+    ast.parse(ast.unparse(ast.fix_missing_locations(simplified)))
+
+    untraced = RemoveTracing().visit(ast.parse('''
+def g(context, x):
+    try:
+        return int(x)
+    except ValueError:
+        context.record_node('1', {})
+    return x
+'''))
+    ast.parse(ast.unparse(ast.fix_missing_locations(untraced)))
+
+    lines, anchors = lower_python_script(
+        'try:\n    from ayx import Alteryx\nexcept ImportError:\n    pass\n'
+        'df = Alteryx.read("#1")\nAlteryx.write(df, 1)\n',
+        {'Input': 'src_df'},
+    )
+    assert anchors == ('Output',)
+    ast.parse('def run(src_df):\n' + '\n'.join('    ' + line for line in lines))

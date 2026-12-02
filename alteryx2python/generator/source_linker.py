@@ -14,7 +14,37 @@ class UnsupportedLowering(ValueError):
     """The compiler cannot preserve this operation using audited templates."""
 
 
-class _Simplify(ast.NodeTransformer):
+class _SuitePreservingTransformer(ast.NodeTransformer):
+    """Ensure statement-pruning AST rewrites never leave a syntactically empty suite."""
+
+    def _ensure_body(self, node):
+        node = self.generic_visit(node)
+        if not node.body:
+            node.body = [ast.copy_location(ast.Pass(), node)]
+        return node
+
+    def visit_Try(self, node):
+        had_final = bool(node.finalbody)
+        node = self._ensure_body(node)
+        if had_final and not node.handlers and not node.finalbody:
+            node.finalbody = [ast.copy_location(ast.Pass(), node)]
+        return node
+
+    visit_TryStar = visit_Try
+    visit_FunctionDef = _ensure_body
+    visit_AsyncFunctionDef = _ensure_body
+    visit_ClassDef = _ensure_body
+    visit_If = _ensure_body
+    visit_For = _ensure_body
+    visit_AsyncFor = _ensure_body
+    visit_While = _ensure_body
+    visit_With = _ensure_body
+    visit_AsyncWith = _ensure_body
+    visit_ExceptHandler = _ensure_body
+    visit_match_case = _ensure_body
+
+
+class _Simplify(_SuitePreservingTransformer):
     """Remove template scaffolding using syntax and literal values only."""
 
     def visit_Assign(self, node):
@@ -47,6 +77,8 @@ class _Simplify(ast.NodeTransformer):
         node = self.generic_visit(node)
         if isinstance(node.test, ast.Constant):
             return node.body if node.test.value else node.orelse
+        if not node.body:
+            node.body = [ast.copy_location(ast.Pass(), node)]
         return node
 
     def visit_Subscript(self, node):
@@ -200,13 +232,7 @@ class _Rename(_Lexical):
         return node
 
 
-class RemoveTracing(ast.NodeTransformer):
-    def visit_ClassDef(self, node):
-        node = self.generic_visit(node)
-        if not node.body:
-            node.body.append(ast.copy_location(ast.Pass(), node))
-        return node
-
+class RemoveTracing(_SuitePreservingTransformer):
     def visit_Expr(self, node):
         if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute):
             owner = node.value.func.value

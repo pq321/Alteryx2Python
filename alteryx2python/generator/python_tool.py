@@ -75,6 +75,29 @@ def lower_python_script(script, inputs, constants=None, linker=None):
     class Boundaries(ast.NodeTransformer):
         depth = 0
 
+        def _ensure_body(self, node):
+            node = self.generic_visit(node)
+            if isinstance(node.body, list) and not node.body:
+                node.body = [ast.copy_location(ast.Pass(), node)]
+            return node
+
+        def visit_Try(self, node):
+            had_final = bool(node.finalbody)
+            node = self._ensure_body(node)
+            if had_final and not node.handlers and not node.finalbody:
+                node.finalbody = [ast.copy_location(ast.Pass(), node)]
+            return node
+
+        visit_TryStar = visit_Try
+        visit_If = _ensure_body
+        visit_For = _ensure_body
+        visit_AsyncFor = _ensure_body
+        visit_While = _ensure_body
+        visit_With = _ensure_body
+        visit_AsyncWith = _ensure_body
+        visit_ExceptHandler = _ensure_body
+        visit_match_case = _ensure_body
+
         def visit_ImportFrom(self, node):
             if node.module == 'ayx':
                 return None
@@ -91,7 +114,7 @@ def lower_python_script(script, inputs, constants=None, linker=None):
         def visit_FunctionDef(self, node):
             self.depth += 1
             try:
-                return self.generic_visit(node)
+                return self._ensure_body(node)
             finally:
                 self.depth -= 1
 

@@ -96,6 +96,11 @@ class _Delivery(ast.NodeTransformer):
     def __init__(self, native_functions=()):
         self.native_functions = set(native_functions)
 
+    def _ensure_body(self, node):
+        node = self.generic_visit(node)
+        node.body = node.body or [ast.Pass()]
+        return node
+
     def visit_FunctionDef(self, node):
         if node.name in self.native_functions:
             return node
@@ -106,24 +111,37 @@ class _Delivery(ast.NodeTransformer):
         pairs = [(arg, default) for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults) if arg.arg != 'checkpoints']
         node.args.kwonlyargs = [arg for arg, _ in pairs]
         node.args.kw_defaults = [default for _, default in pairs]
+        node.body = node.body or [ast.Pass()]
         return node
+
+    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_Call(self, node):
         node = self.generic_visit(node)
         node.keywords = [item for item in node.keywords if item.arg != 'checkpoints']
         return node
 
-    def visit_ClassDef(self, node):
-        node = self.generic_visit(node)
-        node.body = node.body or [ast.Pass()]
-        return node
-
     def visit_If(self, node):
         if _checkpoint(node) is not None:
             return None
-        node = self.generic_visit(node)
-        node.body = node.body or [ast.Pass()]
+        return self._ensure_body(node)
+
+    def visit_Try(self, node):
+        had_final = bool(node.finalbody)
+        node = self._ensure_body(node)
+        if had_final and not node.handlers and not node.finalbody:
+            node.finalbody = [ast.Pass()]
         return node
+
+    visit_TryStar = visit_Try
+    visit_ClassDef = _ensure_body
+    visit_For = _ensure_body
+    visit_AsyncFor = _ensure_body
+    visit_While = _ensure_body
+    visit_With = _ensure_body
+    visit_AsyncWith = _ensure_body
+    visit_ExceptHandler = _ensure_body
+    visit_match_case = _ensure_body
 
     def visit_Pass(self, node):
         return None
