@@ -271,3 +271,62 @@ def test_compare_terminal_is_concise_for_coarse_match_and_row_count_mismatch(
     assert "value_mismatch" not in display
     summary = (case / "compare" / "comparison-summary.md").read_text(encoding="utf-8")
     assert "## Tool 154 differences" in summary and "## Tool 230 differences" in summary
+
+
+def test_deliver_writes_delivery_summary_markdown_with_paths_and_commands(
+    tmp_path, demo_home, monkeypatch, capsys,
+):
+    workflow_dir = tmp_path / "EUC-42028-Confirm_Suppression"
+    case = workflow_dir / "case"
+    compare_dir = case / "compare"
+    o2_pkg = compare_dir / "o2" / "package"
+    o0_pkg = compare_dir / "o0" / "package"
+    o2_pkg.mkdir(parents=True)
+    o0_pkg.mkdir(parents=True)
+    (o2_pkg / "manifest.json").write_text('{"workflow_name": "EUC-42028 Confirm Suppression"}', encoding="utf-8")
+    o2_out = compare_dir / "o2" / "outputs" / "ConfirmSuppressionReport.xlsm"
+    o0_out = compare_dir / "o0" / "outputs" / "ConfirmSuppressionReport.xlsm"
+    native_out = case / "native" / "native-sink-154.xlsm"
+    for path in (o2_out, o0_out, native_out):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ok")
+    report_path = compare_dir / "acceptance.json"
+    report = {
+        "verification": "designer-target",
+        "status": "coarse_match",
+        "native_status": "success",
+        "report": str(report_path),
+        "input_dir": str(case),
+        "as_of": "2026-12-02 16:52:11",
+        "targets": {
+            "o0": {"status": "success", "package": str(o0_pkg), "config": str(compare_dir / "o0" / "case_config.json")},
+            "o2": {"status": "success", "package": str(o2_pkg), "config": str(compare_dir / "o2" / "case_config.json")},
+        },
+        "sinks": [{
+            "node_id": "154",
+            "native": str(native_out),
+            "targets": {
+                "o0": {"status": "coarse_match", "path": str(o0_out)},
+                "o2": {"status": "coarse_match", "path": str(o2_out)},
+            },
+        }],
+    }
+    presentation.write_json(report_path, report)
+    presentation.write_json(case / "presentation-result.json", {"report": str(report_path), "node": None})
+    monkeypatch.setattr(presentation, "verify_target_receipt", lambda *_a, **_kw: None)
+
+    assert cli.main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+    stdout = capsys.readouterr().out
+    guide = compare_dir / "delivery-summary.md"
+    assert guide.is_file()
+    assert f"Delivery summary: {guide}" in stdout
+    md = guide.read_text(encoding="utf-8")
+    assert "# Delivery Summary — EUC-42028 Confirm Suppression" in md
+    assert str(native_out) in md
+    assert str(o2_out) in md
+    assert str(o2_pkg) in md
+    assert "--use-workflow-output-paths" in md
+    assert "--config" in md and "--as-of '2026-12-02 16:52:11'" in md
+    assert "python -m alteryx2python onboard" in md
+    assert "--platform fabric" in md
+    assert "--platform databricks" in md

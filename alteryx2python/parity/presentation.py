@@ -1215,9 +1215,111 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     return {**result, "display": "\n".join(display)}, 0 if result["status"] == "match" else 1
 
 
-def _deliver_target(args, result, directory):
+def _render_delivery_summary_md(result, directory, case, replay_commands, *, node_filter=None):
+    preferred_level = "o2" if "o2" in result.get("targets", {}) else next(iter(result.get("targets", {})), None)
+    preferred = result.get("targets", {}).get(preferred_level, {}) if preferred_level else {}
+    pkg_path = Path(preferred["package"]) if preferred.get("package") else None
+    manifest_file = pkg_path / "manifest.json" if pkg_path else None
+    workflow_name = case.parent.name
+    if manifest_file and manifest_file.is_file():
+        try:
+            manifest_data = _read(manifest_file)
+            workflow_name = manifest_data.get("workflow_name") or workflow_name
+        except (OSError, ValueError):
+            pass
+    slug = _workflow_slug(workflow_name)
+    deploy_root = case.parent
+
+    o0_status = result.get("targets", {}).get("o0", {}).get("status", "—")
+    o2_status = result.get("targets", {}).get("o2", {}).get("status", "—")
+    md = [
+        f"# Delivery Summary — {workflow_name}",
+        "",
+        f"- **Designer / Target Status**: `{result['status']}` "
+        f"(Designer: `{result.get('native_status', '—')}`, `-O0`: `{o0_status}`, `-O2`: `{o2_status}`)",
+        "- **Comparison Report**: [comparison-summary.md](comparison-summary.md)",
+        "- **Acceptance Report**: [acceptance.json](acceptance.json)",
+        "",
+        "## Outputs (Alteryx vs Python)",
+        "",
+        "| Tool ID | Status | Alteryx Designer Output | Python `-O2` Output | Python `-O0` Output |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in result.get("sinks", []):
+        if node_filter and row["node_id"] != node_filter:
+            continue
+        o2_entry = row.get("targets", {}).get("o2", {})
+        o0_entry = row.get("targets", {}).get("o0", {})
+        sink_status = o2_entry.get("status") or o0_entry.get("status") or "—"
+        native_out = _table_text(str(row.get("native", "—")), code=True) if row.get("native") else "—"
+        o2_out = _table_text(str(o2_entry["path"]), code=True) if o2_entry.get("path") else "—"
+        o0_out = _table_text(str(o0_entry["path"]), code=True) if o0_entry.get("path") else "—"
+        md.append(f"| {row['node_id']} | `{sink_status}` | {native_out} | {o2_out} | {o0_out} |")
+
+    md.extend(["", "## Standalone Python Package", ""])
+    for level in ("o2", "o0"):
+        target = result.get("targets", {}).get(level)
+        if not target or not target.get("package"):
+            continue
+        pkg = Path(target["package"])
+        tag = "recommended" if level == "o2" else "unoptimized"
+        md.append(f"- **`-O{level[1:]}` package ({tag})**: `{pkg}`")
+        md.append(f"  - Pipeline: `{pkg / 'pipeline.py'}`")
+        md.append(f"  - Config: `{pkg / 'config.toml'}`")
+
+    if pkg_path is not None:
+        pkg_arg = _powershell_arg(pkg_path)
+        md.extend([
+            "",
+            "### Run Standalone Python",
+            "",
+            "```powershell",
+            "# Run using the workflow's own configured output paths (e.g. share drive / local paths in .yxmd):",
+            f"python -I -X utf8 {pkg_arg} --use-workflow-output-paths",
+            "",
+            "# Or redirect inputs and outputs to custom directories:",
+            f"python -I -X utf8 {pkg_arg} --input-dir '<INPUT_DIR>' --output-dir '<OUTPUT_DIR>'",
+            "```",
+        ])
+        if preferred_level and preferred_level in replay_commands:
+            md.extend([
+                "",
+                "### Replay This Recorded Case",
+                "",
+                "```powershell",
+                replay_commands[preferred_level],
+                "```",
+            ])
+
+        fabric_out = deploy_root / f"fabric-{slug}"
+        databricks_out = deploy_root / f"databricks-{slug}"
+        md.extend([
+            "",
+            "## Onboard to Microsoft Fabric",
+            "",
+            "```powershell",
+            f"python -m alteryx2python onboard {pkg_arg} --platform fabric --output-dir {_powershell_arg(fabric_out)}",
+            "```",
+            "",
+            "Next steps in Fabric:",
+            "1. Import `notebooks/ayx_*.ipynb` into your Fabric Workspace, switch the notebook kernel to **Python**, and attach a **Default Lakehouse**.",
+            "2. Upload `wheels/ayx_*-0.1.0-py3-none-any.whl` to Lakehouse `Files/packages/`, and upload input files to `Files/<folder>/input/`.",
+            "3. Update paths in `configs/config.fabric.yaml`, set `INPUT_SUBDIR` / `OUTPUT_SUBDIR` / `CONFIG_PATH` in the parameters cell, and click **Run all**.",
+            "",
+            "## Onboard to Databricks (Optional)",
+            "",
+            "```powershell",
+            f"python -m alteryx2python onboard {pkg_arg} --platform databricks --output-dir {_powershell_arg(databricks_out)}",
+            "```",
+            "",
+        ])
+    return "\n".join(md)
+
+
+def _deliver_target(args, result, directory, case):
     lines = [f"Designer / Target: {result['status']}", f"Acceptance report: {result['report']}"]
     previews = []
+    replay_commands = {}
     for level, target in result["targets"].items():
         if package := target.get("package"):
             lines.append(f"-O{level[1:]} package: {package}")
@@ -1229,7 +1331,9 @@ def _deliver_target(args, result, directory):
                 "--output-dir", _powershell_arg(directory / level / "replay"),
                 "--as-of", _powershell_arg(result["as_of"]),
             ]
-            lines.append("Replay recorded case: " + " ".join(command))
+            replay_cmd = " ".join(command)
+            replay_commands[level] = replay_cmd
+            lines.append("Replay recorded case: " + replay_cmd)
     for row in result["sinks"]:
         if args.node and row["node_id"] != args.node:
             continue
@@ -1239,16 +1343,26 @@ def _deliver_target(args, result, directory):
                 lines.append(f"-O{level[1:]} output {row['node_id']}: {path}")
                 if level == "o2" and Path(path).is_file():
                     previews.append(Path(path))
+    delivery_summary = directory / "delivery-summary.md"
+    delivery_summary.write_text(
+        _render_delivery_summary_md(result, directory, case, replay_commands, node_filter=args.node),
+        encoding="utf-8",
+    )
+    lines.append(f"Delivery summary: {delivery_summary}")
     if not args.paths_only and os.name == "nt":
         preview = next((path for path in previews if path.suffix.lower() in {".csv", ".tsv", ".txt", ".xlsx", ".xlsm"}), None)
         pipeline = directory / "o2" / "package" / "pipeline.py"
-        for path in (pipeline, preview):
+        for path in (delivery_summary, pipeline, preview):
             if path and path.is_file():
                 try:
                     os.startfile(str(path))
                 except OSError as error:
                     lines.append(f"Could not open {path}: {error}")
-    return {**result, "display": "\n".join(lines)}, 0 if result["status"] == "match" else 1
+    return {
+        **result,
+        "delivery_summary": str(delivery_summary),
+        "display": "\n".join(lines),
+    }, 0 if result["status"] in {"match", "coarse_match"} else 1
 
 
 def _deliver(args, case):
@@ -1260,7 +1374,7 @@ def _deliver(args, case):
     directory = report_path.parent
     if result.get("verification") == "designer-target":
         verify_target_receipt(case, result, verbose=bool(getattr(args, "verbose", False)))
-        return _deliver_target(args, result, directory)
+        return _deliver_target(args, result, directory, case)
     pkg_script = directory / "package" / "pipeline.py"
     pkg_manifest = directory / "package" / "manifest.json"
     pkg_config = directory / "package" / "config.toml"
