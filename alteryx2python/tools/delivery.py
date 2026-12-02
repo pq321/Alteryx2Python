@@ -351,7 +351,7 @@ def command_source_options(filename, options):
 
 def run_checked_command(program, arguments, working_dir, input_frame, input_file, output_file, allowed_programs,
                         timeout=30, *, write_source_options=None, isolate_write_source=False):
-    """Apply the subprocess timeout to external programs; pure delays use their configured duration."""
+    """Apply the subprocess timeout to external programs and elide isolated pure delays."""
     candidate = Path(working_dir) / program
     if not Path(program).is_absolute() and candidate.is_file():
         program = str(candidate.resolve())
@@ -385,7 +385,7 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
             ensure_output_directory(destination.parent)
             input_frame.to_csv(destination, index=False)
     if seconds is not None:
-        if seconds:
+        if seconds and not isolate_write_source:
             time.sleep(seconds)
     else:
         executable = None

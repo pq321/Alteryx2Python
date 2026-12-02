@@ -18,6 +18,17 @@ _FILE_TOOLS = {"DbFileInput": "input", "DbFileOutput": "output"}
 _OPTION_PATH = "Configuration/FormatSpecificOptions/"
 _FILE_PATH = "Configuration/File"
 _INSTANCE_PATHS = {"Configuration/Data", "Configuration/Passwords"}
+_RUN_COMMAND_PATHS = (
+    "Output", "WriteSource", "Command", "ProgramName", "Arguments", "WorkingDir",
+    "RunMinimized", "RunSilent", "Input", "ReadResults",
+    "InputConfiguration/Configuration/File/@FileFormat",
+    "InputConfiguration/Configuration/File/@OutputFileName",
+    "InputConfiguration/Configuration/File/@RecordLimit",
+    "InputConfiguration/Configuration/File/@SearchSubDirs",
+    "OutputConfiguration/Configuration/File/@FileFormat",
+    "OutputConfiguration/Configuration/File/@MaxRecords",
+    "OutputConfiguration/Configuration/MultiFile/@value",
+)
 
 
 def contract_root() -> Path:
@@ -113,6 +124,10 @@ def _config_axes(root: Path, tool: str) -> dict[str, dict]:
             for path in rule.get("paths", ()):
                 axes.setdefault(path, {})
     axes.update(documents["target_audit"]["configuration_domains"].get(tool, {}))
+    if tool == "RunCommand":
+        # These saved paths are recognized independently of command delivery support.
+        for path in _RUN_COMMAND_PATHS:
+            axes.setdefault(f"Configuration/{path}", {})
     for path in tuple(axes):
         parts = path.split("/")
         for index in range(1, len(parts)):
