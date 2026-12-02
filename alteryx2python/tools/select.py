@@ -7,7 +7,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import coerce_field, field_contract
+from alteryx2python.tools.field_contracts import OPAQUE_TYPES, TEMPORAL_TYPES, coerce_field, field_contract
 
 
 SUPPORTED_TYPE_MAP = {
@@ -67,12 +67,12 @@ def _validate_unique_output_names(select_fields: list[dict[str, Any]]) -> None:
         raise ValueError("Duplicate output field names are not supported in this slice")
 
 
-def _convert_series(series: pd.Series, dtype: str | None, size=None) -> pd.Series:
+def _convert_series(series: pd.Series, dtype: str | None, size=None, *, semantics='strict') -> pd.Series:
     if dtype is None:
         return series.copy()
-    if dtype not in SUPPORTED_TYPE_MAP and dtype not in {"Date", "DateTime", "Time"}:
+    if dtype not in SUPPORTED_TYPE_MAP and dtype not in TEMPORAL_TYPES | OPAQUE_TYPES:
         raise ValueError(f"Unsupported Select dtype conversion: {dtype}")
-    return coerce_field(series, dtype, size)
+    return coerce_field(series, dtype, size, semantics=semantics)
 
 
 def _projection_order(input_columns, selected_fields, output_columns):
@@ -92,6 +92,7 @@ def select_tool(
     context: WorkflowContext,
 ) -> dict[str, pd.DataFrame]:
     input_frame = _validate_inputs(inputs)
+    semantics = (context.runtime_config or {}).get("semantics", "strict")
     select_fields = _normalize_select_fields(config)
     explicit_sources = {field["source"] for field in select_fields if field["source"] != "*Unknown"}
     selected_explicit_fields = [
@@ -117,6 +118,7 @@ def select_tool(
             input_frame[field["source"]],
             field["dtype"],
             field.get("size"),
+            semantics=semantics,
         )
     output_fields = [{"source": name, "rename": name, "dtype": None} for name in output_names]
     _validate_unique_output_names(output_fields)

@@ -3,7 +3,10 @@ from xml.etree import ElementTree as ET
 
 import pandas as pd
 
-from alteryx2python.tools.field_contracts import DEFAULT_SIZES, field_contract, INTEGER_BYTES, STRING_TYPES, _fixed_decimal, coerce_field
+from alteryx2python.tools.field_contracts import (
+    DEFAULT_SIZES, INTEGER_BYTES, OPAQUE_TYPES, STRING_TYPES, TEMPORAL_TYPES,
+    _FloatingFieldCast, coerce_field, field_contract,
+)
 
 
 def project_batch_schema(frame, fragment, replacements, order_changed):
@@ -63,82 +66,18 @@ def coerce(compiler, series, dtype, size=None):
     contract = field_contract(dtype, size)
     if not contract:
         return series + '.copy()'
-    modern = getattr(compiler, "semantics", "strict") == "modern"
-    width = contract['size']
-    if dtype in STRING_TYPES:
-        compiler.linker.imports.add('import warnings')
-        if modern:
-            compiler.linker.imports.add('from datetime import date, datetime')
-            compiler.linker.definitions['modern_text'] = '''def modern_text(values, width, kind):
-    if values.dtype == object:
-        values = values.map(lambda v: v.date().isoformat() if isinstance(v, (pd.Timestamp, datetime)) and v.hour == 0 and v.minute == 0 and v.second == 0 and v.microsecond == 0 else (v.isoformat() if isinstance(v, date) and not isinstance(v, datetime) else v))
-    values = values.astype('string')
-    if width and values.str.len().gt(width).fillna(False).any():
-        warnings.warn(f'{kind} values exceeded legacy Alteryx width {width}; preserved without truncation (modern semantics)', RuntimeWarning, stacklevel=2)
-    return values'''
-            return f'modern_text({series}, {width!r}, {dtype!r})'
-        compiler.linker.imports.add('from datetime import date, datetime')
-        compiler.linker.definitions['bounded_text'] = '''def bounded_text(values, width, kind, ansi=False):
-    if values.dtype == object:
-        values = values.map(lambda v: v.date().isoformat() if isinstance(v, (pd.Timestamp, datetime)) and v.hour == 0 and v.minute == 0 and v.second == 0 and v.microsecond == 0 else (v.isoformat() if isinstance(v, date) and not isinstance(v, datetime) else v))
-    values = values.astype('string')
-    if ansi:
-        values = values.map(lambda value: value if pd.isna(value) else value.encode('latin-1', errors='replace').decode('latin-1')).astype('string')
-    if values.str.len().gt(width).fillna(False).any():
-        warnings.warn(f'{kind} values truncated to {width} characters', RuntimeWarning, stacklevel=2)
-    return values.str.slice(0, width)'''
-        return f'bounded_text({series}, {width!r}, {dtype!r}' + (', ansi=True)' if dtype in {'String', 'V_String'} else ')')
-    if dtype in INTEGER_BYTES:
-        compiler.linker.imports.update({'from decimal import Decimal, InvalidOperation', 'import warnings'})
-        bits = INTEGER_BYTES[dtype] * 8
-        low, high = (0, 255) if dtype == 'Byte' else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
-        if modern:
-            compiler.linker.definitions['modern_integer'] = '''def modern_integer(values, kind, minimum, maximum):
-    converted = []
-    exceeded = False
-    for value in values:
-        if value is None or pd.isna(value):
-            converted.append(pd.NA)
-            continue
-        try:
-            number = int(Decimal(str(value)))
-            if not minimum <= number <= maximum:
-                exceeded = True
-            converted.append(number)
-        except (ValueError, InvalidOperation, OverflowError):
-            warnings.warn(f'{kind} conversion invalid input; converted to null', RuntimeWarning, stacklevel=2)
-            converted.append(pd.NA)
-    if exceeded:
-        warnings.warn(f'{kind} values exceeded legacy Alteryx bounds [{minimum}, {maximum}]; preserved as Int64 (modern semantics)', RuntimeWarning, stacklevel=2)
-    return pd.Series(converted, index=values.index, name=values.name, dtype='Int64')'''
-            return f'modern_integer({series}, {dtype!r}, {low}, {high})'
-        compiler.linker.definitions['nullable_integer'] = '''def nullable_integer(values, dtype, minimum, maximum):
-    converted = []
-    for value in values:
-        if value is None or pd.isna(value):
-            converted.append(pd.NA)
-            continue
-        try:
-            number = int(Decimal(str(value)))
-            if not minimum <= number <= maximum:
-                raise ValueError('integer overflow')
-            converted.append(number)
-        except (ValueError, InvalidOperation, OverflowError):
-            warnings.warn(f'{"Byte" if dtype == "UInt8" else dtype} conversion overflow/invalid input; converted to null', RuntimeWarning, stacklevel=2)
-            converted.append(pd.NA)
-    return pd.Series(converted, index=values.index, name=values.name, dtype=dtype)'''
-        return f'nullable_integer({series}, {"UInt8" if dtype == "Byte" else dtype!r}, {low}, {high})'
-    if dtype == 'FixedDecimal':
-        function = compiler.linker.function(_fixed_decimal)
-        precision, scale = map(int, width.split('.'))
-        return f'pd.Series([{function}(value, {precision}, {scale}) for value in {series}], index={series}.index, name={series}.name, dtype=object)'
-    mapping = {'Float': 'float32', 'Double': 'float64', 'Bool': 'boolean', 'int64': 'Int64', 'float64': 'float64', 'bool': 'boolean'}
-    if dtype in mapping:
-        return f'{series}.astype({mapping[dtype]!r})'
-    formats = {'Date': '%Y-%m-%d', 'DateTime': '%Y-%m-%d %H:%M:%S', 'Time': '%H:%M:%S'}
-    if dtype in formats:
-        return f'pd.to_datetime({series}, errors="coerce").dt.strftime({formats[dtype]!r}).astype("string")'
-    raise ValueError(f'Unsupported declared field type: {dtype}')
+    supported = STRING_TYPES | INTEGER_BYTES.keys() | TEMPORAL_TYPES | OPAQUE_TYPES
+    if dtype not in supported and dtype not in {'Float', 'Double', 'Bool', 'FixedDecimal', 'float64', 'int64', 'bool'}:
+        raise ValueError(f'Unsupported declared field type: {dtype}')
+    semantics = getattr(compiler, 'semantics', 'strict')
+    if dtype in {'Float', 'Double', 'float64'}:
+        cast_type = compiler.linker.function(_FloatingFieldCast)
+        modern = semantics == 'modern'
+        name = f'{cast_type}_{dtype.lower()}_{"modern" if modern else "strict"}'
+        compiler.linker.definitions[name] = f'{name} = {cast_type}({dtype!r}, {modern!r})'
+        return f'{name}({series})'
+    function = compiler.linker.function(coerce_field)
+    return f'{function}({series}, {dtype!r}, {contract["size"]!r}, semantics={semantics!r})'
 
 
 def declaration(compiler, frame, name, dtype, size=None):

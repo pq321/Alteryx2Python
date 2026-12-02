@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import Any
 import warnings
 
@@ -9,7 +8,9 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import STRING_TYPES
+from alteryx2python.tools.field_contracts import (
+    DEFAULT_SIZES, STRING_TYPES, TEMPORAL_TYPES, coerce_field, field_text,
+)
 
 
 def union_tool(
@@ -60,7 +61,8 @@ _NUMERIC_TEXT_WIDTHS = {
 }
 _INFERRED_TYPES = {"string": "string", "integer": "Int64", "floating": "Double",
                    "mixed-integer-float": "Double", "mixed-integer": "mixed-text-numeric",
-                   "decimal": "FixedDecimal", "boolean": "Bool"}
+                   "decimal": "FixedDecimal", "boolean": "Bool", "date": "Date", "time": "Time",
+                   "datetime": "DateTime", "datetime64": "DateTime"}
 
 
 def _byname_output_columns(frames, mode="All"):
@@ -106,76 +108,120 @@ def rename_union_fields(frame, columns):
     return renamed
 
 
-def _union_text(value, kind):
-    if kind in {"Float", "Double"}:
-        text = format(value, ".7g" if kind == "Float" else ".15g")
-        mantissa, separator, exponent = text.partition("e")
-        if separator and "." not in mantissa:
-            return f"{mantissa}.e{exponent}"
-        return text
-    return format(value, "f") if isinstance(value, Decimal) else str(value)
+def _union_kind(series, declaration):
+    if declaration.get("type"):
+        return {"bool": "Bool", "int64": "Int64", "float64": "Double"}.get(
+            declaration["type"], declaration["type"]
+        )
+    if isinstance(series.dtype, pd.StringDtype):
+        return "string"
+    if str(series.dtype).lower() == "float32":
+        return "Float"
+    inferred = pd.api.types.infer_dtype(series, skipna=True)
+    if inferred == "mixed" and any(isinstance(value, str) for value in series):
+        return "mixed-text-numeric"
+    return _INFERRED_TYPES.get(inferred, inferred)
+
+
+def _decimal_size(declaration):
+    width, separator, scale = str(declaration.get("size") or "19.6").partition(".")
+    return int(width), int(scale if separator else declaration.get("scale") or 0)
+
+
+def _text_width(series, declaration, kind):
+    if kind in STRING_TYPES or kind == "mixed-text-numeric":
+        return int(declaration.get("size") or max((len(field_text(value, kind))
+                                                   for value in series.dropna()), default=1))
+    if kind == "FixedDecimal":
+        return _decimal_size(declaration)[0]
+    if kind in TEMPORAL_TYPES:
+        return int(declaration.get("size") or DEFAULT_SIZES[kind])
+    return _NUMERIC_TEXT_WIDTHS[kind]
+
+
+def _widen_decimal(sizes):
+    scale = max(scale for _, scale in sizes)
+    whole = max(width - incoming + int(scale > 0 and incoming == 0) for width, incoming in sizes)
+    return {"type": "FixedDecimal", "size": f"{min(50, whole + scale)}.{scale}"}
+
+
+def _widen_union_field(typed):
+    kinds = {kind for _, _, declaration, kind in typed}
+    text_types = STRING_TYPES | {"mixed-text-numeric"}
+    numeric_types = _NUMERIC_TEXT_WIDTHS.keys()
+    scalar = text_types | numeric_types | TEMPORAL_TYPES
+    if kinds <= scalar and ("mixed-text-numeric" in kinds or len(kinds) > 1 and (
+        kinds & text_types or kinds & TEMPORAL_TYPES and not kinds <= {"Date", "DateTime"}
+    )):
+        wide = bool(kinds & {"WString", "V_WString"})
+        width = max(_text_width(series, declaration, kind) for _, series, declaration, kind in typed)
+        return {"type": "V_WString" if wide else "V_String", "size": width}
+    if kinds == {"Date", "DateTime"}:
+        return {"type": "DateTime", "size": max(int(declaration.get("size") or 19)
+                                                 for _, _, declaration, kind in typed if kind == "DateTime")}
+    if kinds and kinds <= numeric_types and len(kinds) > 1:
+        if "FixedDecimal" in kinds and not kinds & {"Float", "Double"}:
+            sizes = [_decimal_size(declaration) if kind == "FixedDecimal" else (
+                11 if kind == "Int32" else _NUMERIC_TEXT_WIDTHS[kind], 0
+            ) for _, _, declaration, kind in typed]
+            return _widen_decimal(sizes)
+        order = ("Bool", "Byte", "Int16", "Int32", "Int64", "FixedDecimal", "Float", "Double")
+        kind = next(name for name in reversed(order) if name in kinds)
+        if kind == "Float" and kinds & {"FixedDecimal", "Int64", "Int32"}:
+            kind = "Double"
+        return {"type": kind, "size": DEFAULT_SIZES[kind]}
+    declarations = [declaration for _, _, declaration, _ in typed if declaration]
+    if declarations and len(kinds) == 1:
+        kind = next(iter(kinds))
+        if kind == "FixedDecimal":
+            sizes = [_decimal_size(field) for field in declarations]
+            if len(set(sizes)) > 1:
+                return _widen_decimal(sizes)
+        elif kind in STRING_TYPES | TEMPORAL_TYPES:
+            return max(declarations, key=lambda field: int(field.get("size") or 0))
+        return declarations[0]
+    return None
 
 
 def stack_union_rows(frames, columns):
-    """Reconcile shared text/numeric fields before pandas stacks the rows."""
+    """Reconcile field contracts before stacking any records."""
     schemas = [{field["name"]: field for field in frame.attrs.get("alteryx_schema", [])} for frame in frames]
-    converted = [{} for frame in frames]
-    promotions = {}
+    output_fields = []
+    data = {}
     for column in columns:
         typed = []
         for index, (frame, schema) in enumerate(zip(frames, schemas)):
             if column not in frame:
                 continue
             series, declaration = frame[column], schema.get(column, {})
-            kind = declaration.get("type")
-            if not kind:
-                inferred = "string" if isinstance(series.dtype, pd.StringDtype) else pd.api.types.infer_dtype(series, skipna=True)
-                kind = _INFERRED_TYPES.get(inferred, inferred)
+            kind = _union_kind(series, declaration)
             if kind != "empty":
                 typed.append((index, series, declaration, kind))
-        kinds = {kind for _, _, _, kind in typed}
-        numeric_types = _NUMERIC_TEXT_WIDTHS.keys()
-        has_mixed_within = "mixed-text-numeric" in kinds
-        if not (has_mixed_within or (kinds & STRING_TYPES and kinds & numeric_types and kinds <= STRING_TYPES | numeric_types)):
-            continue
-
-        wide = False
-        widths = []
-        for _, series, declaration, kind in typed:
-            if kind in STRING_TYPES or kind == "mixed-text-numeric":
-                wide |= kind in {"WString", "V_WString"}
-                size = declaration.get("size") or max((len(str(value)) for value in series.dropna()), default=1)
-            elif kind == "FixedDecimal" and declaration.get("size"):
-                size = str(declaration["size"]).split(".", 1)[0]
-            else:
-                size = _NUMERIC_TEXT_WIDTHS.get(kind, 23)
-            widths.append(int(size))
-        width = max(widths)
-        promotions[column] = {"name": column, "type": "V_WString" if wide else "V_String", "size": width}
-        for index, series, _, kind in typed:
-            # Nullable Pandas integers can pass through float during map.
-            # Boxing first keeps every Int64 digit, even with nulls.
-            converted[index][column] = series.astype(object).map(
-                lambda value, k=kind: _union_text(
-                    value, ("Double" if isinstance(value, float) else "Int64") if k == "mixed-text-numeric" else k
-                )[:width],
-                na_action="ignore",
-            )
-
-    aligned = []
-    for frame, text_columns in zip(frames, converted):
-        aligned_frame = frame.reindex(columns=columns)
-        for column, values in text_columns.items():
-            aligned_frame[column] = values
-        aligned.append(aligned_frame)
-    combined = pd.concat(aligned, ignore_index=True)
-    output = combined.astype(object).where(pd.notna(combined), None)
-    if promotions:
-        inherited = {field["name"]: field for field in output.attrs.get("alteryx_schema", [])}
-        output.attrs["alteryx_schema"] = [
-            promotions.get(column, inherited.get(column)) for column in columns
-            if column in promotions or column in inherited
-        ]
+        target = _widen_union_field(typed)
+        if target:
+            output_fields.append({**target, "name": column})
+        parts = {}
+        mixed = len({entry[3] for entry in typed}) > 1
+        for index, series, declaration, kind in typed:
+            if target and target["type"] in STRING_TYPES and (kind not in STRING_TYPES or mixed):
+                width = target["size"]
+                values = [field_text(value, "Double" if kind == "mixed-text-numeric" and
+                                     pd.api.types.is_float(value) else kind)[:width]
+                          if not pd.isna(value) else None for value in series]
+                parts[index] = pd.Series(values, dtype=object)
+                continue
+            if target and (target["type"] != kind or kind == "FixedDecimal" and
+                           _decimal_size(target) != _decimal_size(declaration)):
+                series = coerce_field(series, target["type"], target.get("size"))
+            boxed = series.astype(object)
+            parts[index] = boxed.where(boxed.notna(), None).reset_index(drop=True)
+        data[column] = pd.concat(
+            [parts[index] if index in parts else pd.Series([None] * len(frame), dtype=object)
+             for index, frame in enumerate(frames)], ignore_index=True,
+        )
+    output = pd.DataFrame(data, index=range(sum(len(frame) for frame in frames)))
+    if output_fields:
+        output.attrs["alteryx_schema"] = output_fields
     return output
 
 
