@@ -308,3 +308,43 @@ def test_batch_convert_onboards_nested_workflow_packages_independently(tmp_path)
     assert not (deployment / desk["package"] / Path(detail["source"]).name).exists()
     with ZipFile(deployment / desk["wheel"]) as archive:
         assert not any(name.startswith("ayx_desk/Detail/") for name in archive.namelist())
+
+
+@pytest.mark.parametrize(("platform", "adapter", "root_parameter"), [
+    ("fabric", "fabric_onelake", "FILES_ROOT"),
+    ("databricks", "databricks", "VOLUME_ROOT"),
+])
+def test_onboarded_notebook_runs_real_platform_adapter_with_zero_divergence(
+    tmp_path, import_paths, platform, adapter, root_parameter,
+):
+    """End-to-end P1+P2 guarantee: executing the generated Fabric/Databricks notebook with its real adapter matches local Python byte-for-byte."""
+    package = _compile(tmp_path)
+    output_dir = tmp_path / f"deploy_{platform}"
+    report = onboard_package(package, output_dir, platform=platform)
+    wheel = output_dir / report["wheel"]
+
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    (inputs / "orders.csv").write_text("Code\nA\nB\n", encoding="utf-8")
+
+    source_config = _read_json(package / "config.yaml")
+    as_of = "2026-12-02T09:00:00"
+    source_config["runtime"] = {"input_dir": str(inputs), "output_dir": str(tmp_path / "baseline"), "as_of": as_of}
+    source_config.setdefault("parameters", {}).update(business_date="2026-12-02", as_of=as_of)
+
+    sys.path.insert(0, str(tmp_path))
+    standalone = importlib.import_module(package.name)
+    expected = standalone.run_pipeline(source_config)
+
+    notebook = _notebook(output_dir / report["notebook"])
+    namespace = _execute_notebook(notebook, {
+        "ADAPTER_OVERRIDE": "",  # Exercise real FabricOneLakeAdapter / DatabricksAdapter!
+        "PACKAGE_SEARCH_DIR": str(wheel.parent),
+        root_parameter: str(tmp_path),
+        "INPUT_SUBDIR": "inputs",
+        "OUTPUT_SUBDIR": f"{platform}_output",
+        "RUN_PARAMS_JSON": '{"business_date":"2026-12-02"}',
+        "AS_OF": as_of,
+    })
+    assert namespace["config"]["profile"]["adapter"] == adapter
+    assert _output_bytes(namespace["result"]) == _output_bytes(expected)

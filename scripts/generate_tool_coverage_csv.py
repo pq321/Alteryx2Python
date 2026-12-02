@@ -325,12 +325,12 @@ CAPTURE_CONTRACTS = {
         "Excel sinks require distinct sheets and sheet-level modes",
     ),
     "BlobInput": (
-        "Hashes and rebases a fixed FileName for native Blob reads",
-        "Designer capture requires a fixed FileName with empty/None modify_method",
+        "Snapshots resolvable Blob files and binds dynamic row-driven paths relative to the source workflow",
+        "Unresolvable dynamic row-driven BlobInput paths rely on source directory availability during Designer replay",
     ),
     "BlobOutput": (
-        "Relocates a fixed Blob sink and collects its binary artifact",
-        "Designer capture requires a fixed FileName with empty/None modify_method",
+        "Relocates fixed and dynamic BlobOutput writes into an isolated native/ directory and verifies binary artifacts",
+        "Automatic Step 3 multi-file Blob sink delivery acceptance still needs multi-file target verifier wiring",
     ),
     "DynamicInput": (
         "Migration stages upstream ReadList files and passes their isolated bindings into prepare",

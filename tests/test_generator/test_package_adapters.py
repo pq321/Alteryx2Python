@@ -54,13 +54,18 @@ results = run_pipeline(config, adapter=MemoryAdapter(){', trace_hook=lambda node
 assert list(results["outputs"].values()) == ["memory/output_{sink}"]
 assert traces == {[(str(source), "Output"), (str(formula), "Output")] if level == 0 else []!r}
 assert not any(name.startswith("alteryx2python") for name in sys.modules)
-config["profile"] = {{"adapter": "fabric_onelake", "options": {{"workspace": "w", "lakehouse": "l"}}}}
-try:
-    run_pipeline(config)
-except NotImplementedError as error:
-    assert "Bind OneLake table" in str(error)
-else:
-    raise AssertionError("The Fabric scaffold did not report missing bindings")
+config["profile"] = {{
+    "adapter": "fabric_onelake",
+    "options": {{"workspace": "w", "lakehouse": "l", "files_root": {str(tmp_path)!r}, "output_subdir": "onelake_out"}},
+}}
+fabric_results = run_pipeline(config)
+assert Path(next(iter(fabric_results["outputs"].values()))).read_text(encoding="utf-8").splitlines()[-2:] == ["10,11", "15,16"]
+config["profile"] = {{
+    "adapter": "databricks",
+    "options": {{"catalog": "main", "schema": "default", "volume_root": {str(tmp_path)!r}, "output_subdir": "dbx_out"}},
+}}
+dbx_results = run_pipeline(config)
+assert Path(next(iter(dbx_results["outputs"].values()))).read_bytes() == Path(next(iter(fabric_results["outputs"].values()))).read_bytes()
 """
     result = subprocess.run([sys.executable, "-I", "-c", worker], cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
