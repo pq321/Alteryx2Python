@@ -92,7 +92,7 @@ def test_csv_headers_delimiters_offsets_and_limits(tmp_path, delimiter, header_o
             **header_options, "Delimeter": {"text": delimiter}, "ImportLine": {"attributes": {"value": "3"}},
         },
     }
-    columns = ["name", "amount"] if has_header else ["F1", "F2"]
+    columns = ["name", "amount"] if has_header else ["Field_1", "Field_2"]
     expected_rows = records if limit is None else records[:int(limit)]
     expected = pd.DataFrame(expected_rows, columns=columns, dtype=str)
     actual = _compile("DbFileInput", config)(input_dir=tmp_path, output_dir=tmp_path)

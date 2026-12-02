@@ -99,8 +99,14 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
     if text_fields:
         options.setdefault("dtype", str)
     delimiter = options.get("delimiter", options.get("sep", ","))
+    if delimiter == r"\0":
+        # Alteryx stores the no-delimiter setting as a two-character escape.
+        delimiter = "\0"
     if not isinstance(delimiter, str) or len(delimiter) != 1:
-        return pd.read_csv(path, encoding=encoding, **options)
+        try:
+            return pd.read_csv(path, encoding=encoding, **options)
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame()
     options.pop("sep", None)
     options["delimiter"] = delimiter
     if options.get("engine") in {None, "c"} and "float_precision" not in options:
@@ -161,3 +167,11 @@ def read_delimited_file(path, *, encoding=None, **options):
         with open(path, 'rb') as source:
             detected = detect_legacy_encoding(source.read(65536), error, path)
     return _parse_delimited_file(path, detected, options, text_fields=True)
+
+
+def read_csv_input(path, *, header=0, **options):
+    """Read an Alteryx delimited input with its positional field names."""
+    frame = read_delimited_file(path, header=header, **options)
+    if header is None:
+        frame.columns = [f"Field_{index}" for index in range(1, len(frame.columns) + 1)]
+    return frame

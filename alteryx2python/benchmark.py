@@ -171,8 +171,9 @@ def build_benchmark(destination, data_path):
         labels[str(node_id)] = name
         return node_id
     source = label(builder._node('DbFileInput', '<File FileFormat="0">data/iris.data</File><FormatSpecificOptions><HeaderRow>False</HeaderRow><Delimeter>,</Delimeter><CodePage>65001</CodePage></FormatSpecificOptions>', (54, 160)), 'load_measurements')
-    declarations = [('F1', 'sepal_length', 'Double', 8), ('F2', 'sepal_width', 'Double', 8),
-                    ('F3', 'petal_length', 'Double', 8), ('F4', 'petal_width', 'Double', 8), ('F5', 'species', 'V_WString', 32)]
+    declarations = [('Field_1', 'sepal_length', 'Double', 8), ('Field_2', 'sepal_width', 'Double', 8),
+                    ('Field_3', 'petal_length', 'Double', 8), ('Field_4', 'petal_width', 'Double', 8),
+                    ('Field_5', 'species', 'V_WString', 32)]
     cfg = '<SelectFields>' + ''.join(f'<SelectField field="{old}" rename="{new}" selected="True" type="{kind}" size="{size}"/>' for old,new,kind,size in declarations) + '</SelectFields>'
     selected = label(builder._node('Select', cfg, (180,160)), 'declare_measurement_fields')
     builder.connect(source, selected)
@@ -321,7 +322,9 @@ def _iris_input_oracle(workflow, source):
             continue
         with (source.parent / 'data' / 'iris.data').open(encoding='utf-8-sig', newline='') as stream:
             rows = [row for row in csv.reader(stream) if row]
-        return {node.node_id: pd.DataFrame(rows, columns=['F1', 'F2', 'F3', 'F4', 'F5'], dtype=str)}
+        return {node.node_id: pd.DataFrame(
+            rows, columns=['Field_1', 'Field_2', 'Field_3', 'Field_4', 'Field_5'], dtype=str,
+        )}
     return {}
 
 

@@ -10,7 +10,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.csv_input import read_delimited_file
+from alteryx2python.tools.csv_input import read_csv_input
 from alteryx2python.tools.dbfileinput import _delimiter, _encoding, _header_row, _import_line, _record_limit, read_excel_selection
 
 
@@ -84,9 +84,8 @@ def read_file_list(
         if suffix == ".csv":
             if sheet or template_sheet:
                 raise NotImplementedError("CSV Dynamic Input does not support sheet selectors")
-            data = read_delimited_file(path, **options)
-        else:
-            data = read_excel_selection(path, sheet or template_sheet, allow_bare=True, **options)
+            return read_csv_input(path, **options)
+        data = read_excel_selection(path, sheet or template_sheet, allow_bare=True, **options)
         if options["header"] is None:
             data.columns = [f"F{index}" for index in range(1, len(data.columns) + 1)]
         return data

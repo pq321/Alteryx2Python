@@ -1132,9 +1132,9 @@ def render_io_utils_py(
     structured_writer = io_linker.function(write_structured_file) if has_structured_out else None
     csv_reader = excel_reader = yxdb_reader = csv_writer = excel_writer = None
     if has_csv_in:
-        from alteryx2python.tools.csv_input import read_delimited_file
+        from alteryx2python.tools.csv_input import read_csv_input
 
-        csv_reader = io_linker.function(read_delimited_file)
+        csv_reader = io_linker.function(read_csv_input)
     csv_schema = io_linker.function(csv_text_fields) if has_csv_in else None
     if has_excel_in:
         from alteryx2python.tools.dbfileinput import read_excel_data
@@ -1238,7 +1238,7 @@ def render_io_utils_py(
                 for path in __EXPAND_FILES__(path, entry.get("search_subdirs", False),
                                             directory_order=entry.get("directory_order", False)):
             __READ_DISPATCH__
-                    if not has_header and fmt in {"csv", "excel"} and not entry.get("sheet_list"):
+                    if not has_header and fmt == "excel" and not entry.get("sheet_list"):
                         df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
             __CSV_SCHEMA__
                     frames.append(__FILENAME_FIELD__(df, path, entry.get("filename_mode", "none")))

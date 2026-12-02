@@ -9,7 +9,7 @@ import pandas as pd
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
 from alteryx2python.tools.blobinput import blob_input_options, read_blob_rows
-from alteryx2python.tools.csv_input import read_delimited_file
+from alteryx2python.tools.csv_input import read_csv_input
 from alteryx2python.tools.dbfileinput import (
     _delimiter,
     _encoding,
@@ -222,7 +222,7 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     skiprows = max(_import_line(config) - 1, 0)
     options = f"skiprows={skiprows!r}, nrows={limit!r}, header={0 if header else None!r}"
     if csv:
-        read_csv = compiler.linker.function(read_delimited_file) if compiler is not None else 'read_delimited_file'
+        read_csv = compiler.linker.function(read_csv_input) if compiler is not None else 'read_csv_input'
         lines.append(
             f"output = {read_csv}(path, delimiter={_delimiter(config)!r}, "
             f"{options}, encoding={_encoding(config)!r}, dtype=str)"
@@ -232,8 +232,8 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
         excel_options = ', '.join(f'{key}={value!r}' for key, value in selection.items())
         read_excel = compiler.linker.function(read_excel_data) if compiler is not None else 'read_excel_data'
         lines.append(f"output = {read_excel}(path, {excel_options})")
-    if not header:
-        lines.append('output.columns = [f"F{index}" for index in range(1, len(output.columns) + 1)]')
+        if not header:
+            lines.append('output.columns = [f"F{index}" for index in range(1, len(output.columns) + 1)]')
     if csv:
         format_fields = compiler.linker.function(csv_text_fields) if compiler else "csv_text_fields"
         lines.append(f"output = {format_fields}(output, {csv_field_length(config)!r})")

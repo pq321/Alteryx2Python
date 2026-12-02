@@ -721,11 +721,11 @@
           <Properties>
             <Configuration>
               <SelectFields>
-                <SelectField field="F1" rename="sepal_length" selected="True" type="Double" size="8" />
-                <SelectField field="F2" rename="sepal_width" selected="True" type="Double" size="8" />
-                <SelectField field="F3" rename="petal_length" selected="True" type="Double" size="8" />
-                <SelectField field="F4" rename="petal_width" selected="True" type="Double" size="8" />
-                <SelectField field="F5" rename="species" selected="True" type="V_WString" size="32" />
+                <SelectField field="Field_1" rename="sepal_length" selected="True" type="Double" size="8" />
+                <SelectField field="Field_2" rename="sepal_width" selected="True" type="Double" size="8" />
+                <SelectField field="Field_3" rename="petal_length" selected="True" type="Double" size="8" />
+                <SelectField field="Field_4" rename="petal_width" selected="True" type="Double" size="8" />
+                <SelectField field="Field_5" rename="species" selected="True" type="V_WString" size="32" />
               </SelectFields>
             </Configuration>
             <Annotation DisplayMode="0">

@@ -10,7 +10,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.csv_input import input_field_names, read_delimited_file
+from alteryx2python.tools.csv_input import input_field_names, read_csv_input
 from alteryx2python.tools.table_files import excel_calendar_format
 
 
@@ -81,9 +81,9 @@ def _import_line(config: dict[str, Any]) -> int:
 def _header_row(config: dict[str, Any]) -> bool:
     options = config.get("format_specific_options")
     if isinstance(options, dict) and "HeaderRow" in options:
-        return str(_node_text(options.get("HeaderRow"), "True")).lower() == "true"
+        return _node_text(options.get("HeaderRow"), "True").strip().lower() == "true"
     raw = _option(config, "FirstRowData", "False")
-    return str(raw).lower() == "false"
+    return raw.strip().lower() == "false"
 
 
 def _delimiter(config: dict[str, Any]) -> str:
@@ -103,24 +103,13 @@ def _encoding(config: dict[str, Any]) -> str | None:
 
 def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.DataFrame:
     options = {"dtype": str} if text_fields else {}
-    if not _header_row(config):
-        frame = read_delimited_file(
-            path,
-            delimiter=_delimiter(config),
-            skiprows=max(_import_line(config) - 1, 0),
-            nrows=_record_limit(config),
-            encoding=_encoding(config),
-            header=None,
-            **options,
-        )
-        frame.columns = [f"F{index}" for index in range(1, len(frame.columns) + 1)]
-        return frame
-    return read_delimited_file(
+    return read_csv_input(
         path,
         delimiter=_delimiter(config),
         skiprows=max(_import_line(config) - 1, 0),
         nrows=_record_limit(config),
         encoding=_encoding(config),
+        header=0 if _header_row(config) else None,
         **options,
     )
 
