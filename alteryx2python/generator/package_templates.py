@@ -846,6 +846,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                     "status": "completed",
                     "steps_executed": self._step_counter,
                     "outputs": out_names,
+                    "output_groups": {key: value for key, value in (outputs or {}).items() if isinstance(value, dict)},
                     "duration_ms": round(total_ms, 2),
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }

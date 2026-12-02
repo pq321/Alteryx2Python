@@ -17,15 +17,21 @@ from openpyxl.utils.exceptions import InvalidFileException
 from alteryx2python.expressions.errors import ExpressionError
 from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.generator.readable import read_phase_one, workflow_from_dict
-from alteryx2python.tools.delivery import command_delay_seconds
+from alteryx2python.runtime.app_config import prepare_workflow
+from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
+from alteryx2python.runtime.variables import bind_workflow_variables
+from alteryx2python.tools.delivery import XLSX_PROFILE, command_delay_seconds
+from alteryx2python.workflow_events import bind_logging_events, workflow_events
 from alteryx2python.yxdb_amp import YxdbAmpError
 
 from .delivery import _case_runtime, _delivery_case_config, _run_package_subprocess
+from .local_adapters import isolated_workbook_name, workbook_artifacts
 from .runner import (
     OFFICE_CONTENT_SUFFIXES,
     check_artifact_integrity,
     content_stable_hash,
     file_hash,
+    native_render_artifacts,
     read_yxdb,
     verify_manifest,
     verify_sink_artifacts,
@@ -98,23 +104,28 @@ def _load_native_sinks(case, manifest, *, verbose: bool = False):
         if receipt_hash := evidence.get("designer_receipt_sha256"):
             if file_hash(case / "designer-run.json") != receipt_hash:
                 raise ValueError("Designer run receipt changed after capture")
-        expected_raw = evidence.get("sink_artifacts", {})
-        expected_content = evidence.get("sink_content_artifacts", {})
-        if "sink_artifacts" in evidence:
+        expected_raw = evidence.get("sink_artifacts") or {}
+        expected_content = evidence.get("sink_content_artifacts") or {}
+        if evidence.get("sink_artifacts") is not None:
             sink_files = manifest.get("sink_files", {})
+            recorded = {
+                node for node, digest in expected_raw.items()
+                if sink_files.get(node) and (digest or isinstance(digest, dict))
+            }
             # Each alias must agree with the owner's attestation before sharing its integrity check.
             aliases = {
                 node for node, owner in manifest.get("sink_owners", {}).items()
-                if node in expected_raw and owner in expected_raw
+                if node in recorded and owner in recorded
                 and sink_files.get(node) == sink_files.get(owner)
                 and expected_raw[node] == expected_raw[owner]
                 and expected_content.get(node) == expected_content.get(owner)
             }
+            checked = recorded - aliases
             ok, notes, failures = verify_sink_artifacts(
                 directory,
-                {**manifest, "sink_files": {node: name for node, name in sink_files.items() if node not in aliases}},
-                {node: digest for node, digest in expected_raw.items() if node not in aliases},
-                {node: digest for node, digest in expected_content.items() if node not in aliases},
+                {**manifest, "sink_files": {node: sink_files[node] for node in checked}},
+                {node: expected_raw[node] for node in checked},
+                {node: digest for node, digest in expected_content.items() if node in checked},
             )
             for note in notes:
                 _vprint(verbose, f"Note: {note}")
@@ -124,8 +135,33 @@ def _load_native_sinks(case, manifest, *, verbose: bool = False):
                     f"Native sink artifacts changed after capture ({detail}). "
                     "Re-run with --verbose for details or re-capture in Designer."
                 )
-        return evidence.get("status", "incomplete"), expected_raw, expected_content
+        rendered = _load_native_renders(directory, manifest, evidence)
+        return evidence, expected_raw, expected_content, rendered
     raise ValueError("No Designer evidence. Run demo designer or record the observed outcome.")
+
+
+def _load_native_renders(directory, manifest, evidence):
+    folders = manifest.get("render_folders", {})
+    raw = evidence.get("render_artifacts")
+    content = evidence.get("render_workbooks") or {}
+    if raw:
+        actual = native_render_artifacts(directory, manifest)
+        changed = [folder for folder, files in raw.items() if actual.get(folder) != files]
+        if changed:
+            labels = {folder: f"Tool {node} PortfolioComposerRender ({folder})" for node, folder in folders.items()}
+            raise ValueError(f"Native Render artifacts changed after capture ({', '.join(labels.get(f, f) for f in changed)})")
+    receipts = {}
+    for node, folder in folders.items():
+        files = {name: digest for name, digest in (raw or {}).get(folder, {}).items()
+                 if Path(name).suffix.lower() == ".xlsx" and Path(name).name == name}
+        logical = content.get(node)
+        if logical is not None:
+            if logical != workbook_artifacts(directory / folder):
+                raise ValueError(f"Native Render workbooks changed after capture (Tool {node}, {folder})")
+            if raw is None:
+                files = {name: file_hash(directory / folder / name) for name in logical}
+        receipts[node] = files
+    return receipts
 
 
 def _outputs_for_sinks(package, manifest):
@@ -134,7 +170,7 @@ def _outputs_for_sinks(package, manifest):
     owners = manifest.get("sink_owners", {})
     filenames = {}
     file_owners = {}
-    for node in manifest["sink_files"]:
+    for node in manifest.get("sink_files", {}):
         if node in manifest.get("blob_output_folders", {}):
             continue
         owner = owners.get(node, node)
@@ -155,18 +191,104 @@ def _is_pure_delay(config):
     )
 
 
-def _has_external_side_effects(workflow, manifest):
+def _active_workflow(workflow, manifest):
+    if manifest.get("answers") is not None:
+        workflow = prepare_workflow(workflow, manifest["answers"])
+    workflow = bind_workflow_variables(workflow)
+    by_id = {node.node_id: node for node in workflow.nodes}
+    _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
+    return {
+        node_id: node for node_id, node in by_id.items()
+        if node_id not in detour_skips and None not in container_guards(node, by_id, ())
+    }
+
+
+def _external_side_effect_details(workflow, manifest, active):
+    """Return reasons why this case needs verification beyond the isolated sinks."""
+    details = []
     bindings = manifest.get("command_bindings") or {}
-    if (bindings and not all(map(_is_pure_delay, bindings.values()))) or (
-        not bindings and (manifest.get("tool_commands_sha256") or manifest.get("tool_commands"))
-    ):
-        return True
-    return bool(manifest.get("event_commands_sha256") or manifest.get("render_folders")) or any(
-        node.tool_type == "Email" or (
-            node.tool_type == "RunCommand" and not _is_pure_delay(node.config.get("normalized", node.config))
-        )
-        for node in workflow.nodes
-    )
+    legacy_paths = manifest.get("tool_commands") or {}
+    for node_id, node in active.items():
+        config = node.config.get("normalized", node.config)
+        if node.tool_type == "Email":
+            # The HTML draft profile is standalone. Designer's SMTP delivery has its own evidence.
+            details.append(f"Tool {node_id} Email sends SMTP and requires separate native and target evidence.")
+        elif node.tool_type == "RunCommand":
+            binding = {**config, **bindings.get(node_id, {})}
+            if not bindings and node_id in legacy_paths:
+                binding["program_name"] = legacy_paths[node_id]
+            if not _is_pure_delay(binding):
+                program = binding.get("program_name") or "(no executable recorded)"
+                if reads := binding.get("output_file"):
+                    details.append(f"Tool {node_id} RunCommand uses {program} and reads command results from {reads}.")
+                else:
+                    details.append(f"Tool {node_id} RunCommand uses {program} outside the isolated delay adapter.")
+            elif not bindings and not legacy_paths and manifest.get("tool_commands_sha256"):
+                details.append(f"Tool {node_id} RunCommand has recorded command hashes without a node binding.")
+    events = bind_logging_events(workflow_events(workflow.source_xml), manifest.get("log_event_ids") or ())
+    for event in events:
+        if event.get("kind") == "email":
+            details.append(f"Workflow event {event['id']} ({event['when']}) sends SMTP email.")
+        elif event.get("kind") != "logging":
+            details.append(f"Workflow event {event['id']} ({event['when']}) runs external command {event['program']}.")
+    if manifest.get("event_commands_sha256") and not any("program" in event for event in events):
+        paths = ", ".join(manifest["event_commands_sha256"])
+        details.append(f"Native event command evidence ({paths}) has no corresponding enabled command event.")
+    return details
+
+
+def _has_external_side_effects(workflow, manifest):
+    return bool(_external_side_effect_details(workflow, manifest, _active_workflow(workflow, manifest)))
+
+
+def _native_evidence_gaps(native, active, manifest, sink_hashes, rendered):
+    details = []
+    active_sinks = {node_id: node.tool_type for node_id, node in active.items()
+                    if node.tool_type in {"DbFileOutput", "BlobOutput", "PortfolioComposerRender"}}
+    if not active_sinks:
+        return ["The workflow has no active DbFileOutput, BlobOutput or PortfolioComposerRender sinks."]
+    for node, tool in active_sinks.items():
+        label = f"Tool {node} {tool}"
+        if tool == "PortfolioComposerRender":
+            folder = manifest.get("render_folders", {}).get(node)
+            if not folder:
+                details.append(f"{label} has no folder recorded in manifest render_folders.")
+            elif not rendered.get(node):
+                details.append(f"{label} has no attested XLSX workbooks in {folder}.")
+        else:
+            filename = manifest.get("sink_files", {}).get(node)
+            if not filename:
+                details.append(f"{label} has no filename recorded in manifest sink_files.")
+            elif node not in sink_hashes:
+                file_status = "present" if (native / filename).is_file() else "missing"
+                details.append(f"{label} has no native sink_artifacts receipt for {filename} (file {file_status}).")
+            elif not sink_hashes[node]:
+                details.append(f"{label} has an empty native sink_artifacts receipt for {filename}.")
+    recorded_sinks = sink_hashes.keys() | {node for node, files in rendered.items() if files}
+    for node in sorted(recorded_sinks - active_sinks.keys()):
+        details.append(f"Tool {node} has native artifacts and is inactive in the prepared case.")
+    return details
+
+
+def _target_render_files(artifact, audit_log, render_names, by_name):
+    output_groups = {}
+    if audit_log.is_file():
+        with audit_log.open(encoding="utf-8") as stream:
+            for line in stream:
+                record = json.loads(line)
+                if record.get("kind") == "pipeline_end" and not record.get("scope"):
+                    output_groups = record.get("output_groups", {})
+    files = {}
+    for node, expected in render_names.items():
+        key = artifact.config_spec.output_key_by_node.get(node)
+        workbooks = {}
+        for name, group in output_groups.get(key, {}).items():
+            if (actual := by_name.get(name.casefold())) is None:
+                continue
+            logical = isolated_workbook_name(group) if group is not None else name
+            workbooks[expected.get(logical.casefold(), logical)] = actual
+        files[node] = workbooks
+    return files
 
 
 def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeout):
@@ -178,7 +300,7 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     log_event_ids = manifest.get("log_event_ids") or ()
     artifact = ModularPackageGenerator().generate(
         workflow, optimization_level=level, portable_staged_inputs=True, input_bindings=patterns,
-        log_event_ids=log_event_ids,
+        log_event_ids=log_event_ids, delivery_profile=XLSX_PROFILE if manifest.get("render_folders") else None,
     )
     files = _outputs_for_sinks(artifact, manifest)
     artifact.write(package_dir)
@@ -191,10 +313,14 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
             operation["require_frozen_paths"] = True
     write_json(config, bindings)
     workflow_log = trial / "events" / "workflow.jsonl"
+    audit_log = trial / "render-audit.jsonl"
+    log_args = ["--workflow-log", str(workflow_log)] if log_event_ids else []
+    if manifest.get("render_folders"):
+        log_args.extend(["--audit-log", str(audit_log), "--log-level", "INFO"])
     process = _run_package_subprocess(
         package_dir, config_path=config, input_dir=Path(manifest["source"]).parent,
         output_dir=outputs, events_dir=workflow_log.parent, commands=(),
-        log_args=["--workflow-log", str(workflow_log)] if log_event_ids else [],
+        log_args=log_args,
         as_of=as_of, timeout=timeout, command_dir=trial / "commands",
     )
     (trial / "stdout.log").write_bytes(process.stdout)
@@ -205,6 +331,19 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     for node, names in runtime.get("blob_output_names", {}).items():
         files[node] = {name: by_name[name.casefold()] for name in names if name.casefold() in by_name}
         expected_names.update(files[node].values())
+    render_names = runtime.get("render_names", {})
+    render_files = _target_render_files(artifact, audit_log, render_names, by_name)
+    claimed = {name.casefold() for name in expected_names}
+    for node, workbooks in render_files.items():
+        for name in workbooks.values():
+            if name.casefold() in claimed:
+                raise ValueError(f"Tool {node} PortfolioComposerRender shares delivery filename: {name}")
+            claimed.add(name.casefold())
+            expected_names.add(name)
+    unexpected = output_names - expected_names
+    for node, workbooks in render_files.items():
+        unexpected.update(name for key, name in workbooks.items() if key.casefold() not in render_names[node])
+    files.update(render_files)
     return {
         "status": "success" if process.returncode == 0 else "failed",
         "returncode": process.returncode,
@@ -213,7 +352,7 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
         "config_sha256": file_hash(config),
         "package_sha256": {name: file_hash(package_dir / name) for name in (*artifact.files, "manifest.json")},
         "files": files,
-        "unexpected_files": sorted(output_names - expected_names),
+        "unexpected_files": sorted(unexpected),
         **({"workflow_log": str(workflow_log)} if workflow_log.is_file() else {}),
     }
 
@@ -256,23 +395,26 @@ def _office_digest_batch(native, paths, cached_native):
     return expected, raw, content
 
 
-def _sink_pairs(manifest, sink_hashes, targets):
-    """Pair dynamic blob names with their final workbook or their captured copy."""
+def _sink_pairs(manifest, sink_hashes, targets, rendered):
+    """Pair each output with its native reference, including shared BlobOutput workbooks."""
     blob_folders = manifest.get("blob_output_folders", {})
     owners = manifest.get("sink_owners", {})
     table_nodes = {node["node_id"] for node in manifest.get("nodes", ()) if node["tool_type"] == "DbFileOutput"}
     workbooks = {}
-    for node, filename in manifest["sink_files"].items():
+    for node, filename in manifest.get("sink_files", {}).items():
         if node in blob_folders:
             continue
         if node in table_nodes and Path(filename).suffix.lower() in OFFICE_CONTENT_SUFFIXES:
             for target in targets.values():
                 if output := target.get("files", {}).get(node):
                     workbooks.setdefault(output.casefold(), owners.get(node, node))
-        yield node, None, node
+        yield node, None, node, None
     for node in blob_folders:
-        for name in sink_hashes[node] or (None,):
-            yield node, name, workbooks.get(name.casefold(), node) if name else node
+        for name in sink_hashes[node]:
+            yield node, name, workbooks.get(name.casefold(), node), "blob_filename"
+    for node, files in rendered.items():
+        for name in files:
+            yield node, name, node, "render_filename"
 
 
 def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False):
@@ -281,11 +423,17 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
     native = case / "native"
     _vprint(verbose, f"[1/4] Validating case manifest and Designer outputs in {case}")
     manifest = verify_manifest(native) if manifest is None else manifest
-    native_status, sink_hashes, sink_content_hashes = _load_native_sinks(case, manifest, verbose=verbose)
+    evidence, sink_hashes, sink_content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
+    native_status = evidence.get("status", "incomplete")
     for node_id, filename in sorted(manifest.get("sink_files", {}).items()):
         sink_path = native / filename
         _vprint(verbose, f"  native sink Tool {node_id}: {filename} ({_format_size(sink_path)})")
+    for node_id, workbooks in rendered.items():
+        for filename in workbooks:
+            path = native / manifest["render_folders"][node_id] / filename
+            _vprint(verbose, f"  native Render Tool {node_id}: {path.name} ({_format_size(path)})")
     workflow = load_target_workflow(case, manifest)
+    active = _active_workflow(workflow, manifest)
     destination.mkdir(parents=True)
     report = {
         "verification": "designer-target",
@@ -299,29 +447,46 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         "targets": {},
         "sinks": [],
     }
-    blockers = []
+    blockers = {}
     if native_status != "success":
-        blockers.append("native_success_unverified")
-    if not manifest.get("sink_files") or set(sink_hashes) != set(manifest["sink_files"]):
-        blockers.append("native_sink_evidence_incomplete")
-    if _has_external_side_effects(workflow, manifest):
-        blockers.append("non_sink_side_effects_require_separate_verification")
+        detail = evidence.get("detail") or evidence.get("reason")
+        blockers["native_success_unverified"] = [
+            f"Designer outcome is {native_status}." + (f" {detail}" if detail else "")
+        ]
+    if gaps := _native_evidence_gaps(native, active, manifest, sink_hashes, rendered):
+        blockers["native_sink_evidence_incomplete"] = gaps
+    if effects := _external_side_effect_details(workflow, manifest, active):
+        blockers["non_sink_side_effects_require_separate_verification"] = effects
     if log_event_ids := manifest.get("log_event_ids"):
         report["notes"] = {"migrated_log_events": log_event_ids}
         _vprint(verbose, f"  Migrated workflow logging events: {', '.join(log_event_ids)}")
     if blockers:
-        report["reasons"] = blockers
+        report["reasons"] = list(blockers)
+        report["blocker_details"] = blockers
         _vprint(verbose, f"  blocked before target run: {', '.join(blockers)}")
+        for details in blockers.values():
+            for detail in details:
+                _vprint(verbose, f"    {detail}")
     else:
+        comparison_manifest = {
+            **manifest,
+            "sink_files": {node: name for node, name in manifest.get("sink_files", {}).items() if node in sink_hashes},
+            "blob_output_folders": {node: name for node, name in manifest.get("blob_output_folders", {}).items()
+                                    if node in sink_hashes},
+            "render_folders": {node: folder for node, folder in manifest.get("render_folders", {}).items()
+                               if rendered[node]},
+        }
         runtime = _case_runtime(manifest)
-        runtime["blob_output_names"] = {node: tuple(sink_hashes[node]) for node in manifest.get("blob_output_folders", {})}
+        runtime["blob_output_names"] = {node: tuple(sink_hashes[node]) for node in comparison_manifest["blob_output_folders"]}
+        runtime["render_names"] = {node: {name.casefold(): name for name in files}
+                                   for node, files in rendered.items() if files}
         runtime["output_node_seeds"] = {
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()
         }
         with ThreadPoolExecutor(max_workers=2) as executor:
             runs = {
                 f"o{level}": executor.submit(
-                    _run_logged_target, workflow, destination, manifest, runtime,
+                    _run_logged_target, workflow, destination, comparison_manifest, runtime,
                     level=level, as_of=report["as_of"], timeout=timeout, verbose=verbose,
                 )
                 for level in (0, 2)
@@ -333,23 +498,23 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         native_digest_cache: dict[Path, str] = {}
         comparisons: dict[tuple[Path, Path], dict] = {}
         diffs: dict[tuple[Path, str], dict] = {}
-        blob_folders = manifest.get("blob_output_folders", {})
+        blob_folders = comparison_manifest["blob_output_folders"]
         blob_nodes = {node.node_id for node in workflow.nodes if node.tool_type == "BlobOutput"}
-        for node, blob_filename, reference in _sink_pairs(manifest, sink_hashes, report["targets"]):
-            if node in blob_folders and blob_filename is None:
-                report["sinks"].append({
-                    "node_id": node,
-                    "targets": {key: {"status": "incomplete", "reason": "No captured BlobOutput files"}
-                                for key in report["targets"]},
-                })
-                continue
-            native_filename = manifest["sink_files"][reference]
-            native_sha256 = sink_hashes[reference]
-            native_content = sink_content_hashes.get(reference)
-            if blob_filename is not None and node == reference:
-                native_filename = (Path(blob_folders[node]) / blob_filename).as_posix()
-                native_sha256 = sink_hashes[node][blob_filename]
-                native_content = None
+        for node, filename, reference, name_key in _sink_pairs(
+            comparison_manifest, sink_hashes, report["targets"], rendered
+        ):
+            is_render = name_key == "render_filename"
+            native_content = None
+            if is_render:
+                native_filename = (Path(manifest["render_folders"][node]) / filename).as_posix()
+                native_sha256 = rendered[node][filename]
+            elif filename is not None and node == reference:
+                native_filename = (Path(blob_folders[node]) / filename).as_posix()
+                native_sha256 = sink_hashes[node][filename]
+            else:
+                native_filename = manifest["sink_files"][reference]
+                native_sha256 = sink_hashes[reference]
+                native_content = sink_content_hashes.get(reference)
             native_path = native / native_filename
             if native_content is not None:
                 native_digest_cache[native_path] = native_content
@@ -358,7 +523,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                 "native": str(native_path),
                 "native_sha256": native_sha256,
                 **({"native_content_sha256": native_content} if native_content is not None else {}),
-                **({"blob_filename": blob_filename} if blob_filename is not None else {}),
+                **({name_key: filename} if name_key else {}),
                 **({"native_reference_node_id": reference} if reference != node else {}),
                 "targets": {},
             }
@@ -367,11 +532,11 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             is_office = suffix in OFFICE_CONTENT_SUFFIXES
             output_paths = {}
             for key, target in report["targets"].items():
-                filename = target.get("files", {}).get(node)
-                if blob_filename is not None:
-                    filename = (filename or {}).get(blob_filename)
-                if filename:
-                    output_paths[key] = destination / key / "outputs" / filename
+                target_file = target.get("files", {}).get(node)
+                if filename is not None:
+                    target_file = (target_file or {}).get(filename)
+                if target_file:
+                    output_paths[key] = destination / key / "outputs" / target_file
             expected_hash = None
             raw_hashes = {}
             content_hashes = {}
@@ -397,6 +562,10 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                 cmp_t0 = perf_counter()
                 try:
                     target_entry: dict[str, object] = {"status": status}
+                    if target["status"] != "success":
+                        target_entry["reason"] = f"-O{key[1:]} target execution {target['status']}."
+                    elif not path or not path.is_file():
+                        target_entry["reason"] = f"No target output for {native_filename}."
                     if path and path.is_file():
                         target_entry["path"] = str(path)
                         target_entry["sha256"] = raw_hashes[path].result() if path in raw_hashes else file_hash(path)
@@ -406,6 +575,8 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                             if expected_digest is None:
                                 expected_digest = expected_hash.result() if expected_hash else content_stable_hash(native_path)
                                 native_digest_cache[native_path] = expected_digest
+                            if is_render:
+                                row["native_content_sha256"] = expected_digest
                             actual_digest = content_hashes[path].result() if path in content_hashes else content_stable_hash(path)
                             target_entry["content_sha256"] = actual_digest
                             matched = expected_digest == actual_digest
@@ -500,19 +671,23 @@ def verify_target_receipt(case, report, *, verbose: bool = False):
     manifest = verify_manifest(native)
     if file_hash(native / "manifest.json") != report.get("native_manifest_sha256"):
         raise ValueError("Designer case manifest changed after comparison. Run demo compare again.")
-    _, hashes, content_hashes = _load_native_sinks(case, manifest, verbose=verbose)
+    _, hashes, content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
     blob_folders = manifest.get("blob_output_folders", {})
     artifact_integrity = lru_cache(maxsize=None)(check_artifact_integrity)
     for row in report["sinks"]:
         node = row["node_id"]
         reference = row.get("native_reference_node_id", node)
-        expected_name = manifest["sink_files"][reference]
-        expected_hash = hashes[reference]
-        expected_content = content_hashes.get(reference)
-        if node == reference and (blob_filename := row.get("blob_filename")) is not None:
+        expected_content = None
+        if (render_filename := row.get("render_filename")) is not None:
+            expected_name = Path(manifest["render_folders"][node]) / render_filename
+            expected_hash = rendered[node].get(render_filename)
+        elif node == reference and (blob_filename := row.get("blob_filename")) is not None:
             expected_name = Path(blob_folders[node]) / blob_filename
             expected_hash = hashes[node].get(blob_filename)
-            expected_content = None
+        else:
+            expected_name = manifest["sink_files"][reference]
+            expected_hash = hashes[reference]
+            expected_content = content_hashes.get(reference)
         native_path = Path(row["native"])
         if native_path.resolve() != (native / expected_name).resolve():
             raise ValueError(f"Designer sink changed after comparison ({native_path.name}). Run demo compare again.")

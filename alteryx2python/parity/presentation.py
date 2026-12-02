@@ -1050,7 +1050,7 @@ def _compare_target(args, case, manifest):
     if args.outcome:
         from .manual import attest_native
         attest_native(native, args.outcome, failed_nodes=args.failed_node, skipped_nodes=args.skipped_node,
-                      _verified_manifest=manifest, skip_amp_probes=True)
+                      _verified_manifest=manifest, allow_incomplete=True, skip_amp_probes=True)
     elif args.failed_node or args.skipped_node:
         raise ValueError("Node attestations require --outcome.")
     elif not any((native / name).is_file() for name in (
@@ -1074,6 +1074,21 @@ def _compare_target(args, case, manifest):
         return _write_target_summary(args, case, destination, result, verbose=verbose)
 
 
+def _target_blocker_notes(result):
+    notes = []
+    for reason in result.get("reasons", []):
+        notes.append(f"- `{reason}`")
+        notes.extend(f"  - {detail}" for detail in result.get("blocker_details", {}).get(reason, []))
+    for key, target in result.get("targets", {}).items():
+        if failure := target.get("failure"):
+            notes.append(f"- `-O{key[1:]}` {target['status']} ({failure['type']}) — {failure['message']}")
+        elif target["status"] != "success":
+            notes.append(f"- `-O{key[1:]}` {target['status']}. See [stderr.log]({key}/stderr.log).")
+        if names := target.get("unexpected_files"):
+            notes.append(f"- `-O{key[1:]}` produced unexpected output files ({', '.join(names)}).")
+    return notes
+
+
 def _write_target_summary(args, case, destination, result, *, verbose):
     display = [f"Designer / Target: {result['status']}", f"Designer outcome: {result['native_status']}"]
     for key, target in result["targets"].items():
@@ -1094,8 +1109,13 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     markdown = [
         "# Designer and Python target comparison", "",
         f"Overall status **{result['status']}**", "",
-        "| Tool ID | -O0 | -O2 | -O0 vs -O2 | Summary |", "| --- | --- | --- | --- | --- |",
     ]
+    if blocker_notes := _target_blocker_notes(result):
+        markdown.extend(["## Verification issues", "", *blocker_notes, ""])
+    if result["sinks"]:
+        markdown.extend(["| Tool ID | -O0 | -O2 | -O0 vs -O2 | Summary |", "| --- | --- | --- | --- | --- |"])
+    else:
+        markdown.append("No sink outputs were compared.")
     details = []
     workbook_diffs = {}
     for row in result["sinks"]:
@@ -1104,6 +1124,8 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         o0_o2 = "identical" if row.get("o0_vs_o2_match") is True else ("DIFFERENT" if row.get("o0_vs_o2_match") is False else "—")
         diff_obj = o2.get("diff") or o0.get("diff")
         note = diff_obj.get("primary_reason", "—") if diff_obj else ("match" if o0.get("status") == "match" and o2.get("status") == "match" else "—")
+        if not diff_obj:
+            note = o2.get("reason") or o0.get("reason") or note
         shared = False
         if diff_obj and diff_obj.get("kind") == "workbook":
             workbook = Path(row["native"])
@@ -1116,9 +1138,11 @@ def _write_target_summary(args, case, destination, result, *, verbose):
                     break
             else:
                 previous.append((row["node_id"], payload))
-        markdown.append(
-            f"| {row['node_id']} | {o0.get('status', '—')} | {o2.get('status', '—')} | {o0_o2} | {_table_text(note)} |"
-        )
+        label = row["node_id"]
+        if row.get("render_filename"):
+            filename = Path(o2.get("path") or o0.get("path") or row["native"]).name
+            label = f"{label} ({_table_text(filename, code=True)})"
+        markdown.append(f"| {label} | {o0.get('status', '—')} | {o2.get('status', '—')} | {o0_o2} | {_table_text(note)} |")
         if shared:
             display.append(f"Tool {row['node_id']}: {note}")
             continue
@@ -1204,8 +1228,6 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     markdown.extend(details)
     markdown.extend([
         "",
-        *(f"- {reason}" for reason in result.get("reasons", [])),
-        "",
         "[Acceptance report](acceptance.json)", "",
     ])
     summary = destination / "comparison-summary.md"
@@ -1216,8 +1238,9 @@ def _write_target_summary(args, case, destination, result, *, verbose):
 
 
 def _render_delivery_summary_md(result, directory, case, replay_commands, *, node_filter=None):
-    preferred_level = "o2" if "o2" in result.get("targets", {}) else next(iter(result.get("targets", {})), None)
-    preferred = result.get("targets", {}).get(preferred_level, {}) if preferred_level else {}
+    packages = {level: target for level, target in result.get("targets", {}).items() if target.get("package")}
+    preferred_level = "o2" if "o2" in packages else next(iter(packages), None)
+    preferred = packages.get(preferred_level, {})
     pkg_path = Path(preferred["package"]) if preferred.get("package") else None
     manifest_file = pkg_path / "manifest.json" if pkg_path else None
     workflow_name = case.parent.name
@@ -1240,28 +1263,54 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
         "- **Comparison Report**: [comparison-summary.md](comparison-summary.md)",
         "- **Acceptance Report**: [acceptance.json](acceptance.json)",
         "",
-        "## Outputs (Alteryx vs Python)",
-        "",
-        "| Tool ID | Status | Alteryx Designer Output | Python `-O2` Output | Python `-O0` Output |",
-        "| --- | --- | --- | --- | --- |",
     ]
-    for row in result.get("sinks", []):
-        if node_filter and row["node_id"] != node_filter:
-            continue
+    if blocker_notes := _target_blocker_notes(result):
+        md.extend(["## Verification issues", "", *blocker_notes, ""])
+    md.extend(["## Outputs (Alteryx vs Python)", ""])
+    rows = [row for row in result.get("sinks", []) if not node_filter or row["node_id"] == node_filter]
+    if rows:
+        md.extend([
+            "| Tool ID | Status | Alteryx Designer Output | Python `-O2` Output | Python `-O0` Output |",
+            "| --- | --- | --- | --- | --- |",
+        ])
+    else:
+        md.append(f"No outputs were compared for Tool {node_filter}." if node_filter else "No sink outputs were compared.")
+    for row in rows:
         o2_entry = row.get("targets", {}).get("o2", {})
         o0_entry = row.get("targets", {}).get("o0", {})
-        sink_status = o2_entry.get("status") or o0_entry.get("status") or "—"
+        o2_status, o0_status = o2_entry.get("status"), o0_entry.get("status")
+        if o2_status and o0_status and o2_status != o0_status:
+            sink_status = f"`-O2 {o2_status}` / `-O0 {o0_status}`"
+        else:
+            sink_status = f"`{o2_status or o0_status or '—'}`"
         native_out = _table_text(str(row.get("native", "—")), code=True) if row.get("native") else "—"
         o2_out = _table_text(str(o2_entry["path"]), code=True) if o2_entry.get("path") else "—"
         o0_out = _table_text(str(o0_entry["path"]), code=True) if o0_entry.get("path") else "—"
-        md.append(f"| {row['node_id']} | `{sink_status}` | {native_out} | {o2_out} | {o0_out} |")
+        md.append(f"| {row['node_id']} | {sink_status} | {native_out} | {o2_out} | {o0_out} |")
 
     md.extend(["", "## Standalone Python Package", ""])
+    if not packages:
+        md.append(
+            "No standalone package is available in this comparison report." if result.get("targets")
+            else "Target comparison stopped before standalone packages could be built."
+        )
+        candidate = case / "phase-two-candidate"
+        if candidate.is_dir():
+            md.extend(["", f"- **Phase 2 package (unverified candidate)** — `{candidate}`"])
+            if (candidate / "config.toml").is_file():
+                md.extend([
+                    "",
+                    "Review the candidate configuration and supply the case inputs and App parameters as needed.",
+                    "",
+                    "```powershell",
+                    f"python -I -X utf8 {_powershell_arg(candidate)} --config {_powershell_arg(candidate / 'config.toml')} "
+                    "--input-dir '<INPUT_DIR>' --output-dir '<OUTPUT_DIR>'",
+                    "```",
+                ])
     for level in ("o2", "o0"):
-        target = result.get("targets", {}).get(level)
-        if not target or not target.get("package"):
+        if level not in packages:
             continue
-        pkg = Path(target["package"])
+        pkg = Path(packages[level]["package"])
         tag = "recommended" if level == "o2" else "unoptimized"
         md.append(f"- **`-O{level[1:]}` package ({tag})**: `{pkg}`")
         md.append(f"  - Pipeline: `{pkg / 'pipeline.py'}`")
@@ -1337,7 +1386,8 @@ def _deliver_target(args, result, directory, case):
     for row in result["sinks"]:
         if args.node and row["node_id"] != args.node:
             continue
-        lines.append(f"Alteryx output {row['node_id']}: {row['native']}")
+        if native := row.get("native"):
+            lines.append(f"Alteryx output {row['node_id']}: {native}")
         for level, target in row["targets"].items():
             if path := target.get("path"):
                 lines.append(f"-O{level[1:]} output {row['node_id']}: {path}")

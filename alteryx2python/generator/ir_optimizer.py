@@ -1310,6 +1310,14 @@ class _IROptimizer:
                 removed_ids.add(node.node_id)
                 self._record_elimination(node.node_id, None, "eliminated", "enabled_tool_container")
                 changed = True
+            elif node.tool_type == "Email" and any(
+                _norm_cfg(by_id[parent]).get("disabled") and not by_id[parent].metadata.get("disabled_parameter")
+                for parent in _container_scope(node, by_id)
+            ):
+                # A statically disabled SMTP sink does not need a delivery profile.
+                removed_ids.add(node.node_id)
+                self._record_elimination(node.node_id, None, "eliminated", "disabled_container_email")
+                changed = True
             else:
                 kept_nodes.append(node)
 

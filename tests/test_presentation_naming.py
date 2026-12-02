@@ -330,3 +330,42 @@ def test_deliver_writes_delivery_summary_markdown_with_paths_and_commands(
     assert "python -m alteryx2python onboard" in md
     assert "--platform fabric" in md
     assert "--platform databricks" in md
+
+
+@pytest.mark.parametrize("has_candidate", [True, False])
+def test_deliver_shows_compare_blockers_and_unverified_candidate(tmp_path, has_candidate, capsys):
+    case = tmp_path / "Topday Rec" / "case"
+    comparison = case / "compare"
+    comparison.mkdir(parents=True)
+    candidate = case / "phase-two-candidate"
+    if has_candidate:
+        candidate.mkdir()
+        (candidate / "config.toml").touch()
+    report = comparison / "acceptance.json"
+    reason = "native_sink_evidence_incomplete"
+    detail = "Tool 42 PortfolioComposerRender has no attested XLSX workbooks in render-42."
+    presentation.write_json(report, {
+        "verification": "designer-target",
+        "status": "incomplete",
+        "native_status": "success",
+        "report": str(report),
+        "targets": {},
+        "sinks": [],
+        "reasons": [reason],
+        "blocker_details": {reason: [detail]},
+    })
+    presentation.write_json(case / "presentation-result.json", {"report": str(report), "node": None})
+
+    assert cli.main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 1
+    guide = comparison / "delivery-summary.md"
+    assert str(guide) in capsys.readouterr().out
+    md = guide.read_text(encoding="utf-8")
+    assert md.index(detail) < md.index("## Outputs")
+    assert reason in md and "No sink outputs were compared." in md
+    assert "| Tool ID |" not in md
+    assert "Target comparison stopped before standalone packages could be built." in md
+    if has_candidate:
+        assert "(unverified candidate)" in md and str(candidate) in md
+        assert f"python -I -X utf8 '{candidate}' --config '{candidate / 'config.toml'}'" in md
+    else:
+        assert "phase-two-candidate" not in md and "```powershell" not in md

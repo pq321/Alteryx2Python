@@ -2,7 +2,6 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 from openpyxl import Workbook, load_workbook
@@ -220,19 +219,23 @@ def test_target_compares_standalone_dynamic_blobs(tmp_path, captured, expected_s
             target_delivery.verify_target_receipt(case, report)
 
 
-@pytest.mark.parametrize("tool,config,manifest", [
-    ("RunCommand", {"program_name": "python.exe"}, {}),
-    ("RunCommand", {"output_file": "result.csv"}, {}),
-    ("Email", {}, {}),
-    ("RunCommand", {}, {"event_commands_sha256": {"logger.bat": "digest"}}),
-    ("RunCommand", {}, {"render_folders": {"1": "render-1"}}),
-    ("RunCommand", {}, {"tool_commands_sha256": {"cmd.exe": "digest"}}),
-    ("RunCommand", {}, {"command_bindings": {"1": {"program_name": "python.exe"}}}),
+@pytest.mark.parametrize("tool,config,manifest,blocked", [
+    ("RunCommand", {"program_name": "python.exe"}, {}, True),
+    ("RunCommand", {"output_file": "result.csv"}, {}, True),
+    ("Email", {}, {}, True),
+    ("RunCommand", {}, {"event_commands_sha256": {"logger.bat": "digest"}}, True),
+    ("RunCommand", {}, {"render_folders": {"2": "render-2"}}, False),
+    ("RunCommand", {}, {"tool_commands_sha256": {"cmd.exe": "digest"}}, True),
+    ("RunCommand", {}, {"command_bindings": {"1": {"program_name": "python.exe"}}}, True),
 ])
-def test_unverified_external_side_effects_still_block(tool, config, manifest):
-    config = {"program_name": "cmd.exe", "arguments": "/c timeout /t 20 /nobreak", **config}
-    workflow = SimpleNamespace(nodes=[SimpleNamespace(tool_type=tool, config={"normalized": config})])
-    assert target_delivery._has_external_side_effects(workflow, manifest)
+def test_unverified_external_side_effects_still_block(tool, config, manifest, blocked, tmp_path):
+    builder = WorkflowBuilder()
+    builder._node(tool, "", (150, 100))
+    workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / "effects.yxmd")
+    workflow.nodes[0].config["normalized"].update(
+        {"program_name": "cmd.exe", "arguments": "/c timeout /t 20 /nobreak", **config}
+    )
+    assert target_delivery._has_external_side_effects(workflow, manifest) is blocked
 
 
 def test_run_command_audit_recognizes_standard_paths_and_flags_unknown_fields(tmp_path):

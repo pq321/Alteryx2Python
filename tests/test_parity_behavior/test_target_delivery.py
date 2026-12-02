@@ -1,12 +1,17 @@
 import json
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
+from openpyxl import Workbook
 
 from alteryx2python.cli import main
-from alteryx2python.parity import migration, target_delivery
+from alteryx2python.parity import migration, runner, target_delivery
+from alteryx2python.parity.designer_evidence import record_designer_evidence
+from alteryx2python.parity.local_adapters import isolated_workbook_name, workbook_artifacts
 from alteryx2python.parity.migration import prepare_migration
 from alteryx2python.parity.runner import verify_manifest, write_json
+from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 
@@ -32,6 +37,283 @@ def _prepare_target_case(tmp_path):
         "status": "outputs_ready", "output_files": [str(output)],
     }])
     return case, output
+
+
+def _designer_outputs(case, manifest):
+    answers = manifest.get("answers") or {}
+    write_json(case / "designer-run.json", [{
+        "workflow": str(case / "native" / manifest["instrumented_file"]),
+        "status": "outputs_ready",
+        "finish_clicked": True,
+        "verified_answers": {key: str(value) for key, value in answers.items()},
+    }])
+
+
+@pytest.mark.parametrize("mode", ["render", "combined", "app-batched", "engine-run"])
+def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["one"], ["two"], ["one"]])
+    formula = builder.add_formula([
+        ("Amount", "Double", "8", 'IF [Code] = "one" THEN 1.2 ELSE 3.4 ENDIF'),
+        ("GroupPath", "V_WString", "128", '"reports/" + "Default" + "-" + [Code] + ".xlsx"'),
+    ])
+    builder.connect(source, formula)
+    table = builder._node("PortfolioComposerTable", """
+        <TableMode>Basic</TableMode><GroupingFields><Field name="GroupPath" /></GroupingFields>
+        <ShowHeader value="True" /><TableFields><Field name="Code" selected="True" />
+        <Field name="Amount" selected="True" /></TableFields>
+    """, (300, 100))
+    grouped = mode == "app-batched"
+    batch = ('<BatchMode value="True" /><GroupField>GroupPath</GroupField>'
+             '<FilenameModifier>ReplacePath</FilenameModifier>') if grouped else ""
+    render = str(builder._node("PortfolioComposerRender", f"""
+        <OutputFile>summary.xlsx</OutputFile>{batch}<DataField>Table</DataField>
+    """, (400, 100)))
+    builder.connect(formula, table)
+    builder.connect(table, int(render))
+    sink = builder.add_csv_output("result.csv") if mode == "combined" else None
+    if sink is not None:
+        builder.connect(source, sink)
+
+    document = ET.fromstring(builder.render())
+    answers = None
+    if grouped:
+        properties = document.find("Properties")
+        ET.SubElement(properties, "RunWithE2", value="True")
+        runtime = properties.find("RuntimeProperties")
+        runtime.clear()
+        runtime.append(ET.fromstring("<ModuleType>Wizard</ModuleType>"))
+        runtime.append(ET.fromstring(
+            "<Questions><Question><Type>TextBox</Type><Name>Prefix</Name>"
+            "<Default>Default</Default></Question></Questions>"
+        ))
+        runtime.append(ET.fromstring(
+            "<Actions><NoCondition><True><Action><Type>UpdateValue</Type><Variable>Prefix</Variable>"
+            "<Replace value='True'/><ReplaceText>Default</ReplaceText>"
+            f"<Destination>{formula}/FormulaFields/FormulaField[@field='GroupPath']/@expression</Destination>"
+            "</Action></True></NoCondition></Actions>"
+        ))
+        events = ET.SubElement(properties, "Events")
+        ET.SubElement(events, "Event", name="RunCommand", When="AfterRun", cmd_Program="native-logger.bat")
+        answers = {"Prefix": "Frozen"}
+    workflow = tmp_path / ("render.yxwz" if grouped else "render.yxmd")
+    workflow.write_text(ET.tostring(document, encoding="unicode"), encoding="utf-8")
+    case = tmp_path / "case"
+    result = prepare_migration(workflow, case, supplied=answers, include_probes=False,
+                               target_backend=True, log_event_ids=("0",) if grouped else ())
+    assert result["phase_two_generation"] == "generated", result
+    native = case / "native"
+    manifest = verify_manifest(native)
+    assert manifest["answers"] == answers
+    folder = native / manifest["render_folders"][render]
+    workbooks = (
+        [(isolated_workbook_name(f"reports/Frozen-{code}.xlsx"), [(code, amount)] * count)
+         for code, amount, count in [("one", 1.2, 2), ("two", 3.4, 1)]]
+        if grouped else [("summary.xlsx", [("one", 1.2), ("one", 1.2), ("two", 3.4)])]
+    )
+    if mode == "render":
+        workbooks[0][1][:] = [("two", 3.400000000000001), ("one", 1.2), ("one", 1.2)]
+    for filename, rows in workbooks:
+        book = Workbook()
+        book.active.title = "sheet1"
+        book.active.append(["Code", "Amount"])
+        for row in rows:
+            book.active.append(row)
+        book.save(folder / filename)
+    if sink is not None:
+        (native / manifest["sink_files"][str(sink)]).write_bytes(b"Code\r\none\r\ntwo\r\none\r\n")
+    if mode == "engine-run":
+        write_json(native / "native-run.json", {
+            "status": "success",
+            "source_sha256": manifest["source_sha256"],
+            "render_workbooks": {render: workbook_artifacts(folder)},
+        })
+    else:
+        _designer_outputs(case, manifest)
+
+    compare_args = ["demo", "compare", "--case", str(case), "--verbose"]
+    if mode == "combined":
+        compare_args += ["--outcome", "success"]
+    expected = "coarse_match" if mode == "render" else "match"
+    assert main(compare_args) == int(expected != "match")
+    report = json.loads((case / "compare" / "acceptance.json").read_bytes())
+    assert report["status"] == expected, report
+    workbook_rows = [row for row in report["sinks"] if row.get("render_filename")]
+    assert {row["render_filename"] for row in workbook_rows} == {name for name, _ in workbooks}
+    assert len(report["sinks"]) == len(workbooks) + (sink is not None)
+    for row in workbook_rows:
+        assert row["o0_vs_o2_match"]
+        assert {target["status"] for target in row["targets"].values()} == {expected}
+        if mode == "render":
+            assert row["targets"]["o2"]["diff"]["coarse_match_eligible"]
+    if grouped:
+        assert report["notes"]["migrated_log_events"] == ["0"]
+        assert manifest["engine_mode"] == "amp"
+        for target in report["targets"].values():
+            assert set(target["files"][render].values()) == {"Frozen-one.xlsx", "Frozen-two.xlsx"}
+            assert json.loads(Path(target["workflow_log"]).read_bytes())["event_id"] == "0"
+    summaries = case / "compare"
+    assert "xlsx" in (summaries / "comparison-summary.md").read_text(encoding="utf-8")
+    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+    delivery = (summaries / "delivery-summary.md").read_text(encoding="utf-8")
+    for row in workbook_rows:
+        assert row["native"] in delivery and row["targets"]["o2"]["path"] in delivery
+
+    # Native collector receipts can also supply logical workbook hashes.
+    if grouped:
+        path = native / "designer-evidence.json"
+        evidence = json.loads(path.read_bytes())
+        evidence.pop("render_artifacts")
+        evidence["render_workbooks"] = {render: workbook_artifacts(folder)}
+        write_json(path, evidence)
+        assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+    (folder / workbooks[0][0]).unlink()
+    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 2
+    assert "Native Render" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("region", ["container", "detour"])
+@pytest.mark.parametrize("tool_type", ["Email", "RunCommand"])
+def test_target_ignores_inactive_side_effects(tmp_path, region, tool_type):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["sample"]])
+    sink = str(builder.add_csv_output("result.csv"))
+    builder.connect(source, int(sink))
+    side_effect = builder._node(
+        tool_type,
+        "<To>test@example.invalid</To>" if tool_type == "Email" else "<ProgramName>not-present.exe</ProgramName>",
+        (300, 200),
+    )
+    if region != "container":
+        detour = builder._node("Detour", '<DetourRight value="False" />', (150, 200))
+        builder.connect(source, detour)
+        builder.connect(detour, side_effect, "Right")
+    else:
+        builder.connect(source, side_effect)
+    root = ET.fromstring(builder.render())
+    if region == "container":
+        nodes = root.find("Nodes")
+        child = nodes.find(f"Node[@ToolID='{side_effect}']")
+        nodes.remove(child)
+        container = ET.fromstring(
+            '<Node ToolID="90"><GuiSettings Plugin="AlteryxGuiToolkit.ToolContainer.ToolContainer"/>'
+            '<Properties><Configuration><Disabled value="True"/></Configuration></Properties>'
+            '<ChildNodes/></Node>'
+        )
+        container.find("ChildNodes").append(child)
+        nodes.append(container)
+    source_path = tmp_path / "inactive.yxmd"
+    source_path.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
+    case = tmp_path / "case"
+    prepare_migration(source_path, case, target_backend=True, include_probes=False)
+    manifest = verify_manifest(case / "native")
+    (case / "native" / manifest["sink_files"][sink]).write_bytes(b"Code\r\nsample\r\n")
+    _designer_outputs(case, manifest)
+    code = main(["demo", "compare", "--case", str(case)])
+    report = json.loads((case / "compare" / "acceptance.json").read_bytes())
+    assert code == 0, report
+    assert report["status"] == "match"
+
+
+def test_target_side_effect_audit_applies_app_answers(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["sample"]])
+    detour = builder._node("Detour", '<DetourRight value="True" />', (150, 100))
+    command = builder._node("RunCommand", "<ProgramName>external.cmd</ProgramName>", (300, 100))
+    builder.connect(source, detour)
+    builder.connect(detour, command, "Right")
+    root = ET.fromstring(builder.render())
+    properties = root.find("Properties")
+    properties.remove(properties.find("RuntimeProperties"))
+    properties.append(ET.fromstring(
+        "<RuntimeProperties><ModuleType>Wizard</ModuleType>"
+        "<Questions><Question><Type>TextBox</Type><Name>RouteRight</Name><Default>True</Default></Question></Questions>"
+        "<Actions><NoCondition><True><Action><Type>UpdateValue</Type>"
+        f"<Variable>RouteRight</Variable><Destination>{detour}/DetourRight/@value</Destination>"
+        "</Action></True></NoCondition></Actions></RuntimeProperties>"
+    ))
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root), tmp_path / "routing.yxwz")
+    for value, active in [("False", False), ("True", True)]:
+        manifest = {"answers": {"RouteRight": value},
+                    "command_bindings": {str(command): {"program_name": "external.cmd"}}}
+        assert target_delivery._has_external_side_effects(workflow, manifest) is active
+
+
+def test_target_reports_active_email_and_command_before_execution(tmp_path, monkeypatch, capsys):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["sample"]])
+    sink = str(builder.add_csv_output("result.csv"))
+    email = builder._node("Email", "<To>test@example.invalid</To>", (300, 200))
+    program = tmp_path / "standalone-command.cmd"
+    program.write_text("@exit /b 0\n", encoding="utf-8")
+    command = builder._node("RunCommand", f"<ProgramName>{program.name}</ProgramName>", (300, 300))
+    for node in (int(sink), email, command):
+        builder.connect(source, node)
+    workflow = tmp_path / "side-effects.yxmd"
+    document = ET.fromstring(builder.render())
+    events = ET.SubElement(document.find("Properties"), "Events")
+    ET.SubElement(events, "Event", name="RunCommand", When="AfterRun", cmd_Program=program.name)
+    workflow.write_text(ET.tostring(document, encoding="unicode"), encoding="utf-8")
+    case = tmp_path / "case"
+    # Simulate pre-existing Designer evidence with Email present. Preparation normally requires
+    # a dedicated native adapter for this tool. No SMTP or external command is run by this test.
+    local_tools = runner._dynamic_local_tools()
+    monkeypatch.setattr(runner, "_dynamic_local_tools", lambda: local_tools | {"Email"})
+    prepare_migration(workflow, case, event_commands=(str(program),), target_backend=True, include_probes=False)
+    manifest = verify_manifest(case / "native")
+    (case / "native" / manifest["sink_files"][sink]).write_bytes(b"Code\r\nsample\r\n")
+    _designer_outputs(case, manifest)
+    monkeypatch.setattr(target_delivery, "_run_target", lambda *a, **k: pytest.fail("Ran a blocked target"))
+    assert main(["demo", "compare", "--case", str(case), "--verbose"]) == 1
+    terminal = capsys.readouterr().err
+    comparison = case / "compare"
+    report = json.loads((comparison / "acceptance.json").read_bytes())
+    reason = "non_sink_side_effects_require_separate_verification"
+    assert report["reasons"] == [reason]
+    assert not report["targets"] and not report["sinks"]
+    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 1
+    for name in ("comparison-summary.md", "delivery-summary.md"):
+        summary = (comparison / name).read_text(encoding="utf-8")
+        assert reason in summary
+        assert "No sink outputs were compared." in summary
+        assert "| Tool ID |" not in summary
+        for detail in report["blocker_details"][reason]:
+            assert detail in terminal
+            assert detail in summary
+    email_detail, command_detail, event_detail = report["blocker_details"][reason]
+    assert f"Tool {email} Email" in email_detail and "SMTP" in email_detail
+    assert f"Tool {command} RunCommand" in command_detail and program.name in command_detail
+    assert "Workflow event 0 (after)" in event_detail and program.name in event_detail
+    assert "stopped before standalone packages could be built" in summary
+
+
+@pytest.mark.parametrize("missing", ["receipt", "empty-receipt", "manifest"])
+def test_target_reports_missing_active_sink_receipt(tmp_path, missing, capsys):
+    case, output = _prepare_target_case(tmp_path)
+    native = case / "native"
+    manifest_path = native / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    node = next(iter(manifest["sink_files"]))
+    if missing == "receipt":
+        output.unlink()
+    else:
+        receipt_path = case / "designer-run.json"
+        receipt, = json.loads(receipt_path.read_bytes())
+        evidence = record_designer_evidence(native, manifest, receipt, receipt_path=receipt_path)
+        if missing == "empty-receipt":
+            evidence["sink_artifacts"][node] = ""
+            write_json(native / "designer-evidence.json", evidence)
+    if missing == "manifest":
+        manifest["sink_files"].clear()
+        write_json(manifest_path, manifest)
+    assert main(["demo", "compare", "--case", str(case), "--verbose"]) == 1
+    report = json.loads((case / "compare" / "acceptance.json").read_bytes())
+    detail, = report["blocker_details"]["native_sink_evidence_incomplete"]
+    assert f"Tool {node} DbFileOutput" in detail
+    assert ("manifest sink_files" if missing == "manifest" else output.name) in detail
+    if missing == "empty-receipt":
+        assert "empty native sink_artifacts receipt" in detail
+    assert detail in capsys.readouterr().err
 
 
 def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypatch, capsys):
