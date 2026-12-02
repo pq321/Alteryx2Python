@@ -13,7 +13,7 @@ def project_batch_schema(frame, fragment, replacements, order_changed):
     attrs = {"field", "selected", "type", "size", "rename", "forced", "description", "input"}
     entries = list(fields)
     if not entries or any(
-        row.tag != "SelectField" or not row.get("field") or set(row.attrib) - attrs or len(row)
+        row.tag != "SelectField" or "field" not in row.attrib or set(row.attrib) - attrs or len(row)
         or row.get("selected", "True").casefold() not in {"true", "false"}
         for row in entries
     ):
@@ -24,6 +24,7 @@ def project_batch_schema(frame, fragment, replacements, order_changed):
     selected = {name: row for name, row in fields.items() if row.get("selected", "True").casefold() == "true"}
     unknown = "*Unknown" in selected
     selected.pop("*Unknown", None)
+    # Schema Actions can emit an empty field placeholder when no fields match.
     selected = {name: row for name, row in selected.items() if name in frame}
     cast_only = order_changed is False and selected and all(
         row.get("forced", "False").casefold() == "true" and not row.get("rename") for row in selected.values()

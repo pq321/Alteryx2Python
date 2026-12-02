@@ -285,6 +285,9 @@ class SourceLinker:
                                       module == 'alteryx2python.generator.native_directory'
                                       and function.__name__ in {'directory_frame', '_windows_entries', '_portable_entries'}
                                   ) and not (
+                                      module == 'alteryx2python.runtime.app_config'
+                                      and function.__name__ in {'select_field_states', '_field_list'}
+                                  ) and not (
                                       module == 'alteryx2python.generator.native_fields'
                                       and function.__name__ == 'project_batch_schema'
                                   ) and not (

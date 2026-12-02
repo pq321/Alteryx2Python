@@ -1331,7 +1331,7 @@ class _IROptimizer:
             outgoing.setdefault(edge.source_node_id, []).append(edge)
 
         for node in list(self.workflow.nodes):
-            if node.tool_type != "Select" or node.metadata.get("batch_select_fields"):
+            if node.tool_type != "Select" or (node.metadata.get("batch_select_fields") or node.metadata.get("select_parameter")):
                 continue
             inc = incoming.get(node.node_id, [])
             outs = outgoing.get(node.node_id, [])
@@ -1420,6 +1420,9 @@ class _IROptimizer:
             if len(incoming.get(second.node_id, [])) != 1:
                 continue
             if _container_scope(first, by_id) != _container_scope(second, by_id):
+                continue
+
+            if first.metadata.get("select_parameter") or second.metadata.get("select_parameter"):
                 continue
 
             composed = _compose_select_configs(_norm_cfg(first), _norm_cfg(second))

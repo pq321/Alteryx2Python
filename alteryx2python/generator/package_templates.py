@@ -787,6 +787,8 @@ def render_io_utils_py(
 
 
             def resolve_input_path(config: dict, entry: dict) -> Path:
+                if producer := entry.get("generated_from_output"):
+                    return resolve_output_path(config, config["outputs"][producer])
                 input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
                 param_key = entry.get("parameter")
                 raw = str(config.get("parameters", {}).get(param_key) or entry["path"]) if param_key else str(entry["path"])
@@ -812,6 +814,10 @@ def render_io_utils_py(
                 use_wf_paths = bool(runtime.get("use_workflow_output_paths", False))
                 param_key = entry.get("parameter")
                 raw = str(config.get("parameters", {}).get(param_key) or entry["path"]) if param_key else str(entry["path"])
+                if param_key and "parameter_prefix" in entry:
+                    value = config.get("parameters", {}).get(param_key)
+                    if value:
+                        raw = entry["parameter_prefix"] + str(value) + entry["parameter_suffix"]
                 expected_suffix = entry.get("expected_suffix")
                 if param_key and expected_suffix and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Output file parameter {param_key!r} must have {expected_suffix} extension")
@@ -1555,11 +1561,14 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
                         if lowered not in {{"true", "false", "1", "0", "yes", "no", ""}}:
                             raise ValueError(f"Invalid boolean parameter: {{key}}")
                         val = lowered in {{"true", "1", "yes"}}
+                elif kind == "ListBox":
+                    if not isinstance(val, (str, list, tuple)):
+                        raise ValueError(f"Invalid field states: {{key}}")
                 else:
                     val = "" if val is None else str(val)
                     if kind == "Date" and val:
                         date.fromisoformat(val)
-                if meta.get("choices") and val not in meta["choices"]:
+                if kind != "ListBox" and meta.get("choices") and val not in meta["choices"]:
                     raise ValueError(f"Invalid choice for {{key}}: {{val!r}} not in {{meta['choices']!r}}")
                 # Expression actions compile to parameter references. Runtime text is data.
                 cleaned[key] = val

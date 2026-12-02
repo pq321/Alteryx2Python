@@ -10,7 +10,7 @@ from alteryx2python.expressions.ast import (
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
-from alteryx2python.runtime.app_config import _serialize, _wired_questions, prepare_workflow, question_manifest
+from alteryx2python.runtime.app_config import _serialize, _wired_questions, prepare_workflow, question_manifest, _action_destination, _destination
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,9 @@ def _alternate(question, value):
         return alternate
     if question.kind in BOOLEAN_QUESTIONS:
         return not value
+    if question.kind == 'ListBox':
+        return [field + ('=False' if state.casefold() == 'true' else '=True')
+                for field, _, state in (entry.rpartition('=') for entry in value)]
     if question.choices:
         return next((item for item in question.choices if item != value), value)
     if question.kind == 'Date':
@@ -84,19 +87,46 @@ def _merge(current, base, changed, name, original_value, alternate_value):
 
 
 def _is_formula_value_template(root, action, questions):
-    """Accept fixed expression text and templates containing one numeric answer."""
+    """Recognize native expression text composed from literals and scalar aliases."""
     if action.findtext("Mode") != "Expression" or not action.findtext("Destination", "").endswith("/@expression"):
         return False
-    template = parse_expression(action.findtext("Expression", ""))
-    if isinstance(template, LiteralExpression):
-        return isinstance(template.value, str)
-    if not (isinstance(template, BinaryExpression) and template.operator == "+"
-            and isinstance(template.left, LiteralExpression) and isinstance(template.left.value, str)
-            and isinstance(template.right, FunctionExpression) and template.right.name.casefold() == "tostring"
-            and len(template.right.args) == 1 and isinstance(template.right.args[0], FieldReference)):
-        return False
-    name = dict(_wired_questions(root, action)).get(template.right.args[0].name)
-    return any(question.name == name and question.kind == "NumericUpDown" for question in questions)
+    bindings = dict(_wired_questions(root, action))
+    by_name = {question.name: question for question in questions}
+
+    def supported(expr):
+        if isinstance(expr, LiteralExpression):
+            return isinstance(expr.value, str)
+        if isinstance(expr, BinaryExpression) and expr.operator == "+":
+            return supported(expr.left) and supported(expr.right)
+        if isinstance(expr, FunctionExpression) and expr.name.casefold() == "tostring" and len(expr.args) == 1:
+            expr = expr.args[0]
+        if not isinstance(expr, FieldReference):
+            return False
+        question = by_name.get(bindings.get(expr.name))
+        return question is not None and question.kind in {"NumericUpDown", "DropDown"}
+
+    return supported(parse_expression(action.findtext("Expression", "")))
+
+
+def _detour_condition(root, group, questions):
+    """Support a checkbox directly setting a Detour direction in two branches."""
+    wires = dict(_wired_questions(root, group))
+    if group.findtext("Expression", "").strip() != "[#1]" or not any(
+        q.name == wires.get("#1") and q.kind in BOOLEAN_QUESTIONS for q in questions
+    ):
+        return ()
+    pair = tuple(group.findall("True/Action") + group.findall("False/Action"))
+    if len(pair) != 2 or any(len(group.findall(f"{name}/Action")) != 1 for name in ("True", "False")):
+        return ()
+    paths = [_action_destination(root, action) for action in pair]
+    if paths[0] != paths[1] or not paths[0].endswith("/DetourRight/@value"):
+        return ()
+    for action, expected in zip(pair, ("True", "False")):
+        if (action.findtext("Type") != "UpdateValueFormula" or action.findtext("Mode") != "Expression"
+                or action.findtext("Expression", "").strip() not in {f'"{expected}"', f"'{expected}'"}
+                or str(action.find("Replace").get("value", "") if action.find("Replace") is not None else "").lower() == "true"):
+            return ()
+    return pair
 
 
 def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=None, bind_for_package=False):
@@ -106,16 +136,41 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
     answers = dict(answers or {})
     if actions is not None and dynamic_questions is not None:
         for question in questions:
-            if (question.kind == "ControlParam" and question.name in dynamic_questions
-                    and question.default in (None, "") and question.name not in answers
-                    and question.node_id not in answers and any(
-                        action.findtext("Type") == "UpdateValue"
-                        and action.findtext("Destination", "").endswith("/@expression")
-                        and question.name in {action.findtext("Variable"), *(name for _, name in _wired_questions(root, action))}
-                        for action in actions.iter("Action")
-                    )):
-                # Batch actions receive their real value from a control row.
-                answers[question.name] = 0
+            if (question.kind != "ControlParam" or question.name not in dynamic_questions
+                    or question.default not in (None, "") or question.name in answers or question.node_id in answers):
+                continue
+            for action in actions.iter("Action"):
+                if (action.findtext("Type") != "UpdateValue"
+                        or question.name not in {action.findtext("Variable"), *(name for _, name in _wired_questions(root, action))}):
+                    continue
+                path = _action_destination(root, action)
+                if not path.endswith(("/@expression", "/Expression")):
+                    continue
+                targets, attr = _destination(root, path)
+                if not targets:
+                    continue
+                expression = targets[0].get(attr, "") if attr else targets[0].text or ""
+                token = action.findtext("ReplaceText", "")
+                probe = "__control_value__"
+                if token and token in expression:
+                    # A representative value must stay inside the original AST
+                    # literal when a desk code or other text key is substituted.
+                    def contains_probe(value):
+                        if isinstance(value, LiteralExpression):
+                            return isinstance(value.value, str) and probe in value.value
+                        if isinstance(value, list):
+                            return any(contains_probe(item) for item in value)
+                        return is_dataclass(value) and any(contains_probe(getattr(value, field.name)) for field in fields(value))
+
+                    try:
+                        parsed = parse_expression(expression.replace(token, probe))
+                    except ValueError:
+                        parsed = None
+                    probe = probe if contains_probe(parsed) else 0
+                else:
+                    probe = 0
+                if question.name not in answers or probe == 0:
+                    answers[question.name] = probe
     prepared = prepare_workflow(workflow, answers, native_value_targets=True)
     from alteryx2python.runtime.variables import bind_workflow_variables
     bound = bind_workflow_variables(prepared, constants, preserve_formula_user_literals=bind_for_package)
@@ -129,10 +184,14 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
             for item in root.findall("Properties/Constants/Constant")
             if item.findtext("Namespace", "").casefold() == "question"
         }
+        detour_actions = set()
         for item in actions.iter():
             if item.tag == "Condition":
-                raise UnsupportedLowering("Conditional Actions require a structural parameter template")
-            if item.tag != "Action":
+                routed = _detour_condition(root, item, questions) if bind_for_package else ()
+                if not routed:
+                    raise UnsupportedLowering("Conditional Actions require a structural parameter template")
+                detour_actions.update(routed)
+            if item.tag != "Action" or item in detour_actions:
                 continue
             mode = item.findtext("Type")
             if mode == "UpdateValueFormula" and _is_formula_value_template(root, item, questions):
@@ -145,7 +204,7 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
                     raise UnsupportedLowering(f"AMP Action is missing Question constant declarations: {missing}")
                 has_formula_value_template = True
                 continue
-            if mode not in {"UpdateValue", "UpdateValueReplace", "UpdateInput", "UpdateOutput", "Dynamic"} or (
+            if mode not in {"UpdateValue", "UpdateValueReplace", "UpdateInput", "UpdateOutput", "UpdateSelect", "Dynamic"} or (
                 mode == "Dynamic" and "{{INPUT}}" in item.findtext("Expression", "")
                 and item.findtext("Expression", "").strip() != "{{INPUT}}"
             ):
@@ -155,7 +214,7 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
     for question in questions:
         if dynamic_questions is not None and question.name not in dynamic_questions:
             continue
-        if question.kind not in {'NumericUpDown', 'ControlParam'} | BOOLEAN_QUESTIONS | TEXT_QUESTIONS:
+        if question.kind not in {'NumericUpDown', 'ControlParam', 'ListBox'} | BOOLEAN_QUESTIONS | TEXT_QUESTIONS:
             raise UnsupportedLowering(f'Runtime question type needs a dedicated parameter template: {question.kind}')
         value = actual[question.name]
         if question.kind == "ControlParam" and isinstance(value, str):
@@ -198,6 +257,17 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
                     key = (node_id,path)
                     parsed = parse_expression(base)
                     expressions[key] = _merge(expressions.get(key,parsed), parsed, parse_expression(changed), question.name,value,alternate)
+                elif node.tool_type == 'Detour' and path == ('detour_right',) and question.kind in BOOLEAN_QUESTIONS:
+                    if base is not value or changed is not alternate:
+                        raise UnsupportedLowering('Detour actions must bind the complete DetourRight value')
+                    node.metadata['detour_parameter'] = question.name
+                    bindings.append({'node_id': node_id, 'path': list(path), 'name': question.name, 'kind': 'detour'})
+                elif (node.tool_type == 'Select' and len(path) == 3 and path[0] == 'select_fields'
+                      and path[2] == 'selected' and question.kind == 'ListBox' and bind_for_package):
+                    node.metadata['select_parameter'] = (question.name, question.choices)
+                    binding = {'node_id': node_id, 'path': ['select_fields'], 'name': question.name, 'kind': 'select'}
+                    if binding not in bindings:
+                        bindings.append(binding)
                 elif node.tool_type in {'ToolContainer', 'ControlContainer'} and path == ('disabled',) and question.kind in BOOLEAN_QUESTIONS:
                     if base is not value or changed is not alternate:
                         raise UnsupportedLowering('Container actions must bind the complete Disabled value')
@@ -210,9 +280,16 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
                         and selector == changed_selector and base_path == str(value)
                         and changed_path == str(alternate)
                     )
+                    binding = {'node_id': node_id, 'path': list(path), 'name': question.name, 'kind': 'file'}
                     if not workbook_only and (str(base) != str(value) or str(changed) != str(alternate)):
-                        raise UnsupportedLowering('File parameters must replace the complete configured path')
-                    bindings.append({'node_id': node_id, 'path': list(path), 'name': question.name, 'kind': 'file'})
+                        if (not bind_for_package or node.tool_type != 'DbFileOutput' or question.kind != 'Date' or not value
+                                or str(base).count(str(value)) != 1):
+                            raise UnsupportedLowering('File parameters must replace the complete configured path')
+                        before_date, after_date = str(base).split(str(value))
+                        if before_date + str(alternate) + after_date != changed:
+                            raise UnsupportedLowering('Date output Action requires a single date placeholder')
+                        binding.update(prefix=before_date, suffix=after_date)
+                    bindings.append(binding)
                 elif node.tool_type == 'DynamicInput' and path == ('input_configuration', 'file'):
                     if base != value or changed != alternate:
                         raise UnsupportedLowering(f'DynamicInput #{node_id} needs a complete template path binding')
@@ -273,13 +350,15 @@ def validation_lines(spec, name):
                 lines += [f'if {name} {operator} {spec[key]!r}:', f'    raise ValueError("Input outside {key}: {name}")']
     elif kind in BOOLEAN_QUESTIONS:
         lines += [f'if not isinstance({name}, bool):', f'    if str({name}).lower() not in ("true", "false", "1", "0", "yes", "no", ""):', f'        raise ValueError("Invalid boolean input: {name}")', f'    {name} = str({name}).lower() in ("true", "1", "yes")']
+    elif kind == 'ListBox':
+        pass  # The package projection validates the complete field-state answer.
     else:
         lines += [f'{name} = "" if {name} is None else str({name})']
         if kind == 'Date':
             lines += [f'if {name}:', f'    date.fromisoformat({name})']
     if spec['required']:
         lines += [f'if {name} is None or {name} == "":', f'    raise ValueError("Required input: {name}")']
-    if spec['choices']:
+    if spec['choices'] and kind != 'ListBox':
         lines += [f'if {name} not in {spec["choices"]!r}:', f'    raise ValueError("Invalid choice: {name}")']
     if spec.get('expression_text'):
         # XML Actions perform raw replacement, so escaping would change semantics.

@@ -1,0 +1,146 @@
+<?xml version='1.0' encoding='utf-8'?>
+<AlteryxDocument yxmdVer="2025.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MacroInput.MacroInput">
+        <Position x="50" y="170" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Name>Trades</Name>
+          <Abbrev>T</Abbrev>
+          <ShowFieldMap value="False" />
+          <UseFileInput value="False" />
+          <TextInput>
+            <Configuration>
+              <NumRows value="1" />
+              <Fields>
+                <Field name="Trade" />
+                <Field name="Region" />
+                <Field name="Notional" />
+                <Field name="Weight" />
+              </Fields>
+              <Data>
+                <r>
+                  <c>S4_TRADE_ZQ81</c>
+                  <c>EMEA</c>
+                  <c>800</c>
+                  <c>1</c>
+                </r>
+              </Data>
+            </Configuration>
+          </TextInput>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxMacroInput" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.Formula.Formula">
+        <Position x="250" y="186" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <FormulaFields>
+            <FormulaField field="ChildScope" size="48" type="V_WString" expression="&quot;%User.ScopeTag%&quot;" />
+            <FormulaField field="Amount" size="8" type="Double" expression="ToNumber([Notional])" />
+            <FormulaField field="WeightNum" size="8" type="Double" expression="ToNumber([Weight])" />
+          </FormulaFields>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxFormula" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.MacroOutput.MacroOutput">
+        <Position x="450" y="170" />
+      </GuiSettings>
+      <Properties>
+        <Configuration>
+          <Name>Normalized</Name>
+          <Abbrev>N</Abbrev>
+        </Configuration>
+        <Annotation DisplayMode="0">
+          <Name />
+          <DefaultAnnotationText />
+          <Left value="False" />
+        </Annotation>
+      </Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxMacroOutput" />
+    </Node>
+    <Node ToolID="100">
+      <GuiSettings Plugin="AlteryxGuiToolkit.Questions.Tab.Tab">
+        <Position x="0" y="0" />
+      </GuiSettings>
+      <Properties>
+        <Configuration />
+      </Properties>
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection>
+      <Origin ToolID="1" Connection="Output" />
+      <Destination ToolID="2" Connection="Input" />
+    </Connection>
+    <Connection>
+      <Origin ToolID="2" Connection="Output" />
+      <Destination ToolID="3" Connection="Input" />
+    </Connection>
+  </Connections>
+  <Properties>
+    <Memory default="True" />
+    <GlobalRecordLimit value="0" />
+    <TempFiles fileCollation="True" />
+    <RuntimeProperties>
+      <Actions />
+      <Questions>
+        <Question>
+          <Type>Tab</Type>
+          <Description>Macro Configuration</Description>
+          <Name>Macro Configuration</Name>
+          <ToolId value="100" />
+          <Questions>
+            <Question>
+              <Type>MacroInput</Type>
+              <Description>Trades</Description>
+              <Name>Trades</Name>
+              <ToolId value="1" />
+            </Question>
+            <Question>
+              <Type>MacroOutput</Type>
+              <Description>Normalized</Description>
+              <Name>Normalized</Name>
+              <ToolId value="3" />
+            </Question>
+          </Questions>
+        </Question>
+      </Questions>
+      <ModuleType>Macro</ModuleType>
+      <EnableEngine2 value="False" />
+      <MacroCustomHelp value="False" />
+      <MacroDynamicOutputFields value="False" />
+      <Wiz_CustomHelp value="False" />
+      <Wiz_CustomGraphic value="False" />
+      <MacroImageStd value="0" />
+      <MacroInputs />
+      <MacroOutputs />
+    </RuntimeProperties>
+    <RunWithE2 value="False" />
+    <Constants>
+      <Constant>
+        <Namespace>User</Namespace>
+        <Name>ScopeTag</Name>
+        <Value>DESK_NORMALIZATION</Value>
+        <IsNumeric value="False" />
+      </Constant>
+    </Constants>
+  </Properties>
+</AlteryxDocument>

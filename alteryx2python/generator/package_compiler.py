@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import inspect
 import json
@@ -137,6 +137,7 @@ class _CompiledOp:
     imports: set[str] = field(default_factory=set)
     can_inline_linear: bool = False
     guards: list[str] = field(default_factory=list)
+    detour_guarded: bool = False
     audit_label: str = ""
     audit_summary: str = ""
 
@@ -373,6 +374,19 @@ class _SubgraphEmitter:
         imps: set[str] = set()
         params_used: set[str] = set()
 
+        if kind == "Detour" and (route := node.metadata.get("detour_parameter")):
+            param = param_names[route]
+            return [
+                f"return (None, {frame}.copy()) if {param} else ({frame}.copy(), None)"
+            ], imps, {param}, [], False, {}
+
+        if kind == "DetourEnd" and self.detour_anchors:
+            args = ", ".join(arg_names.values())
+            return [
+                f"frames = [frame for frame in [{args}] if frame is not None]",
+                "return pd.concat(frames, ignore_index=True, sort=False) if frames else pd.DataFrame()",
+            ], imps, params_used, [], False, {}
+
         if kind == "Select":
             if selection := node.metadata.get("batch_select_fields"):
                 from alteryx2python.generator.native_fields import project_batch_schema
@@ -386,6 +400,30 @@ class _SubgraphEmitter:
             )
 
             fields_list = _normalize_select_fields(cfg)
+            if selection := node.metadata.get("select_parameter"):
+                from alteryx2python.runtime.app_config import select_field_states
+
+                control, choices = selection
+                param = param_names[control]
+                parse_states = self.linker.function(select_field_states)
+                out_kinds: dict[str, str] = {}
+                lines = [f"states = {parse_states}({param}, {choices!r})", "columns = {}"]
+                explicit = [field["source"] for field in fields_list if field["source"] != "*Unknown"]
+                for field in fields_list:
+                    src, dst = field["source"], field["rename"]
+                    chosen = f"states.get({src!r}, {field['selected']!r})"
+                    lines.append(f"if {chosen}:")
+                    if src == "*Unknown":
+                        lines.append(f"    for name in {frame}.columns:")
+                        lines.append(f"        if name not in {explicit!r}:")
+                        lines.append(f"            columns[name] = {frame}[name].copy()")
+                    else:
+                        lines[-1] = f"if {src!r} in {frame}.columns and {chosen}:"
+                        cast, kind_tag = self._native_cast_expr(f"{frame}[{src!r}]", field["dtype"], field.get("size"))
+                        lines.append(f"    columns[{dst!r}] = {cast}.copy()")
+                        out_kinds[dst] = kind_tag or in_kinds.get(src, "any")
+                lines.append(f"return pd.DataFrame(columns, index={frame}.index)")
+                return lines, imps, {param}, [], False, out_kinds
             unknown = any(f["source"] == "*Unknown" and f["selected"] for f in fields_list)
             selected = [f for f in fields_list if f["selected"] and f["source"] != "*Unknown"]
             explicit_sources = [f["source"] for f in fields_list if f["source"] != "*Unknown"]
@@ -1534,6 +1572,7 @@ class _SubgraphEmitter:
 
         # Track whether pipeline needs io_utils imports
         used_io_helpers: set[str] = set()
+        self.detour_guards = self._detour_guards(param_names)
         sink_keys: list[str] = []
 
         for node_id in order:
@@ -1618,6 +1657,8 @@ class _SubgraphEmitter:
                     self.needs_email = True
 
                 guards = self._build_guards(node, by_id, var_by_anchor, param_names, container_guards)
+                if (in_edges[0].source_node_id, in_edges[0].source_anchor) in self.detour_anchors:
+                    guards.append(f"{src_var} is not None")
                 if "False" not in guards:
                     sink_keys.append(out_key)
                 tool_lbl = f"{node.tool_type} #{node.source_tool_id or node_id}"
@@ -1745,6 +1786,7 @@ class _SubgraphEmitter:
                 imports=imps,
                 can_inline_linear=can_inline and not guards and len(arg_names) == 1 and len(eff_outputs) == 1,
                 guards=guards,
+                detour_guarded=node_id in self.detour_guards,
                 audit_label=audit_lbl,
                 audit_summary=audit_sum,
             )
@@ -2032,6 +2074,23 @@ class _SubgraphEmitter:
             parent = container.config.get("container_id") or container.config.get("normalized", {}).get("container_id")
         return found
 
+    def _detour_guards(self, param_names):
+        from alteryx2python.runtime.scheduling import detour_exclusions
+
+        routes = {node.node_id: node.metadata["detour_parameter"] for node in self.workflow.nodes
+                  if "detour_parameter" in node.metadata}
+        self.detour_anchors = {(node, anchor) for node in routes for anchor in ("Left", "Right")}
+        guards = {}
+        for node_id, parameter in routes.items():
+            for right in (False, True):
+                nodes = [replace(node, config={"detour_right": right}) if node.node_id == node_id else node
+                         for node in self.workflow.nodes]
+                _, skipped = detour_exclusions(nodes, self.workflow.edges, dynamic_detours=routes.keys() - {node_id})
+                check = f"params[{param_names[parameter]!r}]"
+                for target in skipped:
+                    guards.setdefault(target, []).append(f"not {check}" if right else check)
+        return guards
+
     def _build_guards(
         self,
         node: NodeIR,
@@ -2044,7 +2103,7 @@ class _SubgraphEmitter:
         conds = ["False" if g is None else f"not {var_by_anchor[g]}.empty" for g in guards]
         for gp in self._guard_params(node, by_id, param_names):
             conds.append(f'not params[{gp!r}]')
-        return conds
+        return [*conds, *self.detour_guards.get(node.node_id, ())]
 
     def _emit_grouped_stages(
         self,
@@ -2247,20 +2306,28 @@ class _SubgraphEmitter:
             if op.output_vars:
                 fallback_src = next(iter(op.input_vars.values()), None)
                 for v in op.output_vars:
-                    lines.append(f"        {v} = {fallback_src}.iloc[:0].copy()" if fallback_src else f"        {v} = pd.DataFrame()")
+                    if op.detour_guarded or op.tool_type == "Detour":
+                        lines.append(f"        {v} = None")
+                    else:
+                        lines.append(f"        {v} = {fallback_src}.iloc[:0].copy()" if fallback_src else f"        {v} = pd.DataFrame()")
         return lines
 
     def _trace_lines(self, node_id, anchors, variables) -> list[str]:
         if not self.debug_trace or not anchors:
             return []
         frames = dict(zip(anchors, variables))
-        return [
-            "    if trace_hook is not None:",
-            *(f"        trace_hook({node_id!r}, {anchor!r}, {variable})"
-              for anchor, variable in frames.items()),
-            *(f"        trace_hook({caller!r}, {output!r}, {frames[anchor]})"
-              for anchor, caller, output in self.trace_anchor_aliases.get(node_id, ()) if anchor in frames),
-        ]
+        callbacks = [(node_id, anchor, variable) for anchor, variable in frames.items()]
+        callbacks.extend((caller, output, frames[anchor])
+                         for anchor, caller, output in self.trace_anchor_aliases.get(node_id, ()) if anchor in frames)
+        lines = ["    if trace_hook is not None:"]
+        for owner, anchor, variable in callbacks:
+            if (node_id, anchor) in self.detour_anchors:
+                lines.append(f"        if {variable} is not None:")
+                lines.append(f"            trace_hook({owner!r}, {anchor!r}, {variable})")
+            else:
+                lines.append(f"        trace_hook({owner!r}, {anchor!r}, {variable})")
+        return lines
+
 
 
 class ModularPackageGenerator:

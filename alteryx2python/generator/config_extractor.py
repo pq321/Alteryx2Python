@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import io
 import json
 import math
+import ntpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import tomllib
@@ -339,11 +340,14 @@ def extract_config(
         }
 
     file_param_by_node: dict[str, str] = {}
+    file_template_by_node = {}
     dynamic_template_params: dict[str, str] = {}
     for binding in opt.parameter_bindings:
         parameter = spec.python_param_names.get(binding.get("name"))
         if parameter and binding.get("kind") == "file":
             file_param_by_node[str(binding["node_id"])] = parameter
+            if "prefix" in binding:
+                file_template_by_node[str(binding["node_id"])] = (binding["prefix"], binding["suffix"])
         elif parameter and binding.get("kind") == "dynamic_template":
             dynamic_template_params[str(binding["node_id"])] = parameter
 
@@ -371,6 +375,29 @@ def extract_config(
     used_inputs: set[str] = set()
     used_outputs: set[str] = set()
     used_refs: set[str] = set()
+
+    from alteryx2python.runtime.scheduling import scheduling_dependencies
+
+    required = {}
+    for predecessor, successor in scheduling_dependencies(workflow.nodes, workflow.edges):
+        required.setdefault(successor, set()).add(predecessor)
+
+    def ordered_predecessors(node_id):
+        pending = list(required.get(node_id, ()))
+        seen = set()
+        while pending:
+            ancestor = pending.pop()
+            if ancestor not in seen:
+                seen.add(ancestor)
+                pending.extend(required.get(ancestor, ()))
+        return seen
+
+    def configured_file(node):
+        cfg = node.config.get("normalized", node.config)
+        path = str(cfg.get("file", ""))
+        if not path or "|||" in path or node.node_id in file_param_by_node:
+            return None
+        return ntpath.normcase(ntpath.join(str(cfg.get("base_dir") or ""), path))
 
     # 3. Extract I/O & Reference nodes
     for node in workflow.nodes:
@@ -650,6 +677,8 @@ def extract_config(
             if node.node_id in file_param_by_node:
                 out_entry["parameter"] = file_param_by_node[node.node_id]
                 out_entry["expected_suffix"] = suffix
+                if template := file_template_by_node.get(node.node_id):
+                    out_entry["parameter_prefix"], out_entry["parameter_suffix"] = template
             spec.outputs[key] = out_entry
 
         elif kind == "PortfolioComposerRender":
@@ -716,6 +745,20 @@ def extract_config(
                 )
 
     # 4. Extract Workflow Events into [[events.hooks]]
+    outputs_by_path = {}
+    nodes_by_id = {node.node_id: node for node in workflow.nodes}
+    for node_id in spec.output_key_by_node:
+        node = nodes_by_id[node_id]
+        if node.tool_type == "DbFileOutput" and (path := configured_file(node)):
+            outputs_by_path.setdefault(path, []).append(node_id)
+    for node_id, key in spec.input_key_by_node.items():
+        node = nodes_by_id[node_id]
+        if node.tool_type != "DbFileInput" or not (path := configured_file(node)):
+            continue
+        producers = outputs_by_path.get(path, [])
+        if len(producers) == 1 and producers[0] in ordered_predecessors(node_id):
+            spec.inputs[key]["generated_from_output"] = spec.output_key_by_node[producers[0]]
+
     if source_wf.source_xml:
         try:
             raw_events = bind_logging_events(workflow_events(source_wf.source_xml), log_event_ids)

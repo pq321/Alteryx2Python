@@ -224,7 +224,20 @@ def _field_list(value):
     return [item.strip() for item in next(csv.reader([text], delimiter=delimiter)) if item.strip()]
 
 
-def _select_action_answers(root, questions, answers):
+def select_field_states(answer, choices=()):
+    """Parse the complete set of field states in a multi-select App answer."""
+    states = {}
+    for entry in _field_list(answer):
+        field, separator, state = entry.rpartition("=")
+        if not separator or not field or field in states or state.casefold() not in {"true", "false"}:
+            raise ValueError(f"Invalid UpdateSelect field state: {entry!r}")
+        states[field] = state.casefold() == "true"
+    if choices and set(states) != set(choices):
+        raise ValueError("UpdateSelect requires a state for every ListBox field")
+    return states
+
+
+def _select_action_answers(root, questions, answers, *, native_value_targets):
     """Validate the state pairs sent by a ListBox wired to UpdateSelect."""
     bound = {}
     by_name = {question.name: question for question in questions}
@@ -233,18 +246,14 @@ def _select_action_answers(root, questions, answers):
             continue
         name = _value(action, "Variable") or _wired_question(root, action)
         question = by_name.get(name)
+        native_select = _value(action, "SelectTool") and question is not None and question.kind == "ListBox"
+        if not native_value_targets and not native_select:
+            continue
         if question is None or question.kind != "ListBox" or question.list_format is not None:
             raise ToolUnavailableError("UpdateSelect requires a multi-select ListBox that sends field state pairs")
         value = answers.get(name, answers.get(question.node_id, question.default))
-        states = {}
         entries = _field_list(value)
-        for entry in entries:
-            field, separator, state = entry.rpartition("=")
-            if not separator or not field or state.casefold() not in {"true", "false"} or field in states:
-                raise ValueError(f"Invalid UpdateSelect field state: {entry!r}")
-            states[field] = state
-        if question.choices and set(states) != set(question.choices):
-            raise ValueError(f"UpdateSelect requires a state for every ListBox field: {name}")
+        select_field_states(entries, question.choices)
         bound[name] = entries
     return bound
 
@@ -256,7 +265,7 @@ def bind_answers(root, answers=None, *, native_value_targets=False):
     unknown = set(answers) - names
     if unknown:
         raise ValueError(f"Unknown question answers: {sorted(unknown)}")
-    select_answers = _select_action_answers(root, questions, answers) if native_value_targets else {}
+    select_answers = _select_action_answers(root, questions, answers, native_value_targets=native_value_targets)
     values = {
         q.name: select_answers[q.name] if q.name in select_answers
         else _typed(q, answers.get(q.name, answers.get(q.node_id, q.default)))

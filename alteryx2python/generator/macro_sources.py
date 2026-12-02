@@ -51,7 +51,7 @@ def resolve_macro_path(raw, base, embedded=()):
     roots = _SCAN_MACRO_ROOTS.get()
     path = Path(raw.replace("\\", "/") if roots is not None else raw)
     if roots is not None and (
-        not raw or (PureWindowsPath(raw).drive and not path.is_absolute())
+        path.suffix.lower() != ".yxmc" or (PureWindowsPath(raw).drive and not path.is_absolute())
     ):
         return None
     if path.is_absolute():
@@ -129,3 +129,16 @@ def collect_macro_sources(workflow):
                 Path(str(config.get("base_dir", Path(workflow.source_file).parent))),
             )
     return sources, missing
+
+
+def fingerprint_macro_sources(workflow):
+    """Compare package and loose definitions by the contents of resolved dependencies."""
+    import hashlib
+
+    try:
+        sources, missing = collect_macro_sources(workflow)
+    except (OSError, ValueError, ET.ParseError):
+        return None
+    if missing:
+        return None
+    return tuple(hashlib.sha256(source.encode("utf-8")).hexdigest() for source in sources.values())

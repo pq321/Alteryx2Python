@@ -106,7 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
     portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
     portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")
     portfolio.add_argument("--output-dir", type=Path, required=True, help="New directory for portfolio reports")
-    portfolio.add_argument("--jobs", type=int, default=4, help="Concurrent source scans (default: 4)")
+    portfolio.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent source scans (default: 4)")
     portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
                            help="Additional directory for local shared macros")
     portfolio.set_defaults(func=_scan_portfolio_command)

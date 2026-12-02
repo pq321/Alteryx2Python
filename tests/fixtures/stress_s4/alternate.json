@@ -1,0 +1,17 @@
+{
+  "parameters": {
+    "as_of": "2026-12-01",
+    "region": "APAC",
+    "materiality": 50000,
+    "summary": true,
+    "rule": "HAIRCUT",
+    "columns": [
+      "Trade=False",
+      "Region=True",
+      "AsOf=True",
+      "Exposure=True",
+      "DeskTag=False",
+      "Route=True"
+    ]
+  }
+}
