@@ -548,6 +548,8 @@ def _format_inspect_summary(report: dict[str, Any]) -> str:
         for issue in issues[:3]:
             location = issue.get("node_id")
             reason = issue.get("reason") or issue.get("message") or issue.get("code", "see audit.json")
+            if not issue.get("reason") and not issue.get("message") and issue.get("field"):
+                reason = f'{reason} ({issue["field"]})'
             reason = " ".join(reason.split())
             lines.append(f'  {f"Node {location}: " if location else ""}{reason[:160]}')
     lines.extend((f'Inspect report: {report["inspect_report"]}', f'Audit report: {report["audit_report"]}'))

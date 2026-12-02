@@ -17,11 +17,11 @@ from alteryx2python.generator.python_generator import PythonGenerator
 from alteryx2python.generator.readable import read_phase_one
 from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
-from alteryx2python.runtime.app_config import _typed, bind_answers, configure_workflow, question_manifest
+from alteryx2python.runtime.app_config import _typed, bind_answers, compile_workflow, configure_workflow, question_manifest
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import _target_ancestor_node_ids, _topological_order, run_workflow_graph
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
-from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
+from alteryx2python.runtime.variables import TOKEN, resolve_variable_tokens, workflow_variables
 from alteryx2python.tools.delivery import XLSX_PROFILE
 from alteryx2python.tools.blobinput import blob_input_options
 from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_list_options
@@ -225,24 +225,52 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
     return entries
 
 
-def _target_path_snapshot(workflow, predecessors, edge, as_of):
+def _target_path_snapshot(workflow, predecessors, edge, as_of, answers=None):
     from .browse_everywhere import _capture_debug_package
 
     # The slice shares the staged file bindings but cannot run workflow lifecycle events.
+    source = Path(workflow.source_file)
     root = ET.fromstring(workflow.source_xml)
+    question_vars = {}
+    if answers is not None:
+        bound_workflow = XmlWorkflowParser().parse_xml(workflow.source_xml, source)
+        root, bound_values = compile_workflow(root, answers)
+        bound_workflow.metadata["answers"] = bound_values
+        question_vars = {
+            key: value for key, value in workflow_variables(bound_workflow).items()
+            if key.startswith("Question.")
+        }
     events = root.find("Properties/Events")
     if events is not None:
         root.find("Properties").remove(events)
+    keep = set(predecessors)
+    for node in root.iter("Node"):
+        if any(child.get("ToolID") in predecessors for child in node.iter("Node")):
+            keep.add(node.get("ToolID"))
     for parent in root.iter():
-        for node in parent.findall("Node"):
-            if node.get("ToolID") not in predecessors:
+        for node in list(parent.findall("Node")):
+            if node.get("ToolID") not in keep:
                 parent.remove(node)
     connections = root.find("Connections")
     if connections is not None:
-        for connection in connections.findall("Connection"):
-            if any(connection.find(tag).get("ToolID") not in predecessors for tag in ("Origin", "Destination")):
+        for connection in list(connections.findall("Connection")):
+            if any(connection.find(tag).get("ToolID") not in keep for tag in ("Origin", "Destination")):
                 connections.remove(connection)
-    source = Path(workflow.source_file)
+    if question_vars:
+        def _replace_question(match):
+            key = match.group(1).title() + "." + match.group(2)
+            return str(question_vars[key]) if key in question_vars else match.group(0)
+
+        for node in root.iter("Node"):
+            config = node.find("Properties/Configuration")
+            if config is None:
+                continue
+            for elem in config.iter():
+                if elem.text and "%" in elem.text:
+                    elem.text = TOKEN.sub(_replace_question, elem.text)
+                for attr_key, attr_val in list(elem.attrib.items()):
+                    if "%" in attr_val:
+                        elem.attrib[attr_key] = TOKEN.sub(_replace_question, attr_val)
     sliced = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), source)
     checkpoint = {"node_id": edge.source_node_id, "anchor": edge.source_anchor}
     result = _capture_debug_package(source, sliced, [checkpoint], as_of=as_of)
@@ -262,8 +290,6 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
     }
     if not selected:
         return {}
-    if target_backend and answers is not None:
-        raise ValueError("Direct target Dynamic Input preflight requires a workflow without App answers")
     configured, _ = configure_workflow(document, answers) if answers is not None else (document, {})
     configured_nodes = {node.get("ToolID"): node for node in configured.iter("Node")}
     elements = {node.get("ToolID"): node for node in document.iter("Node")}
@@ -296,7 +322,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
         if unsupported:
             raise ValueError(f"Dynamic Input {node_id} file-list preflight has no adapter for: {', '.join(sorted(unsupported))}")
         if target_backend:
-            snapshot = _target_path_snapshot(current, predecessors, edge, as_of)
+            snapshot = _target_path_snapshot(current, predecessors, edge, as_of, answers=answers)
             columns = snapshot["columns"] if snapshot else []
             if field not in columns:
                 raise ValueError(f"Dynamic Input {node_id} preflight could not read path field {field!r}")
@@ -328,13 +354,16 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
         raw, _, sheet = reference.partition("|||")
         template_consumer = {**consumer, "field": "Input Data Source Template"}
         source = source_dir / raw
+        template_error = None
         try:
             source = source.resolve()
             has_template = source.is_file()
+            if has_template:
+                with source.open("rb"):
+                    pass
         except OSError as error:
-            issue = PathAccessError("Read Dynamic Input template", source, error, consumers=[template_consumer])
-            record_path_issue(staged.parent, issue.issue)
-            raise issue from error
+            has_template = False
+            template_error = error
         if has_template:
             if str(source) in entries:
                 template = _stage_input(staged.parent, source_dir, reference, entries, False, consumer=template_consumer)
@@ -344,6 +373,10 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
             template_origin = str(source)
         else:
             available = next((path for path in frozen.values() if Path(path.partition("|||")[0]).is_file()), None)
+            if template_error is not None and (available is None or action != "Path"):
+                issue = PathAccessError("Read Dynamic Input template", source, template_error, consumers=[template_consumer])
+                record_path_issue(staged.parent, issue.issue)
+                raise issue from template_error
             if available is None:
                 issue = PathAccessError("Read Dynamic Input template", source, "No accessible template or runtime source file",
                                         consumers=[template_consumer])
