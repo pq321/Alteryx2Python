@@ -184,6 +184,11 @@ def _normalize_excel_mixed_columns(frame: pd.DataFrame) -> pd.DataFrame:
         series = frame.iloc[:, col_idx]
         if series.dtype != object:
             continue
+        if pd.api.types.infer_dtype(series, skipna=True) in {
+            "integer", "floating", "mixed-integer-float", "decimal", "complex", "boolean",
+            "string", "bytes", "datetime", "datetime64", "date", "time", "timedelta", "timedelta64", "empty",
+        }:
+            continue
         families = set()
         for item in series:
             if item is None or isinstance(item, _ExcelError) or pd.isna(item):
@@ -202,61 +207,279 @@ def _normalize_excel_mixed_columns(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def _iter_ooxml_rows(sheet, skiprows, start, stop):
-    from openpyxl.worksheet._reader import VALUE_TAG, WorkSheetParser
+def _ooxml_batches(parser, stream, items):
+    from xml.parsers.expat import ExpatError
 
-    class ValueParser(WorkSheetParser):
-        def parse_cell(self, element):
-            cell = super().parse_cell(element)
-            if cell["data_type"] == "n" and cell["value"] == 0 and element.findtext(VALUE_TAG) == "-0":
-                cell["value"] = -0.0
-            return cell
+    try:
+        while chunk := stream.read(128 * 1024):
+            parser.Parse(chunk, False)
+            yield from items
+            items.clear()
+        parser.Parse(b"", True)
+        yield from items
+    except ExpatError as exc:
+        raise ValueError(f"Invalid XML in {stream.name}: {exc}") from exc
 
-    book = sheet.parent
-    next_row = skiprows + 1
-    with sheet._get_source() as source:
-        parser = ValueParser(source, sheet._shared_strings, data_only=True, epoch=book.epoch,
-                             date_formats=book._date_formats, timedelta_formats=book._timedelta_formats)
-        for index, row in parser.parse():
-            if index >= next_row:
-                yield from (() for _ in range(next_row, index))
-                yield sheet._get_row(row, start + 1, stop)
-                next_row = index + 1
+
+def _ooxml_shared_strings(archive, member, *, unescape=False):
+    from xml.parsers.expat import ParserCreate
+
+    parser = ParserCreate(namespace_separator="}")
+    parser.buffer_text = True
+    entries = []
+    parts = []
+    text_tag = phonetic_tag = string_tag = ""
+    in_phonetic = False
+
+    def start(tag, attrs):
+        nonlocal in_phonetic
+        if tag == text_tag and not in_phonetic:
+            parser.CharacterDataHandler = parts.append
+        elif tag == phonetic_tag:
+            in_phonetic = True
+
+    def end(tag):
+        nonlocal in_phonetic
+        if tag == text_tag:
+            parser.CharacterDataHandler = None
+        elif tag == phonetic_tag:
+            in_phonetic = False
+        elif tag == string_tag:
+            value = "".join(parts)
+            entries.append(value.replace("x005F_", "") if unescape else value)
+            parts.clear()
+
+    def root(tag, attrs):
+        nonlocal text_tag, phonetic_tag, string_tag
+        prefix = tag[:tag.rfind("}") + 1]
+        text_tag, phonetic_tag, string_tag = prefix + "t", prefix + "rPh", prefix + "si"
+        parser.StartElementHandler = start
+
+    parser.StartElementHandler = root
+    parser.EndElementHandler = end
+    with archive.open(member) as stream:
+        return list(_ooxml_batches(parser, stream, entries))
+
+
+def _iter_ooxml_cells(archive, member, *, first_row=1, last_row=None, start=0, stop=None,
+                      formulas=False):
+    """Yield physical rows and populated cells without relying on worksheet dimensions."""
+    from xml.parsers.expat import ParserCreate
+
+    from openpyxl.utils.cell import column_index_from_string
+
+    parser = ParserCreate(namespace_separator="}")
+    parser.buffer_text = True
+    rows = []
+    columns = {}
+    row_index = 0
+    col_index = -1
+    last_value_col = -1
+    row = None
+    cell_type = style = value = formula = None
+    selected = in_inline = in_phonetic = False
+    text = []
+    append_text = text.append
+    row_tag = cell_tag = value_tag = formula_tag = inline_tag = text_tag = phonetic_tag = ""
+
+    def start_tag(tag, attrs):
+        nonlocal row_index, col_index, last_value_col, row, cell_type, style, value, formula
+        nonlocal selected, in_inline, in_phonetic
+        if tag == cell_tag:
+            if row is None:
+                return
+            ref = attrs.get("r")
+            if ref:
+                letters = ref.rstrip("0123456789")
+                col_index = columns.get(letters)
+                if col_index is None:
+                    col_index = column_index_from_string(letters) - 1
+                    columns[letters] = col_index
+            else:
+                col_index = (last_value_col if formulas else col_index) + 1
+            selected = col_index >= start and (stop is None or col_index < stop)
+            if selected:
+                cell_type = attrs.get("t", "n")
+                style = attrs.get("s")
+                value = formula = None
+        elif tag == row_tag:
+            number = attrs.get("r")
+            if number is None or (formulas and not number.isdigit()):
+                row_index += 1
+            else:
+                try:
+                    row_index = int(number)
+                except ValueError:
+                    # The input reader accepts integral row numbers from older producers.
+                    parsed = float(number)
+                    if not parsed.is_integer():
+                        raise ValueError(f"{number} is not a valid row number") from None
+                    row_index = int(parsed)
+            col_index = -1
+            last_value_col = -1
+            if row_index >= first_row and (last_row is None or row_index <= last_row):
+                row = []
+            elif last_row is not None and row_index > last_row and not rows:
+                rows.append((row_index, []))
+        elif selected:
+            if (tag == value_tag and cell_type != "inlineStr") or (tag == formula_tag and formulas):
+                text.clear()
+                parser.CharacterDataHandler = append_text
+            elif tag == inline_tag:
+                in_inline = True
+                text.clear()
+            elif in_inline:
+                if tag == text_tag and not in_phonetic:
+                    parser.CharacterDataHandler = append_text
+                elif tag == phonetic_tag:
+                    in_phonetic = True
+
+    def end_tag(tag):
+        nonlocal row, last_value_col, selected, in_inline, in_phonetic, value, formula
+        if tag == cell_tag:
+            if selected:
+                if value is not None or formula is not None:
+                    row.append((col_index, cell_type, style, value, formula))
+                    if formulas and col_index > last_value_col:
+                        last_value_col = col_index
+                selected = False
+        elif tag == row_tag:
+            if row is not None:
+                rows.append((row_index, row))
+                row = None
+        elif selected:
+            if tag == value_tag and cell_type != "inlineStr":
+                parser.CharacterDataHandler = None
+                if text:
+                    value = "".join(text)
+            elif tag == formula_tag and formulas:
+                parser.CharacterDataHandler = None
+                formula = "".join(text)
+            elif tag == inline_tag:
+                in_inline = False
+                if cell_type == "inlineStr":
+                    value = "".join(text)
+            elif in_inline:
+                if tag == text_tag:
+                    parser.CharacterDataHandler = None
+                elif tag == phonetic_tag:
+                    in_phonetic = False
+
+    def root(tag, attrs):
+        nonlocal row_tag, cell_tag, value_tag, formula_tag, inline_tag, text_tag, phonetic_tag
+        prefix = tag[:tag.rfind("}") + 1]
+        row_tag, cell_tag, value_tag, formula_tag, inline_tag, text_tag, phonetic_tag = (
+            prefix + name for name in ("row", "c", "v", "f", "is", "t", "rPh")
+        )
+        parser.StartElementHandler = start_tag
+
+    parser.StartElementHandler = root
+    parser.EndElementHandler = end_tag
+    with archive.open(member) as stream:
+        for number, cells in _ooxml_batches(parser, stream, rows):
+            yield number, cells
+            if last_row is not None and number >= last_row:
+                break
 
 
 def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
     from datetime import datetime, time
-    from itertools import islice
-    from openpyxl import load_workbook
-    from openpyxl.utils.datetime import MAC_EPOCH
+    from warnings import warn
+
+    from openpyxl.reader.excel import ExcelReader, SHARED_STRINGS
+    from openpyxl.styles.numbers import BUILTIN_FORMATS, BUILTIN_FORMATS_MAX_SIZE
+    from openpyxl.styles.stylesheet import apply_stylesheet
+    from openpyxl.utils.datetime import MAC_EPOCH, from_excel, from_ISO8601
 
     with Path(path).open("rb") as stream:
-        workbook = load_workbook(stream, read_only=True, data_only=True)
-        try:
+        reader = ExcelReader(stream, read_only=True, data_only=True, keep_links=False, keep_vba=False)
+        with reader.archive as archive:
+            reader.read_manifest()
+            reader.read_workbook()
+            members = set(reader.valid_files)
+            worksheets = {
+                sheet.name: rel.target for sheet, rel in reader.parser.find_sheets()
+                if rel.target in members and "chartsheet" not in rel.Type
+            }
             try:
-                sheet = workbook.worksheets[sheet_name] if isinstance(sheet_name, int) else workbook[sheet_name]
+                member = list(worksheets.values())[sheet_name] if isinstance(sheet_name, int) else worksheets[sheet_name]
             except (KeyError, IndexError) as exc:
                 raise ValueError(f"Worksheet named {sheet_name!r} not found") from exc
-            uses_mac_epoch = workbook.epoch == MAC_EPOCH
+            workbook = reader.wb
+            apply_stylesheet(archive, workbook)
+            epoch = workbook.epoch
+            dates = {str(style_id) for style_id in workbook._date_formats}
+            elapsed = {str(style_id) for style_id in workbook._timedelta_formats}
+            calendar = set()
+            if epoch == MAC_EPOCH:
+                for style_id, cell_style in enumerate(workbook._cell_styles):
+                    fmt_id = cell_style.numFmtId
+                    code = (BUILTIN_FORMATS.get(fmt_id, "") if fmt_id < BUILTIN_FORMATS_MAX_SIZE
+                            else workbook._number_formats[fmt_id - BUILTIN_FORMATS_MAX_SIZE])
+                    if excel_calendar_format(code):
+                        calendar.add(str(style_id))
+            shared_part = reader.package.find(SHARED_STRINGS)
+            shared = _ooxml_shared_strings(archive, shared_part.PartName[1:], unescape=True) if shared_part else []
             rows = []
             error_columns = set()
             width = (stop - start) if stop is not None else 0
             pending = 0
             row_limit = None if limit is None else limit + int(header == 0)
-            cells = _iter_ooxml_rows(sheet, skiprows, start, stop)
-            for row in islice(cells, row_limit):
+            if row_limit is not None and row_limit < 0:
+                raise ValueError("Excel row limit must be nonnegative")
+            next_row = skiprows + 1
+            last_row = None if row_limit is None else skiprows + row_limit
+            physical_rows = _iter_ooxml_cells(
+                archive, member, first_row=next_row, last_row=last_row, start=start, stop=stop,
+            ) if row_limit != 0 else ()
+            for number, cells in physical_rows:
+                if number < next_row:
+                    continue
+                gap = number - next_row
+                if last_row is not None:
+                    gap = min(gap, last_row - next_row + 1)
+                if gap and header == 0 and not rows and not pending:
+                    rows.append([])
+                    gap -= 1
+                pending += gap
+                if last_row is not None and number > last_row:
+                    break
+                next_row = number + 1
                 values = []
-                for index, cell in enumerate(row):
-                    value = cell.value
-                    if cell.data_type == "e" and value is not None:
+                for index, kind, style, value, _ in cells:
+                    index -= start
+                    style = style or "0"
+                    if len(style) > 1 and (style[0] == "0" or style != style.strip()):
+                        style = str(int(style))
+                    if kind == "n":
+                        value = (float(value) if value == "-0" or "." in value or "e" in value or "E" in value
+                                 else int(value))
+                        if style in dates:
+                            try:
+                                value = from_excel(value, epoch, timedelta=style in elapsed)
+                            except (OverflowError, ValueError):
+                                warn(f"Cell at row {number}, column {index + start + 1} has an invalid date serial.",
+                                     stacklevel=2)
+                                value, kind = "#VALUE!", "e"
+                    elif kind == "s":
+                        value = shared[int(value)]
+                    elif kind == "b":
+                        value = bool(int(value))
+                    elif kind == "d":
+                        value = from_ISO8601(value)
+                    if kind == "e":
                         value = _ExcelError(value)
                         error_columns.add(index)
-                    elif uses_mac_epoch and isinstance(value, time) and excel_calendar_format(cell.number_format):
+                    elif calendar and style in calendar and isinstance(value, time):
                         # A calendar-formatted serial zero belongs to the first day of the 1904 epoch.
                         value = datetime.combine(MAC_EPOCH.date(), value)
-                    values.append(value)
-                while values and values[-1] is None:
-                    values.pop()
+                    if value is not None:
+                        if index < len(values):
+                            values[index] = value
+                        else:
+                            if index > len(values):
+                                values.extend([None] * (index - len(values)))
+                            values.append(value)
                 width = max(width, len(values))
                 if values or (header == 0 and not rows and not pending):
                     rows.extend([] for _ in range(pending))
@@ -264,13 +487,14 @@ def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
                     pending = 0
                 else:
                     pending += 1
-        finally:
-            workbook.close()
     labels = rows.pop(0) if header == 0 and rows else []
     if stop is not None and limit is not None:
         rows.extend([] for _ in range(limit - len(rows)))
     columns = fill_excel_blank_headers(range(width), labels) if header == 0 else range(width)
-    frame = pd.DataFrame([row + [None] * (width - len(row)) for row in rows], columns=columns, dtype=object)
+    frame = pd.DataFrame(
+        [row if len(row) == width else row + [None] * (width - len(row)) for row in rows],
+        columns=columns, dtype=object,
+    )
     return frame, error_columns
 
 

@@ -1,8 +1,6 @@
 """Fast streaming OOXML (.xlsx/.xlsm) content hasher and structured diff engine.
 
-Uses stdlib ``zipfile`` + C-accelerated ``xml.etree.ElementTree.iterparse`` for ~2.5x+ faster
-single-pass hashing and streaming cell comparison on large (100k-500k row) corporate workbooks without
-requiring third-party accelerator binaries.
+Streams worksheet values with stdlib ZIP and Expat parsing.
 """
 from __future__ import annotations
 
@@ -10,10 +8,12 @@ from collections import Counter
 import codecs
 import csv
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 import hashlib
 from io import StringIO
 from itertools import zip_longest
 import json
+from json.encoder import encode_basestring
 import math
 from pathlib import Path
 import posixpath
@@ -24,12 +24,12 @@ from zipfile import ZipFile
 
 from alteryx2python.parity.snapshot import encode_value
 from alteryx2python.tools.csv_input import detect_legacy_encoding, protect_quoted_empty_fields
+from alteryx2python.tools.dbfileinput import _iter_ooxml_cells, _ooxml_shared_strings
 from alteryx2python.tools.table_files import excel_calendar_format, excel_number_format_tokens
 
 _BUILTIN_DATE_FMTS = frozenset({14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47})
 _BUILTIN_TIME_FMTS = frozenset({18, 19, 20, 21, 45, 47})
 _DATE_FMT_TOKEN = re.compile(r"[ymdhs]")
-_CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _EXCEL_EPOCH_1900 = datetime(1899, 12, 30)
 _EXCEL_EPOCH_1904 = datetime(1904, 1, 1)
 _NUMERIC_DIFFS = {"numeric_roundoff", "numeric_string_roundoff"}
@@ -42,13 +42,6 @@ _PADDED_NUMBER = re.compile(r"[+-]?0[0-9]")
 
 def _is_date_format_code(code: str | None) -> bool:
     return bool(code and _DATE_FMT_TOKEN.search(excel_number_format_tokens(code)))
-
-
-def _col_to_index(letters: str) -> int:
-    index = 0
-    for ch in letters.upper():
-        index = index * 26 + (ord(ch) - 64)
-    return index - 1
 
 
 def _index_to_col(index: int) -> str:
@@ -90,10 +83,13 @@ def _parse_iso_temporal(raw: str) -> datetime | date | time | str:
 
 
 def _parse_number(raw: str) -> int | float:
+    if raw != "-0" and len(raw) < 309 and "." not in raw and "e" not in raw and "E" not in raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
     num = float(raw)
-    if raw == "-0":
-        return num
-    if math.isfinite(num) and num.is_integer() and "." not in raw and "e" not in raw.lower():
+    if raw != "-0" and math.isfinite(num) and num.is_integer() and "." not in raw and "e" not in raw.lower():
         return int(raw)
     return num
 
@@ -171,41 +167,8 @@ def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, 
                 break
 
     # 3. Shared strings
-    shared_strings: list[str] = []
-    if "xl/sharedStrings.xml" in names:
-        with archive.open("xl/sharedStrings.xml") as stream:
-            in_rph = False
-            chunks: list[str] = []
-            for event, elem in ET.iterparse(stream, events=("start", "end")):
-                tag = _local(elem.tag)
-                if event == "start":
-                    if tag == "rPh":
-                        in_rph = True
-                    elif tag == "si":
-                        chunks = []
-                else:
-                    if tag == "rPh":
-                        in_rph = False
-                    elif tag == "t" and not in_rph:
-                        chunks.append(elem.text or "")
-                    elif tag == "si":
-                        shared_strings.append("".join(chunks))
-                        elem.clear()
-
+    shared_strings = _ooxml_shared_strings(archive, "xl/sharedStrings.xml") if "xl/sharedStrings.xml" in names else []
     return sheets, epoch_1904, date_styles, shared_strings
-
-
-def _col_index_from_ref(ref: str) -> int:
-    index = 0
-    for ch in ref:
-        code = ord(ch)
-        if 65 <= code <= 90:
-            index = index * 26 + (code - 64)
-        elif 97 <= code <= 122:
-            index = index * 26 + (code - 96)
-        else:
-            break
-    return index - 1
 
 
 def _iter_sheet_rows(
@@ -215,123 +178,55 @@ def _iter_sheet_rows(
     epoch_1904: bool,
     date_styles: list[str | None],
     shared_strings: list[str],
-) -> Iterator[tuple[int, list[tuple[str, Any] | None]]]:
-    """Stream non-trailing rows as ``(1-based row_number, trimmed_cells)``."""
-    with archive.open(member) as stream:
-        expected_row = 1
-        n_styles = len(date_styles)
-        n_strings = len(shared_strings)
-        ns: str | None = None
-        row_tag = c_tag = v_tag = f_tag = is_tag = t_tag = ""
-        col_cache: dict[str, int] = {}
-        for _, elem in ET.iterparse(stream, events=("end",)):
-            tag = elem.tag
-            if ns is None:
-                ns = tag[: tag.rfind("}") + 1] if "}" in tag else ""
-                row_tag = ns + "row"
-                c_tag = ns + "c"
-                v_tag = ns + "v"
-                f_tag = ns + "f"
-                is_tag = ns + "is"
-                t_tag = ns + "t"
-            if tag != row_tag:
-                continue
-            r_attr = elem.attrib.get("r")
-            current_row_num = int(r_attr) if r_attr and r_attr.isdigit() else expected_row
-            while expected_row < current_row_num:
-                yield expected_row, []
-                expected_row += 1
-
-            dense: list[tuple[str, Any] | None] = []
-            max_col = -1
-            for cell_el in elem:
-                if cell_el.tag != c_tag:
-                    continue
-                attrib = cell_el.attrib
-                ref = attrib.get("r")
-                if ref:
-                    # Extract column letters prefix with memoized lookup
-                    i = 0
-                    while i < len(ref) and ref[i] >= "A":
-                        i += 1
-                    col_key = ref[:i]
-                    col_idx = col_cache.get(col_key)
-                    if col_idx is None:
-                        col_idx = _col_index_from_ref(col_key)
-                        col_cache[col_key] = col_idx
+    compare: bool = False,
+) -> Iterator[tuple[int, list[tuple[str, Any] | None], int]]:
+    """Stream dense rows and, for diffs, the numeric distinctions Python equality ignores."""
+    expected_row = 1
+    styles = {str(index): kind for index, kind in enumerate(date_styles) if kind}
+    n_strings = len(shared_strings)
+    for number, cells in _iter_ooxml_cells(archive, member, formulas=True):
+        while expected_row < number:
+            yield expected_row, [], 0
+            expected_row += 1
+        dense: list[tuple[str, Any] | None] = []
+        numeric_repr = 0
+        for index, kind, style, raw, formula in cells:
+            parsed = None
+            if raw is not None:
+                if kind == "n" or kind not in {"s", "inlineStr", "str", "b", "e", "d"}:
+                    value = _parse_number(raw)
+                    style = style or "0"
+                    if len(style) > 1 and style[0] == "0" and style.isdigit():
+                        style = style.lstrip("0") or "0"
+                    temporal_style = styles.get(style)
+                    if temporal_style and math.isfinite(value):
+                        parsed = ("d", _excel_serial_to_temporal(float(value), epoch_1904, temporal_style))
+                    else:
+                        parsed = ("n", value)
+                        if compare and type(value) is float:
+                            flags = 2 if value == 0 and raw.lstrip().startswith("-") else 1
+                            numeric_repr |= flags << (index * 2)
+                elif kind == "s":
+                    string_index = int(raw)
+                    parsed = ("s", shared_strings[string_index] if 0 <= string_index < n_strings else "")
+                elif kind in {"inlineStr", "str"}:
+                    parsed = ("s", raw)
+                elif kind == "b":
+                    parsed = ("b", raw in {"1", "true"})
+                elif kind == "e":
+                    parsed = ("e", raw)
                 else:
-                    col_idx = max_col + 1
-                cell_type = attrib.get("t")
-                style_raw = attrib.get("s", "0")
-                temporal_style = None
-                if style_raw and style_raw.isdigit():
-                    s_i = int(style_raw)
-                    temporal_style = date_styles[s_i] if s_i < n_styles else None
-
-                formula_text = None
-                val_text = None
-                inline_text: str | None = None
-                for child in cell_el:
-                    ch_tag = child.tag
-                    if ch_tag == v_tag:
-                        val_text = child.text
-                    elif ch_tag == f_tag:
-                        formula_text = child.text or ""
-                    elif ch_tag == is_tag:
-                        if len(child) == 1 and child[0].tag == t_tag:
-                            inline_text = child[0].text or ""
-                        else:
-                            inline_text = "".join(
-                                sub.text or "" for sub in [
-                                    *child.findall(t_tag), *child.findall(f"{ns}r/{t_tag}"),
-                                ]
-                            )
-
-                parsed: tuple[str, Any] | None = None
-                if cell_type == "s":
-                    if val_text is not None:
-                        s_idx = int(val_text)
-                        parsed = ("s", shared_strings[s_idx] if 0 <= s_idx < n_strings else "")
-                elif cell_type == "inlineStr":
-                    if inline_text is not None:
-                        parsed = ("s", inline_text)
-                elif cell_type == "str":
-                    if val_text is not None:
-                        parsed = ("s", val_text)
-                elif cell_type == "b":
-                    if val_text is not None:
-                        parsed = ("b", val_text in {"1", "true"})
-                elif cell_type == "e":
-                    if val_text is not None:
-                        parsed = ("e", val_text)
-                elif cell_type == "d":
-                    if val_text is not None:
-                        parsed = ("d", _parse_iso_temporal(val_text))
-                elif val_text is not None:
-                    num = _parse_number(val_text)
-                    if temporal_style and math.isfinite(float(num)):
-                        parsed = ("d", _excel_serial_to_temporal(float(num), epoch_1904, temporal_style))
-                    else:
-                        parsed = ("n", num)
-                if formula_text is not None:
-                    parsed = ("f", ("=" + formula_text, parsed)) if parsed is not None else ("f", "=" + formula_text)
-
-                if parsed is not None:
-                    if col_idx == len(dense):
-                        dense.append(parsed)
-                    elif col_idx > len(dense):
-                        dense.extend([None] * (col_idx - len(dense)))
-                        dense.append(parsed)
-                    else:
-                        dense[col_idx] = parsed
-                    if col_idx > max_col:
-                        max_col = col_idx
-
-            while dense and dense[-1] is None:
-                dense.pop()
-            yield current_row_num, dense
-            expected_row = current_row_num + 1
-            elem.clear()
+                    parsed = ("d", _parse_iso_temporal(raw))
+            if formula is not None:
+                parsed = ("f", ("=" + formula, parsed)) if parsed is not None else ("f", "=" + formula)
+            if index < len(dense):
+                dense[index] = parsed
+            else:
+                if index > len(dense):
+                    dense.extend([None] * (index - len(dense)))
+                dense.append(parsed)
+        yield number, dense, numeric_repr
+        expected_row = number + 1
 
 
 def _fast_encode_value(value: Any) -> dict[str, Any]:
@@ -351,18 +246,43 @@ def _fast_encode_value(value: Any) -> dict[str, Any]:
     return encode_value(value)
 
 
+@lru_cache(maxsize=4096)
+def _string_digest_token(kind: str, value: str) -> str:
+    return f'["{kind}", {{"kind": "string", "value": {encode_basestring(value)}}}]'
+
+
+def _cell_digest_token(cell: tuple[str, Any] | None) -> str:
+    # Use exactly the separators, escaping and value tags of the original JSON digest.
+    if cell is None:
+        return "null"
+    kind, value = cell
+    value_type = type(value)
+    if value_type is int:
+        return f'["{kind}", {{"kind": "int", "value": "{value}"}}]'
+    if value_type is float:
+        token = value.hex()
+        return f'["{kind}", {{"kind": "float", "value": "{token}"}}]'
+    if value_type is str:
+        if len(value) < 128:
+            return _string_digest_token(kind, value)
+        return f'["{kind}", {{"kind": "string", "value": {encode_basestring(value)}}}]'
+    if value_type is bool:
+        token = "true" if value else "false"
+        return f'["{kind}", {{"kind": "bool", "value": {token}}}]'
+    return json.dumps([kind, _fast_encode_value(value)], ensure_ascii=False)
+
+
 def fast_workbook_digest(path: Path) -> str:
     """Compute a deterministic streaming SHA-256 of worksheet cell content (ignoring ZIP/label metadata)."""
     digest = hashlib.sha256()
     dumps = json.dumps
-    fast_enc = _fast_encode_value
     with ZipFile(path, "r") as archive:
         sheets, epoch_1904, date_styles, shared_strings = _load_workbook_meta(archive)
         for title, member in sheets:
             digest.update(dumps(["SHEET", title], ensure_ascii=False).encode("utf-8"))
             digest.update(b"\n")
             pending_empty = 0
-            for _, row in _iter_sheet_rows(
+            for _, row, _ in _iter_sheet_rows(
                 archive, member, epoch_1904=epoch_1904, date_styles=date_styles, shared_strings=shared_strings
             ):
                 if not row:
@@ -371,9 +291,8 @@ def fast_workbook_digest(path: Path) -> str:
                 if pending_empty:
                     digest.update(f"EMPTY:{pending_empty}\n".encode("utf-8"))
                     pending_empty = 0
-                encoded = [[cell[0], fast_enc(cell[1])] if cell is not None else None for cell in row]
-                digest.update(dumps(encoded, ensure_ascii=False).encode("utf-8"))
-                digest.update(b"\n")
+                encoded = ", ".join(map(_cell_digest_token, row))
+                digest.update(f"[{encoded}]\n".encode("utf-8"))
         if path.suffix.lower() == ".xlsm" and "xl/vbaProject.bin" in archive.namelist():
             digest.update(b"VBA:")
             digest.update(hashlib.sha256(archive.read("xl/vbaProject.bin")).digest())
@@ -503,8 +422,8 @@ def diff_workbooks(
         samples: list[dict[str, Any]] = []
 
         for (title, m_exp), (_, m_act) in zip(s_exp, s_act):
-            it_exp = _iter_sheet_rows(z_exp, m_exp, epoch_1904=e1904_exp, date_styles=ds_exp, shared_strings=ss_exp)
-            it_act = _iter_sheet_rows(z_act, m_act, epoch_1904=e1904_act, date_styles=ds_act, shared_strings=ss_act)
+            it_exp = _iter_sheet_rows(z_exp, m_exp, epoch_1904=e1904_exp, date_styles=ds_exp, shared_strings=ss_exp, compare=True)
+            it_act = _iter_sheet_rows(z_act, m_act, epoch_1904=e1904_act, date_styles=ds_act, shared_strings=ss_act, compare=True)
 
             exp_nonempty_last = 0
             act_nonempty_last = 0
@@ -541,8 +460,11 @@ def diff_workbooks(
                                 "python": headers_act,
                             })
                     continue
+                repr_match = (item_e[2] if item_e else 0) == (item_a[2] if item_a else 0)
+                if repr_match and row_e == row_a:
+                    continue
                 for c_idx, (ce, ca) in enumerate(zip_longest(row_e, row_a)):
-                    if _same_cell(ce, ca):
+                    if (repr_match and ce == ca) or _same_cell(ce, ca):
                         continue
                     sheet_diff_cells += 1
                     col_name = (

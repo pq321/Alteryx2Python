@@ -1,6 +1,7 @@
 """Compare recorded Designer sink outputs with standalone target packages."""
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 import json
@@ -135,13 +136,6 @@ def _compare_file(native, target, *, native_digest_cache: dict[Path, str] | None
     suffix = native.suffix.lower()
     if suffix == ".yxdb":
         return read_yxdb(native) == read_yxdb(target)
-    if suffix in OFFICE_CONTENT_SUFFIXES:
-        cache = native_digest_cache if native_digest_cache is not None else {}
-        expected = cache.get(native)
-        if expected is None:
-            expected = content_stable_hash(native)
-            cache[native] = expected
-        return expected == content_stable_hash(target)
     if native_digest_cache is not None and native in native_digest_cache:
         return native_digest_cache[native] == sink_digest(target)
     expected = sink_digest(native)
@@ -186,6 +180,44 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     }
 
 
+def _run_logged_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, verbose):
+    started = perf_counter()
+    _vprint(verbose, f"[{2 if level == 0 else 3}/4] Compiling and running -O{level}"
+                     f" standalone package (timeout={timeout}s)...")
+    try:
+        target = _run_target(
+            workflow, destination, manifest, runtime, level=level, as_of=as_of, timeout=timeout,
+        )
+    except (ValueError, RuntimeError, OSError, KeyError, ExpressionError, subprocess.TimeoutExpired) as error:
+        _vprint(verbose, f"  -O{level} failed after {perf_counter() - started:.1f}s: {type(error).__name__}: {error}")
+        return {"status": "blocked", "failure": {"type": type(error).__name__, "message": str(error)}}
+
+    _vprint(verbose, f"  -O{level} finished in {perf_counter() - started:.1f}s"
+                     f" (status={target['status']}, rc={target['returncode']})")
+    if verbose and target["status"] != "success":
+        stderr_path = destination / f"o{level}" / "stderr.log"
+        _vprint(verbose, f"  -O{level} stderr log: {stderr_path}")
+        if tail := _stderr_tail(stderr_path):
+            _vprint(verbose, tail)
+    return target
+
+
+def _office_digest_batch(native, paths, cached_native):
+    """Keep each file's failure attached to its receipt and share byte-identical digests."""
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        expected = executor.submit(content_stable_hash, native) if cached_native is None else None
+        raw = {path: executor.submit(file_hash, path) for path in paths}
+        by_bytes = {}
+        content = {}
+        for path, result in raw.items():
+            if result.exception() is None:
+                key = (path.suffix.lower(), result.result())
+                if key not in by_bytes:
+                    by_bytes[key] = executor.submit(content_stable_hash, path)
+                content[path] = by_bytes[key]
+    return expected, raw, content
+
+
 def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False):
     """Compare both optimizations with attested native final sinks."""
     started = perf_counter()
@@ -227,28 +259,15 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         runtime["output_node_seeds"] = {
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()
         }
-        for step_index, level in ((2, 0), (3, 2)):
-            t0 = perf_counter()
-            _vprint(verbose, f"[{step_index}/4] Compiling and running -O{level} standalone package (timeout={timeout}s)...")
-            try:
-                target_res = _run_target(
-                    workflow, destination, manifest, runtime, level=level, as_of=report["as_of"], timeout=timeout,
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            runs = {
+                f"o{level}": executor.submit(
+                    _run_logged_target, workflow, destination, manifest, runtime,
+                    level=level, as_of=report["as_of"], timeout=timeout, verbose=verbose,
                 )
-                report["targets"][f"o{level}"] = target_res
-                elapsed = perf_counter() - t0
-                stderr_path = destination / f"o{level}" / "stderr.log"
-                _vprint(verbose, f"  -O{level} finished in {elapsed:.1f}s (status={target_res['status']}, rc={target_res['returncode']})")
-                if target_res["status"] != "success":
-                    tail = _stderr_tail(stderr_path)
-                    _vprint(verbose, f"  -O{level} stderr log: {stderr_path}")
-                    if tail:
-                        _vprint(verbose, tail)
-            except (ValueError, RuntimeError, OSError, KeyError, ExpressionError, subprocess.TimeoutExpired) as error:
-                elapsed = perf_counter() - t0
-                report["targets"][f"o{level}"] = {
-                    "status": "blocked", "failure": {"type": type(error).__name__, "message": str(error)},
-                }
-                _vprint(verbose, f"  -O{level} failed after {elapsed:.1f}s: {type(error).__name__}: {error}")
+                for level in (0, 2)
+            }
+            report["targets"] = {key: run.result() for key, run in runs.items()}
         _vprint(verbose, "[4/4] Comparing target outputs against Designer outputs...")
         from alteryx2python.comparison.fast_xlsx import describe_file_difference
 
@@ -266,23 +285,42 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             }
             diff_by_digest: dict[str, dict] = {}
             target_content_digests: dict[str, str] = {}
+            is_office = native_path.suffix.lower() in OFFICE_CONTENT_SUFFIXES
+            output_paths = {
+                key: destination / key / "outputs" / filename
+                for key, target in report["targets"].items()
+                if (filename := target.get("files", {}).get(node))
+            }
+            expected_hash = None
+            raw_hashes = {}
+            content_hashes = {}
+            if is_office:
+                candidates = [
+                    path for key, path in output_paths.items()
+                    if report["targets"][key]["status"] == "success" and path.is_file()
+                ]
+                if candidates:
+                    hash_start = perf_counter()
+                    expected_hash, raw_hashes, content_hashes = _office_digest_batch(
+                        native_path, candidates, native_digest_cache.get(native_path),
+                    )
+                    _vprint(verbose, f"  Tool {node} workbook digests ({perf_counter() - hash_start:.1f}s)")
             for key, target in report["targets"].items():
-                filename = target.get("files", {}).get(node)
-                path = destination / key / "outputs" / filename if filename else None
+                path = output_paths.get(key)
                 status = "incomplete"
                 cmp_t0 = perf_counter()
                 try:
                     target_entry: dict[str, object] = {"status": status}
                     if path and path.is_file():
                         target_entry["path"] = str(path)
-                        target_entry["sha256"] = file_hash(path)
+                        target_entry["sha256"] = raw_hashes[path].result() if path in raw_hashes else file_hash(path)
                     if target["status"] == "success" and path and path.is_file():
-                        if native_path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
+                        if is_office:
                             expected_digest = native_digest_cache.get(native_path)
                             if expected_digest is None:
-                                expected_digest = content_stable_hash(native_path)
+                                expected_digest = expected_hash.result() if expected_hash else content_stable_hash(native_path)
                                 native_digest_cache[native_path] = expected_digest
-                            actual_digest = content_stable_hash(path)
+                            actual_digest = content_hashes[path].result() if path in content_hashes else content_stable_hash(path)
                             target_entry["content_sha256"] = actual_digest
                             target_content_digests[key] = actual_digest
                             matched = expected_digest == actual_digest

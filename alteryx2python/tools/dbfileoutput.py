@@ -169,6 +169,154 @@ def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[s
     write_delimited_frame(path, output_frame, *delimited_output_options(config))
 
 
+class _BulkExcelUnsupported(Exception):
+    """Use the general Excel writer for values outside the bulk serializer."""
+
+
+def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
+    """Write a new workbook, returning false when it needs the general serializer."""
+    from datetime import date, datetime, time, timedelta
+    from tempfile import TemporaryDirectory
+    from xml.sax.saxutils import quoteattr
+    from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, IllegalCharacterError
+    from openpyxl.utils.cell import get_column_letter
+    from openpyxl.utils.datetime import to_excel
+    from openpyxl.workbook.child import INVALID_TITLE_REGEX
+
+    if not sheet or INVALID_TITLE_REGEX.search(sheet) or len(sheet) > 31:
+        return False
+
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pkg = "http://schemas.openxmlformats.org/package/2006"
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+    parts = {
+        "[Content_Types].xml": (
+            f'<Types xmlns="{pkg}/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/xl/workbook.xml" ContentType="{mime}.sheet.main+xml"/>'
+            f'<Override PartName="/xl/styles.xml" ContentType="{mime}.styles+xml"/>'
+            f'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{mime}.worksheet+xml"/>'
+            '</Types>'
+        ),
+        "_rels/.rels": (
+            f'<Relationships xmlns="{pkg}/relationships">'
+            f'<Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/>'
+            '</Relationships>'
+        ),
+        "xl/workbook.xml": (
+            f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>'
+            f'<sheet name={quoteattr(sheet)} sheetId="1" r:id="rId1"/>'
+            '</sheets></workbook>'
+        ),
+        "xl/_rels/workbook.xml.rels": (
+            f'<Relationships xmlns="{pkg}/relationships">'
+            f'<Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/>'
+            f'<Relationship Id="rId2" Type="{rel}/styles" Target="styles.xml"/>'
+            '</Relationships>'
+        ),
+        "xl/styles.xml": (
+            f'<styleSheet xmlns="{main}">'
+            '<numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/>'
+            '<numFmt numFmtId="165" formatCode="yyyy-mm-dd h:mm:ss"/></numFmts>'
+            '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+            '<fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="6">'
+            + "".join(f'<xf numFmtId="{num_fmt}" fontId="0" fillId="0" borderId="0" xfId="0"'
+                      + (' applyNumberFormat="1"/>' if num_fmt else '/>')
+                      for num_fmt in (0, 1, 164, 165, 21, 46))
+            + '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/>'
+              '</cellStyles></styleSheet>'
+        ),
+    }
+    prefixes = [f'<c r="{get_column_letter(i)}' for i in range(1, len(frame.columns) + 1)]
+    illegal_character = ILLEGAL_CHARACTERS_RE.search
+
+    def escape_text(value):
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
+
+    def inline(value):
+        if illegal_character(value):
+            raise IllegalCharacterError(f"{value} cannot be used in worksheets.")
+        space = ' xml:space="preserve"' if value != value.strip() else ""
+        return f'" t="inlineStr"><is><t{space}>{escape_text(value)}</t></is></c>'
+
+    def cell_xml(value):
+        kind = type(value)
+        if kind is str:
+            return inline(value.replace("\r\n", "\n")[:32767])
+        if kind is int:
+            number = str(value) if -(2**53) <= value <= 2**53 else "%.16g" % value
+            style = ' s="1"' if native_integer_style else ""
+            return f'"{style} t="n"><v>{number}</v></c>'
+        if kind is float:
+            if math.isinf(value):
+                return inline(str(value))
+            number = "%.16g" % value
+            if number == "-0" or float(number) != value:
+                number = repr(value)
+            return f'" t="n"><v>{number}</v></c>'
+        if kind is bool:
+            return '" t="b"><v>1</v></c>' if value else '" t="b"><v>0</v></c>'
+        if isinstance(value, _ExcelError):
+            return f'" t="e"><v>{escape_text(value[:32767])}</v></c>'
+        if isinstance(value, str):
+            return inline(value.replace("\r\n", "\n")[:32767])
+        if isinstance(value, (date, time, timedelta)):
+            if getattr(value, "tzinfo", None) is not None:
+                raise TypeError("Excel does not support timezones in datetimes. "
+                                "The tzinfo in the datetime/time object must be set to None.")
+            if isinstance(value, datetime):
+                style = 3
+            elif isinstance(value, date):
+                style = 2
+            else:
+                style = 4 if isinstance(value, time) else 5
+            return f'" s="{style}" t="n"><v>{to_excel(value):.16g}</v></c>'
+        raise _BulkExcelUnsupported()
+
+    def append_row(row, index):
+        number = str(index)
+        chunk.append(f'<row r="{number}">')
+        for prefix, value in zip(prefixes, row):
+            if value is not None:
+                chunk.extend((prefix, number, cell_xml(value)))
+        chunk.append("</row>")
+
+    try:
+        with TemporaryDirectory(dir=path.parent) as temporary:
+            scratch = Path(temporary) / path.name
+            with ZipFile(scratch, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+                for name, xml in parts.items():
+                    # Stable ZIP timestamps let compare share a digest between identical target files.
+                    archive.writestr(ZipInfo(name), xml, compress_type=ZIP_DEFLATED, compresslevel=1)
+                with archive.open("xl/worksheets/sheet1.xml", "w") as stream:
+                    chunk = [f'<worksheet xmlns="{main}"><sheetData>']
+                    if header and prefixes:
+                        append_row(frame.columns, 1)
+                    columns = [
+                        series.astype(object).where(series.notna(), None).tolist()
+                        for _, series in frame.items()
+                    ]
+                    for index, row in enumerate(zip(*columns), 1 + int(header)):
+                        append_row(row, index)
+                        if len(chunk) >= 24_000:
+                            stream.write("".join(chunk).encode("utf-8"))
+                            chunk.clear()
+                    chunk.append("</sheetData></worksheet>")
+                    stream.write("".join(chunk).encode("utf-8"))
+            scratch.replace(path)
+    except _BulkExcelUnsupported:
+        return False
+    return True
+
+
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
                mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
                native_integer_style=False):
@@ -224,6 +372,8 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
         with ZipFile(template) as archive:
             keep_vba = "xl/vbaProject.bin" in archive.namelist()
     use_write_only = template is None and not cell_range and len(frame) >= 5000
+    if use_write_only and not macro_enabled and _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
+        return
     if template is not None:
         book = load_workbook(template, keep_vba=keep_vba)
     elif use_write_only:
