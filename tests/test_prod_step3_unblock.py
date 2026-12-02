@@ -105,7 +105,7 @@ def test_prod_step3_with_dynamic_copy_shared_xlsm_and_migrated_log(tmp_path, mon
     workflow, template, filename, blob, delays, workbook_sinks, sheets = _prod_workflow(tmp_path, program)
 
     assert main(["demo", "inspect", str(workflow), "--output-dir", str(tmp_path / "inspection")]) == 0
-    inspection, = (tmp_path / "inspection").glob("inspect-*")
+    inspection = tmp_path / "inspection" / "Confirm-Suppression-PROD"
     audit = json.loads((inspection / "audit.json").read_bytes())
     assert audit["phase_two"]["status"] == "compiled"
     assert not [issue for issue in audit["inventory"] if issue.get("node_id") in delays
@@ -151,6 +151,10 @@ def test_prod_step3_with_dynamic_copy_shared_xlsm_and_migrated_log(tmp_path, mon
     report = _read_acceptance(case)
     assert report["status"] == expected_status, report
     assert rc == (0 if expected_status == "match" else 1)
+    summary = (case / "compare" / "comparison-summary.md").read_text(encoding="utf-8")
+    if expected_status == "mismatch":
+        assert summary.count("### Sample differing cells") == 1
+        assert summary.count(f"Same shared workbook diff as Tool {workbook_sinks[0]}") == len(workbook_sinks)
     assert report["notes"]["migrated_log_events"] == ["0"]
     assert len(hashes) == 2 and set(hashes.values()) == {1}
     assert len(diffs) == (1 if expected_status == "mismatch" else 0)

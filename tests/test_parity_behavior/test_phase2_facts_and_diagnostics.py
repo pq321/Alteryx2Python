@@ -247,7 +247,11 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(
         if os.name != "nt" or not tmp_path.drive.endswith(":"):
             pytest.skip("requires Windows loopback SMB")
         share = Path(f"//localhost/{tmp_path.drive[0]}$/", *tmp_path.parts[1:])
-        if not share.is_dir():
+        try:
+            accessible = share.is_dir()
+        except PermissionError:
+            accessible = False
+        if not accessible:
             pytest.skip("Windows loopback SMB share is unavailable")
         expected_parent = share / "Migration Cases"
         inspect.extend(["--output-dir", str(expected_parent)])
@@ -526,7 +530,7 @@ def test_profile_reuses_answers_defaults_to_fast_and_migrates_logging_on_enter(t
 
     # Second run with empty stdin proves saved profile is reused without re-prompting, and --probes opts in!
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    assert session.designer(prepare_only=True, probes=True) == 0
+    assert session.designer(prepare_only=True, probes=True, archive=True) == 0
     capsys.readouterr()
     latest = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
     rerun_case = Path(latest["case"])

@@ -19,7 +19,7 @@ def _prepare_target_case(tmp_path):
     builder.connect(stamp, sink)
     workflow = tmp_path / "workflow.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
-    case = tmp_path / "case"
+    case = tmp_path / "inspect-f385910fc44c" / "case"
     prepare_migration(workflow, case, include_probes=False, target_backend=True)
     native = case / "native"
     manifest = verify_manifest(native)
@@ -47,6 +47,7 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert main(["demo", "compare", "--case", str(case)]) == 0
     report_ref = json.loads((case / "presentation-result.json").read_bytes())["report"]
     report_path = case / report_ref
+    assert report_path == case / "compare" / "acceptance.json"
     report = json.loads(report_path.read_bytes())
     assert report["status"] == "match"
     assert {target["status"] for target in report["targets"].values()} == {"success"}
@@ -66,6 +67,7 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 2
     assert main(["demo", "compare", "--case", str(case)]) == 2
     assert "Native sink artifacts changed after capture" in capsys.readouterr().out
+    assert json.loads(report_path.read_bytes()) == report
 
 
 def test_target_dynamic_input_uses_the_same_frozen_files(tmp_path, monkeypatch):

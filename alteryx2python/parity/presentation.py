@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
+from datetime import datetime
 from html import escape
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from urllib.parse import quote
 import warnings
@@ -35,6 +40,8 @@ def add_parser(subparsers, handler):
     inspect.add_argument("workflow", nargs="?")
     inspect.add_argument("--output-dir", type=Path, metavar="PATH",
                          help="Parent directory for this inspection and its migration case")
+    inspect.add_argument("--archive", action="store_true",
+                         help="Create a timestamped inspection if the workflow folder already exists")
     designer = steps.add_parser("designer", help="Stage the inspected workflow and run it in Designer")
     designer.add_argument("--answers", type=Path)
     designer.add_argument("--log-event", action="append", default=[], metavar="ID")
@@ -57,7 +64,7 @@ def add_parser(subparsers, handler):
     designer.add_argument("--reprompt", action="store_true",
                           help="Re-enter App answers and logging event choices instead of reusing the saved profile")
     designer.add_argument("--archive", action="store_true",
-                          help="Use a uniquely named case folder even for the first run")
+                          help="Use a timestamped case folder even for the first run")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
     designer.add_argument("-v", "--verbose", action="store_true", help="Print step-by-step diagnostic progress")
     compare = steps.add_parser("compare", help="Compare Designer output with the standalone target")
@@ -72,7 +79,7 @@ def add_parser(subparsers, handler):
     compare.add_argument("--skip-amp-probes", action="store_true",
                          help="Skip AMP node probes and compare final outputs directly")
     compare.add_argument("--archive", action="store_true",
-                         help="Keep prior delivery/ folders (creating delivery-2, etc.) instead of updating delivery/ in place")
+                         help="Use a timestamped compare folder or keep prior legacy delivery folders")
     compare.add_argument("--timeout", type=int, default=600, metavar="SECONDS",
                          help="Timeout per standalone Python target run (default: 600)")
     compare.add_argument("--amp-timeout", type=int, default=600, metavar="SECONDS",
@@ -97,21 +104,101 @@ def _save_latest(state_file, data):
     temporary.replace(state_file)
 
 
+def _workflow_slug(stem):
+    slug = re.sub(r'[\s<>:"/\\|?*\x00-\x1f\x7f-\x9f]+', "-", stem)
+    slug = re.sub(r"([-_])[-_]+", r"\1", slug).strip(".-_")[:60].rstrip(".-_")
+    if re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", slug.partition(".")[0].upper()):
+        slug = "_" + slug[:59].rstrip(".-_")
+    return slug or "workflow"
+
+
+def _archive_path(path):
+    name = f"{path.name}-{datetime.now():%Y%m%d-%H%M%S}"
+    candidate = path.with_name(name)
+    suffix = 2
+    while os.path.lexists(candidate):
+        candidate = path.with_name(f"{name}-{suffix}")
+        suffix += 1
+    return candidate
+
+
+def _remove_readonly(remove, filename, error):
+    if os.name != "nt" or not isinstance(error[1], PermissionError) or os.stat(filename).st_mode & stat.S_IWRITE:
+        raise error[1]
+    os.chmod(filename, stat.S_IWRITE)
+    remove(filename)
+
+
+@contextmanager
+def _refresh_directory(path):
+    """Give a writer a fresh path and restore the previous directory on failure."""
+    previous = path.with_name(f".{path.name}-refresh")
+    try:
+        previous.mkdir()
+    except FileExistsError as error:
+        raise ValueError(f"A refresh is already in progress for {path} ({previous})") from error
+    backup = previous / "original"
+    try:
+        refreshing = os.path.lexists(path)
+        if refreshing:
+            metadata = path.lstat()
+            reparse_point = getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if reparse_point or not stat.S_ISDIR(metadata.st_mode):
+                raise ValueError(f"Cannot replace this directory: {path}")
+            path.rename(backup)
+        try:
+            yield refreshing
+        except BaseException:
+            if refreshing:
+                if os.path.lexists(path):
+                    path.rename(previous / "failed")
+                backup.rename(path)
+            raise
+    except BaseException:
+        if not backup.exists():
+            shutil.rmtree(previous, onerror=_remove_readonly)
+        raise
+    else:
+        shutil.rmtree(previous, onerror=_remove_readonly)
+
+
 def run(args, inspect_workflow, format_inspect):
     root = (Path.home() / "Downloads" / "Alteryx2Python" if os.name == "nt" else Path("reports")).resolve()
     state_file = root / "demo" / "latest.json"
     if args.step == "inspect":
-        inspection_parent = args.output_dir or root / "demo-inspect"
-        inspection_dir = inspection_parent / f"inspect-{uuid4().hex[:12]}"
-        report, status = inspect_workflow(argparse.Namespace(
-            workflow=args.workflow, summary=True, compact=False, output_dir=inspection_dir, answers=None,
-        ))
-        if report["status"] != "cancelled":
+        workflow = args.workflow
+        if workflow is None:
+            from alteryx2python.cli import _pick_inspection_workflow
+
+            workflow = _pick_inspection_workflow()
+            if workflow is None:
+                report = {"command": "inspect", "status": "cancelled"}
+                return {**report, "display": format_inspect(report)}, 0
+
+        inspection_parent = (args.output_dir or root / "demo-inspect").resolve()
+        inspection = inspection_parent / _workflow_slug(Path(workflow).stem)
+        inspection_parent.mkdir(parents=True, exist_ok=True)
+        # The inspection writer requires a fresh directory. Publish only its reports into the workflow folder.
+        with TemporaryDirectory(prefix=".inspect-", dir=inspection_parent) as staging:
+            staged = Path(staging) / "reports"
+            report, status = inspect_workflow(argparse.Namespace(
+                workflow=workflow, summary=True, compact=False, output_dir=staged, answers=None,
+            ))
+            if getattr(args, "archive", False):
+                base = inspection
+                while True:
+                    try:
+                        inspection.mkdir()
+                    except FileExistsError:
+                        inspection = _archive_path(base)
+                    else:
+                        break
+            else:
+                inspection.mkdir(exist_ok=True)
             source = Path(report["workflow"]["source_file"])
-            inspection = Path(report["inspect_report"]).parent
             profile_path = inspection / "profile.json"
             source_hash = file_hash(source)
-            write_json(profile_path, {
+            write_json(staged / profile_path.name, {
                 "workflow": str(source),
                 "sha256": source_hash,
                 "inspection": str(inspection),
@@ -120,14 +207,18 @@ def run(args, inspect_workflow, format_inspect):
                 "probe_mode": "outputs_only",
                 "case": None,
             })
-            state_file.parent.mkdir(parents=True, exist_ok=True)
-            _save_latest(state_file, {
-                "workflow": str(source), "sha256": source_hash,
-                "inspection": str(inspection), "profile": str(profile_path),
-            })
-        return {**report, "display": format_inspect(report) + (
-            "\nNext: demo designer" if report["status"] != "cancelled" else ""
-        )}, status
+            for key in ("inspect_report", "audit_report"):
+                staged_report = Path(report[key])
+                published = inspection / staged_report.name
+                staged_report.replace(published)
+                report[key] = str(published)
+            (staged / profile_path.name).replace(profile_path)
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        _save_latest(state_file, {
+            "workflow": str(source), "sha256": source_hash,
+            "inspection": str(inspection), "profile": str(profile_path),
+        })
+        return {**report, "display": format_inspect(report) + "\nNext: demo designer"}, status
     state = _read(state_file) if state_file.is_file() else {}
     if args.step == "designer":
         return _designer(args, state_file, state)
@@ -171,8 +262,8 @@ def _designer(args, state_file, state):
         include_probes = bool(getattr(args, "probes", False)) and not bool(getattr(args, "fast", False))
         target_backend = not (getattr(args, "legacy", False) or getattr(args, "probes", False))
         case = inspection / "case"
-        if archive or case.exists():
-            case = inspection / f"case-{uuid4().hex[:12]}"
+        if archive:
+            case = _archive_path(case)
         saved = _read(inspection / "inspect.json")
         is_app = source.suffix.lower() == ".yxwz"
 
@@ -199,37 +290,39 @@ def _designer(args, state_file, state):
             interactive_answers = is_app and bool(saved.get("questions"))
 
         print(f"Preparing case: {case}", file=sys.stderr, flush=True)
-        try:
-            result = prepare_migration(
-                source, case, supplied=supplied_answers,
-                interactive=interactive_answers,
-                event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
-                include_probes=include_probes, tool_commands=args.allow_command,
-                target_backend=target_backend,
-            )
-        except (OSError, ValueError) as error:
-            # Preserve any App answers the user just entered so they never have to retype them,
-            # while leaving latest.json untouched so broken cases never hijack subsequent commands.
+        with nullcontext(False) if archive else _refresh_directory(case) as refreshing:
+            # Designer can still have the prior instrumented workflow open under its original name.
+            instrumented_filename = f"instrumented-{uuid4().hex[:12]}{source.suffix.lower()}" if refreshing else None
+            try:
+                result = prepare_migration(
+                    source, case, supplied=supplied_answers,
+                    interactive=interactive_answers, instrumented_filename=instrumented_filename,
+                    event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
+                    include_probes=include_probes, tool_commands=args.allow_command,
+                    target_backend=target_backend,
+                )
+            except (OSError, ValueError) as error:
+                # Keep new App answers for the retry while latest.json still points to the prior case.
+                if (case / "answers.json").is_file():
+                    profile["answers"] = _read(case / "answers.json")
+                    profile["log_event_ids"] = list(event_ids)
+                    write_json(profile_path, profile)
+                for note in getattr(error, "__notes__", ()):
+                    print(note, file=sys.stderr, flush=True)
+                report = _show_path_warnings(case)
+                if report.is_file():
+                    print(f"Path diagnostics: {report}", file=sys.stderr, flush=True)
+                raise
+
             if (case / "answers.json").is_file():
                 profile["answers"] = _read(case / "answers.json")
-                profile["log_event_ids"] = list(event_ids)
-                write_json(profile_path, profile)
-            for note in getattr(error, "__notes__", ()):
-                print(note, file=sys.stderr, flush=True)
-            report = _show_path_warnings(case)
-            if report.is_file():
-                print(f"Path diagnostics: {report}", file=sys.stderr, flush=True)
-            raise
-
-        if (case / "answers.json").is_file():
-            profile["answers"] = _read(case / "answers.json")
-        elif supplied_answers is not None:
-            profile["answers"] = supplied_answers
-        profile["log_event_ids"] = list(event_ids)
-        profile["probe_mode"] = _read(case / "native" / "manifest.json")["probe_mode"]
-        profile["case"] = str(case)
-        write_json(profile_path, profile)
-        _save_latest(state_file, {**state, "case": str(case), "profile": str(profile_path)})
+            elif supplied_answers is not None:
+                profile["answers"] = supplied_answers
+            profile["log_event_ids"] = list(event_ids)
+            profile["probe_mode"] = _read(case / "native" / "manifest.json")["probe_mode"]
+            profile["case"] = str(case)
+            write_json(profile_path, profile)
+            _save_latest(state_file, {**state, "case": str(case), "profile": str(profile_path)})
     try:
         manifest = verify_manifest(case / "native")
     except PathAccessError as error:
@@ -405,8 +498,17 @@ def _export_amp_probes(case, manifest, migration, skipped, *, timeout=600):
     return logs[-1]
 
 
-def _table_text(value):
-    return escape(value.replace("\\", "\\\\").replace("\n", " ").replace("\r", " ")).replace("|", r"\|")
+def _table_text(value, *, code=False):
+    text = re.sub(r"\r\n?|\n", " ", value)
+    if code:
+        if not text:
+            return ""
+        delimiter = "`" * (1 + max(map(len, re.findall(r"`+", text)), default=0))
+        if text.startswith("`") or text.endswith("`") or (text.strip() and text.startswith(" ") and text.endswith(" ")):
+            text = f" {text} "
+        text = text.replace("|", r"\|")
+        return f"{delimiter}{text}{delimiter}"
+    return escape(text.replace("\\", "\\\\"), quote=False).replace("|", r"\|").replace("`", r"\`")
 
 
 def _report_link(label, path, delivery, line=None):
@@ -954,8 +1056,16 @@ def _compare_target(args, case, manifest):
         if verbose:
             print(f"[compare] Recording Designer evidence in {native}...", file=sys.stderr, flush=True)
         record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path, skip_amp_probes=True)
-    destination = case / f"target-delivery-{uuid4().hex[:12]}"
-    result = verify_target_delivery(case, destination, manifest=manifest, timeout=timeout, verbose=verbose)
+    archive = bool(getattr(args, "archive", False))
+    destination = case / "compare"
+    if archive:
+        destination = _archive_path(destination)
+    with nullcontext() if archive else _refresh_directory(destination):
+        result = verify_target_delivery(case, destination, manifest=manifest, timeout=timeout, verbose=verbose)
+        return _write_target_summary(args, case, destination, result, verbose=verbose)
+
+
+def _write_target_summary(args, case, destination, result, *, verbose):
     display = [f"Designer / Target: {result['status']}", f"Designer outcome: {result['native_status']}"]
     for key, target in result["targets"].items():
         line = f"-O{key[1:]} execution: {target['status']}"
@@ -977,15 +1087,32 @@ def _compare_target(args, case, manifest):
         f"Overall status **{result['status']}**", "",
         "| Tool ID | -O0 | -O2 | -O0 vs -O2 | Summary |", "| --- | --- | --- | --- | --- |",
     ]
+    details = []
+    workbook_diffs = {}
     for row in result["sinks"]:
         o0 = row["targets"].get("o0", {})
         o2 = row["targets"].get("o2", {})
         o0_o2 = "identical" if row.get("o0_vs_o2_match") is True else ("DIFFERENT" if row.get("o0_vs_o2_match") is False else "—")
         diff_obj = o2.get("diff") or o0.get("diff")
         note = diff_obj.get("primary_reason", "—") if diff_obj else ("match" if o0.get("status") == "match" and o2.get("status") == "match" else "—")
+        shared = False
+        if diff_obj and diff_obj.get("kind") == "workbook":
+            workbook = Path(row["native"])
+            payload = (o0.get("diff"), o2.get("diff"))
+            previous = workbook_diffs.setdefault(workbook, [])
+            for owner, owner_payload in previous:
+                if payload == owner_payload:
+                    note = f"Same shared workbook diff as Tool {owner} ({workbook.name})"
+                    shared = True
+                    break
+            else:
+                previous.append((row["node_id"], payload))
         markdown.append(
             f"| {row['node_id']} | {o0.get('status', '—')} | {o2.get('status', '—')} | {o0_o2} | {_table_text(note)} |"
         )
+        if shared:
+            display.append(f"Tool {row['node_id']}: {note}")
+            continue
         if diff_obj:
             display.append(f"Tool {row['node_id']} diff (-O0 vs -O2 {o0_o2}): {note}")
             col_summaries: list[str] = []
@@ -1004,48 +1131,45 @@ def _compare_target(args, case, manifest):
                     f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
                     f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
                 )
-    for row in result["sinks"]:
-        o0 = row["targets"].get("o0", {})
-        o2 = row["targets"].get("o2", {})
-        diff_obj = o2.get("diff") or o0.get("diff")
         if not diff_obj:
             continue
-        markdown.extend(["", f"## Tool {row['node_id']} differences (`{Path(row['native']).name}`)", ""])
-        markdown.append(f"- Primary finding: **{diff_obj.get('primary_reason', 'differs')}**")
+        details.extend(["", f"## Tool {row['node_id']} differences (`{Path(row['native']).name}`)", ""])
+        details.append(f"- Primary finding: **{diff_obj.get('primary_reason', 'differs')}**")
         if row.get("o0_vs_o2_match") is not None:
-            markdown.append(f"- `-O0` vs `-O2` logical content: **{'identical' if row['o0_vs_o2_match'] else 'DIFFERENT'}**")
+            details.append(f"- `-O0` vs `-O2` logical content: **{'identical' if row['o0_vs_o2_match'] else 'DIFFERENT'}**")
         if diff_obj.get("kind") == "workbook":
             for sh in diff_obj.get("sheets", []):
-                markdown.append(
+                details.append(
                     f"- Sheet `{sh['sheet']}`: rows Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']}, "
                     f"headers_match={sh['headers_match']} ({sh['column_count_alteryx']} vs {sh['column_count_python']} cols), "
                     f"diff_cells={sh['diff_cells']}"
                 )
                 if sh.get("columns_with_diffs"):
-                    markdown.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
+                    details.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
                     for col_entry in sh["columns_with_diffs"][:20]:
                         cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
-                        markdown.append(
+                        details.append(
                             f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} | {_table_text(cats)} |"
                         )
         elif diff_obj.get("kind") == "delimited":
-            markdown.append(
+            details.append(
                 f"- Rows: Alteryx={diff_obj['rows_alteryx']} vs Python={diff_obj['rows_python']}, "
                 f"headers_match={diff_obj['headers_match']}, diff_cells={diff_obj['total_diff_cells']}"
             )
             if diff_obj.get("columns_with_diffs"):
-                markdown.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
+                details.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
                 for col_entry in diff_obj["columns_with_diffs"][:20]:
                     cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
-                    markdown.append(f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} | {cats} |")
+                    details.append(f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} | {cats} |")
         if diff_obj.get("samples"):
-            markdown.extend(["", "### Sample differing cells", "", "| Sheet / Row | Column | Category | Alteryx | Python |", "| --- | --- | --- | --- | --- |"])
+            details.extend(["", "### Sample differing cells", "", "| Sheet / Row | Column | Category | Alteryx | Python |", "| --- | --- | --- | --- | --- |"])
             for sample in diff_obj["samples"]:
                 loc = f"{sample['sheet']}!{sample.get('cell', sample['row'])}" if sample.get("sheet") else f"Row {sample.get('row')}"
-                markdown.append(
+                details.append(
                     f"| {_table_text(loc)} | {_table_text(sample.get('column', ''))} | {_table_text(sample.get('category', ''))} | "
-                    f"`{_table_text(str(sample.get('alteryx', '')))}` | `{_table_text(str(sample.get('python', '')))}` |"
+                    f"{_table_text(str(sample.get('alteryx', '')), code=True)} | {_table_text(str(sample.get('python', '')), code=True)} |"
                 )
+    markdown.extend(details)
     markdown.extend([
         "",
         *(f"- {reason}" for reason in result.get("reasons", [])),
@@ -1212,10 +1336,12 @@ class WorkflowSession:
 
         return main(["demo", *argv])
 
-    def inspect(self, *, output_dir: str | Path | None = None) -> int:
+    def inspect(self, *, output_dir: str | Path | None = None, archive: bool = False) -> int:
         argv = ["inspect", str(self.workflow)]
         if output_dir is not None:
             argv.extend(["--output-dir", str(output_dir)])
+        if archive:
+            argv.append("--archive")
         return self._run_cli(argv)
 
     def designer(

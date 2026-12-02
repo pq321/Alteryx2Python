@@ -1,0 +1,197 @@
+from copy import deepcopy
+from datetime import datetime
+import json
+from pathlib import Path
+
+import pytest
+
+from alteryx2python import cli
+from alteryx2python.parity import presentation
+from alteryx2python.workflow_generator import WorkflowBuilder
+
+
+@pytest.fixture
+def demo_home(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+
+@pytest.fixture
+def fixed_archive_time(monkeypatch):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 2, 14, 5, 6)
+
+    monkeypatch.setattr(presentation, "datetime", FixedDatetime)
+    return "20261202-140506"
+
+
+@pytest.mark.parametrize(("stem", "expected"), [
+    ("EUC-42028-ROB-104434-Confirm_Suppression-PROD", "EUC-42028-ROB-104434-Confirm_Suppression-PROD"),
+    ('  Quarter<>:"/\\|?*\x00\x1f\x7f\t -__  End___PROD... ', "Quarter-End_PROD"),
+    (" --- .__ ", "workflow"),
+    ("", "workflow"),
+    ("coN", "_coN"),
+    ("NUL.backup", "_NUL.backup"),
+    ("COM¹", "_COM¹"),
+    ("Lpt9", "_Lpt9"),
+    ("COM10", "COM10"),
+    ("A" * 59 + ".end", "A" * 59),
+    ("A" * 75, "A" * 60),
+    ("AUX." + "X" * 70, "_AUX." + "X" * 55),
+])
+def test_workflow_slug(stem, expected):
+    slug = presentation._workflow_slug(stem)
+    assert slug == expected
+    assert len(slug) <= 60
+
+
+def test_inspect_refreshes_reports_and_archives_on_request(tmp_path, demo_home, fixed_archive_time):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Name"], [["sample"]])
+    builder.connect(source, builder.add_csv_output("result.csv"))
+    workflow = tmp_path / "Confirm  Suppression-PROD.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    output = tmp_path / "inspection"
+    session = presentation.WorkflowSession(workflow)
+
+    # An archive request on the first inspection still uses the canonical folder.
+    assert session.inspect(output_dir=output, archive=True) == 0
+    inspection = output / "Confirm-Suppression-PROD"
+    report_names = ("inspect.json", "audit.json", "profile.json")
+    for name in report_names:
+        report = inspection / name
+        assert json.loads(report.read_bytes())
+        report.write_text("{}", encoding="utf-8")
+    sentinel = inspection / "case" / "keep.txt"
+    sentinel.parent.mkdir()
+    sentinel.write_text("Designer evidence", encoding="utf-8")
+
+    assert session.inspect(output_dir=output) == 0
+    assert list(output.iterdir()) == [inspection]
+    assert sentinel.read_text(encoding="utf-8") == "Designer evidence"
+    assert all(json.loads((inspection / name).read_bytes()) for name in report_names)
+    assert Path(json.loads((inspection / "profile.json").read_bytes())["inspection"]) == inspection
+
+    for suffix in ("", "-2"):
+        assert session.inspect(output_dir=output, archive=True) == 0
+        archived = output / f"{inspection.name}-{fixed_archive_time}{suffix}"
+        assert all((archived / name).is_file() for name in report_names)
+        assert not (archived / "case").exists()
+    assert sentinel.is_file()
+
+
+def test_inspect_names_the_picked_workflow(tmp_path, monkeypatch, demo_home):
+    builder = WorkflowBuilder()
+    builder.add_text_input(["Name"], [["sample"]])
+    workflow = tmp_path / "Picked Workflow.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    output = tmp_path / "inspection"
+    monkeypatch.setattr(cli, "_pick_inspection_workflow", lambda: workflow)
+    assert cli.main(["demo", "inspect", "--output-dir", str(output)]) == 0
+    assert (output / "Picked-Workflow" / "inspect.json").is_file()
+
+
+@pytest.fixture
+def comparable_case(monkeypatch):
+    def stage(case, sinks=()):
+        native = case / "native"
+        native.mkdir(parents=True)
+        (native / "manual-review.json").write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(presentation, "verify_manifest", lambda path: {"target_workflow_sha256": "staged"})
+
+        def verify(case_path, destination, **kwargs):
+            assert case_path == case
+            destination.mkdir()  # The actual target verifier also requires a fresh destination.
+            report = destination / "acceptance.json"
+            result = {
+                "status": "mismatch" if sinks else "match",
+                "native_status": "success",
+                "targets": {"o0": {"status": "success"}, "o2": {"status": "success"}},
+                "sinks": sinks,
+                "report": str(report),
+            }
+            report.write_text(json.dumps(result), encoding="utf-8")
+            return result
+
+        monkeypatch.setattr(presentation, "verify_target_delivery", verify)
+
+    return stage
+
+
+@pytest.mark.parametrize("inspection_name", ["Confirm-Suppression-PROD", "inspect-f385910fc44c"])
+def test_compare_refreshes_named_folder_and_archives(
+    tmp_path, demo_home, fixed_archive_time, comparable_case, inspection_name,
+):
+    case = tmp_path / inspection_name / "case"
+    comparable_case(case)
+    compare = ["demo", "compare", "--case", str(case)]
+    assert cli.main(compare) == 0
+    destination = case / "compare"
+    stale = destination / "stale.log"
+    stale.touch()
+
+    assert cli.main(compare) == 0
+    assert not stale.exists()
+    assert (destination / "comparison-summary.md").is_file()
+    receipt = json.loads((case / "presentation-result.json").read_bytes())
+    assert Path(receipt["report"]) == destination / "acceptance.json"
+
+    for suffix in ("", "-2"):
+        assert cli.main([*compare, "--archive"]) == 0
+        archived = case / f"compare-{fixed_archive_time}{suffix}"
+        assert (archived / "comparison-summary.md").is_file()
+    assert (destination / "acceptance.json").is_file()
+    assert (case / "native" / "manual-review.json").is_file()
+
+
+def test_comparison_summary_preserves_quotes_and_deduplicates_shared_workbooks(
+    tmp_path, demo_home, comparable_case, capsys,
+):
+    case = tmp_path / "case"
+    workbook = case / "native" / "native-sink-154.xlsm"
+    diff = {
+        "kind": "workbook",
+        "primary_reason": "Cells differ",
+        "sheets": [{
+            "sheet": "Report", "rows_alteryx": 1, "rows_python": 1, "headers_match": True,
+            "column_count_alteryx": 1, "column_count_python": 1, "diff_cells": 1,
+            "columns_with_diffs": [{
+                "column": "Account", "diff_rows": 1, "first_row": 2, "categories": {"value": 1},
+            }],
+        }],
+        "samples": [{
+            "sheet": "Report", "row": 2, "cell": "A2", "column": "Account", "category": "value",
+            "alteryx": "('s', '4995365210')", "python": '"A|B`C"\r\n&D',
+        }],
+    }
+
+    def sink(tool, native, diff_o0=diff):
+        return {
+            "node_id": tool, "native": str(native), "o0_vs_o2_match": True,
+            "targets": {
+                "o0": {"status": "mismatch", "diff": deepcopy(diff_o0)},
+                "o2": {"status": "mismatch", "diff": deepcopy(diff)},
+            },
+        }
+
+    comparable_case(case, [
+        *(sink(tool, workbook) for tool in ("154", "155", "156", "158")),
+        sink("160", workbook.with_name("native-sink-160.xlsm")),
+        sink("161", workbook, {**diff, "primary_reason": "Different -O0 finding"}),
+    ])
+    assert cli.main(["demo", "compare", "--case", str(case), "--verbose"]) == 1
+    summary = (case / "compare" / "comparison-summary.md").read_text(encoding="utf-8")
+    display = capsys.readouterr().out
+    note = "Same shared workbook diff as Tool 154 (native-sink-154.xlsm)"
+    assert summary.count(note) == display.count(note) == 3
+    assert summary.count("| Column | Diff rows | First row | Categories |") == 3
+    assert display.count("Affected columns:") == 3
+    assert all(f"## Tool {tool} differences" in summary for tool in (154, 160, 161))
+    assert "`('s', '4995365210')`" in summary
+    assert '``"A\\|B`C" &D``' in summary
+    assert "&#x27;" not in summary and "&quot;" not in summary
+    for tool in (155, 156, 158):
+        assert f"## Tool {tool} differences" not in summary
+        assert f"Tool {tool}: {note}" in display
