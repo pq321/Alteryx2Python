@@ -427,16 +427,35 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                                     if is_blob and not is_office else describe_file_difference(native_path, path)
                                 )
                                 diffs[diff_key] = diff_info
+                                is_coarse = diff_info.get("coarse_match_eligible") is True
+                                label = "coarse_match" if is_coarse else "diff summary"
                                 _vprint(
                                     verbose,
-                                    f"  Tool {node} diff summary ({perf_counter() - diff_t0:.1f}s): {diff_info.get('primary_reason')}",
+                                    f"  Tool {node} {label} ({perf_counter() - diff_t0:.1f}s): {diff_info.get('primary_reason')}",
                                 )
-                                for sample in diff_info.get("samples", [])[:5]:
-                                    _vprint(
-                                        verbose,
-                                        f"    Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
-                                        f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}",
+                                if not is_coarse:
+                                    row_mismatches = (
+                                        [
+                                            f"{sh['sheet']} (Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']})"
+                                            for sh in diff_info.get("sheets", [])
+                                            if sh.get("rows_alteryx") != sh.get("rows_python")
+                                        ]
+                                        if diff_info.get("kind") == "workbook" else (
+                                            [f"Alteryx={diff_info.get('rows_alteryx')} vs Python={diff_info.get('rows_python')}"]
+                                            if diff_info.get("kind") == "delimited"
+                                            and diff_info.get("rows_alteryx") != diff_info.get("rows_python")
+                                            else []
+                                        )
                                     )
+                                    if row_mismatches:
+                                        _vprint(verbose, "    Row count mismatch: " + "; ".join(row_mismatches))
+                                    else:
+                                        for sample in diff_info.get("samples", [])[:5]:
+                                            _vprint(
+                                                verbose,
+                                                f"    Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
+                                                f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}",
+                                            )
                             target_entry["diff"] = diff_info
                             if diff_info.get("coarse_match_eligible") is True:
                                 status = "coarse_match"

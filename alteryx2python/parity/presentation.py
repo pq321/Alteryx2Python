@@ -275,7 +275,7 @@ def _designer(args, state_file, state):
                 print(f"Reusing saved logging event IDs from profile: {', '.join(event_ids)}",
                       file=sys.stderr, flush=True)
         else:
-            event_ids = _choose_logging_events(source)
+            event_ids = _choose_logging_events(source, interactive=reprompt)
 
         if args.answers:
             supplied_answers = _read(args.answers)
@@ -388,7 +388,7 @@ def _designer(args, state_file, state):
     return {**result, "display": "\n".join(lines)}, 0 if completed else 1
 
 
-def _choose_logging_events(source):
+def _choose_logging_events(source, *, interactive=False):
     from alteryx2python.workflow_events import workflow_events
 
     options = [
@@ -398,6 +398,15 @@ def _choose_logging_events(source):
     if not options:
         return []
     default_ids = [str(event["id"]) for event in options]
+    if not interactive:
+        summary = ", ".join(f'{event["id"]} ({event["program"]})' for event in options)
+        print(
+            f"Auto-migrating After Run command(s) to local JSONL logging: {summary} "
+            "(pass --reprompt or --log-event to override).",
+            file=sys.stderr,
+            flush=True,
+        )
+        return default_ids
     default_label = ",".join(default_ids)
     print("After Run commands detected (migrated to local JSONL logging by default):", file=sys.stderr)
     for event in options:
@@ -1114,23 +1123,46 @@ def _write_target_summary(args, case, destination, result, *, verbose):
             display.append(f"Tool {row['node_id']}: {note}")
             continue
         if diff_obj:
-            display.append(f"Tool {row['node_id']} diff (-O0 vs -O2 {o0_o2}): {note}")
-            col_summaries: list[str] = []
-            if diff_obj.get("kind") == "workbook":
-                for sh in diff_obj.get("sheets", []):
-                    for col_entry in sh.get("columns_with_diffs", [])[:8]:
-                        cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
-                        col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows: {cats})")
-            elif diff_obj.get("kind") == "delimited":
-                for col_entry in diff_obj.get("columns_with_diffs", [])[:8]:
-                    col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows)")
-            if col_summaries:
-                display.append("  Affected columns: " + "; ".join(col_summaries))
-            for sample in diff_obj.get("samples", [])[:5]:
-                display.append(
-                    f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
-                    f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
-                )
+            is_coarse = (
+                diff_obj.get("coarse_match_eligible") is True
+                or (o0.get("status") in {"match", "coarse_match"} and o2.get("status") in {"match", "coarse_match"})
+            )
+            if is_coarse:
+                display.append(f"Tool {row['node_id']}: coarse_match (-O0 vs -O2 {o0_o2}) - {note}")
+            else:
+                display.append(f"Tool {row['node_id']} diff (-O0 vs -O2 {o0_o2}): {note}")
+                row_mismatches: list[str] = []
+                if diff_obj.get("kind") == "workbook":
+                    row_mismatches = [
+                        f"{sh['sheet']} (Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']})"
+                        for sh in diff_obj.get("sheets", [])
+                        if sh.get("rows_alteryx") != sh.get("rows_python")
+                    ]
+                elif diff_obj.get("kind") == "delimited" and diff_obj.get("rows_alteryx") != diff_obj.get("rows_python"):
+                    row_mismatches = [f"Alteryx={diff_obj.get('rows_alteryx')} vs Python={diff_obj.get('rows_python')}"]
+                if row_mismatches:
+                    display.append("  Row count mismatch: " + "; ".join(row_mismatches))
+                else:
+                    col_summaries: list[str] = []
+                    if diff_obj.get("kind") == "workbook":
+                        for sh in diff_obj.get("sheets", []):
+                            for col_entry in sh.get("columns_with_diffs", []):
+                                cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
+                                col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows: {cats})")
+                                if len(col_summaries) >= 8:
+                                    break
+                            if len(col_summaries) >= 8:
+                                break
+                    elif diff_obj.get("kind") == "delimited":
+                        for col_entry in diff_obj.get("columns_with_diffs", [])[:8]:
+                            col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows)")
+                    if col_summaries:
+                        display.append("  Affected columns: " + "; ".join(col_summaries))
+                    for sample in diff_obj.get("samples", [])[:5]:
+                        display.append(
+                            f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
+                            f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
+                        )
         if not diff_obj:
             continue
         details.extend(["", f"## Tool {row['node_id']} differences (`{Path(row['native']).name}`)", ""])

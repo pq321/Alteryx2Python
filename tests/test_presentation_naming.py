@@ -195,3 +195,79 @@ def test_comparison_summary_preserves_quotes_and_deduplicates_shared_workbooks(
     for tool in (155, 156, 158):
         assert f"## Tool {tool} differences" not in summary
         assert f"Tool {tool}: {note}" in display
+
+
+def test_choose_logging_events_auto_migrates_without_prompt(tmp_path, monkeypatch, capsys):
+    workflow = tmp_path / "events.yxmd"
+    workflow.write_text(
+        '<?xml version="1.0"?><AlteryxDocument yxmdVer="2025.1"><Nodes/><Connections/>'
+        '<Properties><Events><Enabled value="True"/>'
+        '<Event><Description>Log</Description><When>After</When><SendMail value="False"/>'
+        '<cmd_Program>_externals\\1\\AlteryxLogTest.bat</cmd_Program></Event>'
+        '</Events></Properties></AlteryxDocument>',
+        encoding="utf-8",
+    )
+
+    def fail_prompt(_label):
+        raise AssertionError("Should not prompt interactively by default")
+
+    monkeypatch.setattr(presentation, "_prompt", fail_prompt)
+    assert presentation._choose_logging_events(workflow) == ["0"]
+    assert "Auto-migrating After Run command(s)" in capsys.readouterr().err
+
+    monkeypatch.setattr(presentation, "_prompt", lambda _label: "none")
+    assert presentation._choose_logging_events(workflow, interactive=True) == []
+
+
+def test_compare_terminal_is_concise_for_coarse_match_and_row_count_mismatch(
+    tmp_path, demo_home, comparable_case, capsys,
+):
+    case = tmp_path / "case"
+    coarse_diff = {
+        "kind": "workbook",
+        "coarse_match_eligible": True,
+        "coarse_match_reason": "row order differs and floating-point precision roundoff",
+        "primary_reason": "row order differs and floating-point precision roundoff",
+        "sheets": [{
+            "sheet": "EMEA Data", "rows_alteryx": 100, "rows_python": 100, "headers_match": True,
+            "column_count_alteryx": 2, "column_count_python": 2, "diff_cells": 2, "row_order_diff": True,
+            "columns_with_diffs": [{"column": "Price", "diff_rows": 2, "first_row": 5, "categories": {"numeric_roundoff": 2}}],
+        }],
+        "samples": [{"sheet": "EMEA Data", "row": 5, "cell": "B5", "column": "Price", "category": "numeric_roundoff", "alteryx": "1.0", "python": "1.0"}],
+    }
+    row_count_diff = {
+        "kind": "workbook",
+        "coarse_match_eligible": False,
+        "primary_reason": "worksheet row counts differ",
+        "sheets": [{
+            "sheet": "EMEA Data", "rows_alteryx": 38405, "rows_python": 42868, "headers_match": True,
+            "column_count_alteryx": 18, "column_count_python": 18, "diff_cells": 42868,
+            "columns_with_diffs": [{"column": "Booking System Reference", "diff_rows": 42868, "first_row": 2, "categories": {"value_mismatch": 42868}}],
+        }],
+        "samples": [{"sheet": "EMEA Data", "row": 2, "cell": "A2", "column": "Booking System Reference", "category": "value_mismatch", "alteryx": "1", "python": "2"}],
+    }
+    comparable_case(case, [
+        {
+            "node_id": "154", "native": str(case / "native" / "native-sink-154.xlsm"), "o0_vs_o2_match": True,
+            "targets": {
+                "o0": {"status": "coarse_match", "diff": deepcopy(coarse_diff)},
+                "o2": {"status": "coarse_match", "diff": deepcopy(coarse_diff)},
+            },
+        },
+        {
+            "node_id": "230", "native": str(case / "native" / "blob-output-230" / "out.xlsm"), "o0_vs_o2_match": True,
+            "targets": {
+                "o0": {"status": "mismatch", "diff": deepcopy(row_count_diff)},
+                "o2": {"status": "mismatch", "diff": deepcopy(row_count_diff)},
+            },
+        },
+    ])
+    assert cli.main(["demo", "compare", "--case", str(case)]) == 1
+    display = capsys.readouterr().out
+    assert "Tool 154: coarse_match (-O0 vs -O2 identical)" in display
+    assert "Tool 154 diff" not in display
+    assert "Row count mismatch: EMEA Data (Alteryx=38405 vs Python=42868)" in display
+    assert "Affected columns:" not in display
+    assert "value_mismatch" not in display
+    summary = (case / "compare" / "comparison-summary.md").read_text(encoding="utf-8")
+    assert "## Tool 154 differences" in summary and "## Tool 230 differences" in summary
