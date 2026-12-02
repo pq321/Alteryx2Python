@@ -10,7 +10,16 @@ from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import set_field_contract
+from alteryx2python.tools.field_contracts import coerce_field, field_contract
+
+
+def convert_formula_field(frame, name, dtype, size=None, *, semantics="strict"):
+    """Convert an assigned Formula field and update its declared schema."""
+    frame[name] = coerce_field(frame[name], dtype, size, semantics=semantics)
+    contract = field_contract(dtype, size)
+    fields = {field["name"]: field for field in frame.attrs.get("alteryx_schema", [])}
+    fields[name] = {"name": name, **contract}
+    frame.attrs["alteryx_schema"] = list(fields.values())
 
 
 def _input_frame(inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
@@ -33,6 +42,7 @@ def formula_tool(
         raise ValueError("Formula tool config requires a non-empty formula_fields list")
 
     output = input_frame.copy()
+    semantics = (context.runtime_config or {}).get("semantics", "strict")
     applied_fields: list[dict[str, Any]] = []
     for field_config in formula_fields:
         if not isinstance(field_config, dict):
@@ -53,7 +63,8 @@ def formula_tool(
             # Retain scalar types until the declared conversion. Pandas can
             # round an Int64 value if a list containing nulls is inferred as float.
             output[str(field_name)] = pd.Series(values, index=output.index, dtype=object)
-            set_field_contract(output, str(field_name), field_config['type'], field_config.get('size'))
+            convert_formula_field(output, str(field_name), field_config['type'], field_config.get('size'),
+                                  semantics=semantics)
         else:
             output[str(field_name)] = values
         applied_fields.append({"field": field_name, "expression": expression})

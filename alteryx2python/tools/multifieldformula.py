@@ -11,7 +11,8 @@ from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import STRING_TYPES, set_field_contract
+from alteryx2python.tools.field_contracts import STRING_TYPES
+from alteryx2python.tools.formula import convert_formula_field
 
 
 def _matching_fields(columns, configured):
@@ -44,6 +45,15 @@ def _output_field_name(field: str, config: dict[str, Any]) -> str:
     return f"{field}{addon}"
 
 
+def multifield_output_contract(config):
+    output_type = config.get("output_field_type", {})
+    dtype = output_type.get("type") if config.get("change_field_type") else None
+    size = output_type.get("size") if dtype in STRING_TYPES | {"FixedDecimal"} else None
+    if dtype == "FixedDecimal" and size and output_type.get("scale") is not None:
+        size = f'{size}.{output_type["scale"]}'
+    return dtype, size
+
+
 def multifieldformula_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
@@ -60,6 +70,8 @@ def multifieldformula_tool(
 
     parsed = parse_expression(expression)
     output = input_frame.copy()
+    semantics = (context.runtime_config or {}).get("semantics", "strict")
+    dtype, size = multifield_output_contract(config)
     applied: list[dict[str, str]] = []
     for field in _selected_fields(input_frame, config):
         output_field = _output_field_name(field, config)
@@ -70,14 +82,9 @@ def multifieldformula_tool(
         for row in output.to_dict("records"):
             scoped_row = {**row, "_CurrentField_": row[field], "_CurrentFieldName_": field}
             values.append(evaluate_expression(parsed, scoped_row, field_types=field_types))
-        output_type = config.get("output_field_type", {})
-        dtype = output_type.get("type") if config.get("change_field_type") else None
         if dtype:
-            size = output_type.get("size") if dtype in STRING_TYPES | {"FixedDecimal"} else None
-            if dtype == "FixedDecimal" and size and output_type.get("scale") is not None:
-                size = f'{size}.{output_type["scale"]}'
             output[output_field] = pd.Series(values, index=output.index, dtype=object)
-            set_field_contract(output, output_field, dtype, size)
+            convert_formula_field(output, output_field, dtype, size, semantics=semantics)
         else:
             output[output_field] = values
         applied.append({"field": field, "output_field": output_field})

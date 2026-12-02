@@ -86,14 +86,8 @@ def _preserves_cast_order(order_changed, selected):
                     for field in selected))
 
 
-def select_tool(
-    inputs: dict[str, pd.DataFrame],
-    config: dict[str, Any],
-    context: WorkflowContext,
-) -> dict[str, pd.DataFrame]:
-    input_frame = _validate_inputs(inputs)
-    semantics = (context.runtime_config or {}).get("semantics", "strict")
-    select_fields = _normalize_select_fields(config)
+def project_select(input_frame, select_fields, order_changed=None, saved_columns=(), *, semantics="strict"):
+    """Apply the saved Select projection and carry declarations with the output."""
     explicit_sources = {field["source"] for field in select_fields if field["source"] != "*Unknown"}
     selected_explicit_fields = [
         field
@@ -122,13 +116,13 @@ def select_tool(
         )
     output_fields = [{"source": name, "rename": name, "dtype": None} for name in output_names]
     _validate_unique_output_names(output_fields)
-    if _preserves_cast_order(config.get("order_changed"), selected_explicit_fields):
+    if _preserves_cast_order(order_changed, selected_explicit_fields):
         output_names = _projection_order(input_frame.columns, selected_explicit_fields, output_columns)
         output_columns = {name: output_columns[name] for name in output_names}
 
     output_frame = _order_output_frame(
         pd.DataFrame(output_columns, index=input_frame.index),
-        config.get("expected_output_schema"),
+        saved_columns,
     )
     inherited = {item['name']: item for item in input_frame.attrs.get('alteryx_schema', [])}
     schemas = []
@@ -143,6 +137,21 @@ def select_tool(
         elif column in inherited:
             schemas.append(dict(inherited[column]))
     output_frame.attrs['alteryx_schema'] = schemas
+    return output_frame
+
+
+def select_tool(
+    inputs: dict[str, pd.DataFrame],
+    config: dict[str, Any],
+    context: WorkflowContext,
+) -> dict[str, pd.DataFrame]:
+    input_frame = _validate_inputs(inputs)
+    semantics = (context.runtime_config or {}).get("semantics", "strict")
+    select_fields = _normalize_select_fields(config)
+    saved_columns = _expected_output_columns(config.get("expected_output_schema"))
+    output_frame = project_select(
+        input_frame, select_fields, config.get("order_changed"), saved_columns, semantics=semantics,
+    )
     outputs = {"Output": output_frame}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
@@ -162,8 +171,7 @@ def select_tool(
     return outputs
 
 
-def _order_output_frame(output_frame: pd.DataFrame, expected_output_schema: Any) -> pd.DataFrame:
-    expected_columns = _expected_output_columns(expected_output_schema)
+def _order_output_frame(output_frame, expected_columns):
     if not expected_columns:
         return output_frame
     ordered = [column for column in expected_columns if column in output_frame.columns]

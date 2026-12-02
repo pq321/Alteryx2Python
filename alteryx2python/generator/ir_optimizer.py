@@ -243,13 +243,18 @@ def _referenced_fields(expr: ExpressionNode) -> set[str]:
     return found
 
 
-def _known_output_columns(node: NodeIR, by_id: dict[str, NodeIR], incoming_edges: dict[str, list[EdgeIR]]) -> set[str] | None:
-    """Return exact output column names when statically closed, else None."""
+def _known_output_columns(
+    node: NodeIR, by_id: dict[str, NodeIR], incoming_edges: dict[str, list[EdgeIR]], *,
+    require_closed: bool = False,
+) -> set[str] | None:
+    """Find known names, requiring the complete runtime field set when requested."""
     cfg = _norm_cfg(node)
-    if node.tool_type == "TextInput":
-        cols = [str(f) for f in cfg.get("fields", [])]
-        return set(cols) if cols else None
+    if not require_closed and node.tool_type == "TextInput":
+        cols = {str(field) for field in cfg.get("fields", [])}
+        return cols or None
     if node.tool_type == "Select":
+        if node.metadata.get("select_parameter") or node.metadata.get("batch_select_fields"):
+            return None
         select_fields = cfg.get("select_fields", [])
         if not select_fields:
             return None
@@ -259,7 +264,9 @@ def _known_output_columns(node: NodeIR, by_id: dict[str, NodeIR], incoming_edges
             return explicit
         inc = incoming_edges.get(node.node_id, [])
         if len(inc) == 1:
-            upstream = _known_output_columns(by_id[inc[0].source_node_id], by_id, incoming_edges)
+            upstream = _known_output_columns(
+                by_id[inc[0].source_node_id], by_id, incoming_edges, require_closed=require_closed,
+            )
             if upstream is not None:
                 mentioned = {str(f["source"]) for f in select_fields if f.get("source") != "*Unknown"}
                 return explicit | (upstream - mentioned)
@@ -267,17 +274,23 @@ def _known_output_columns(node: NodeIR, by_id: dict[str, NodeIR], incoming_edges
     if node.tool_type == "Formula":
         inc = incoming_edges.get(node.node_id, [])
         if len(inc) == 1:
-            upstream = _known_output_columns(by_id[inc[0].source_node_id], by_id, incoming_edges)
+            upstream = _known_output_columns(
+                by_id[inc[0].source_node_id], by_id, incoming_edges, require_closed=require_closed,
+            )
             if upstream is not None:
                 added = {str(f["field"]) for f in cfg.get("formula_fields", []) if f.get("enabled", True) and f.get("field")}
                 return upstream | added
     if node.tool_type in {"Filter", "Sort", "Sample", "Unique"}:
         inc = incoming_edges.get(node.node_id, [])
         if len(inc) == 1:
-            return _known_output_columns(by_id[inc[0].source_node_id], by_id, incoming_edges)
-    schema_fields = (node.expected_output_schema or {}).get("fields", [])
-    if schema_fields and all(isinstance(f, dict) and f.get("name") for f in schema_fields):
-        return {str(f["name"]) for f in schema_fields}
+            return _known_output_columns(
+                by_id[inc[0].source_node_id], by_id, incoming_edges, require_closed=require_closed,
+            )
+    # File inputs and caller-supplied reference frames can add columns at runtime.
+    if not require_closed:
+        schema_fields = (node.expected_output_schema or {}).get("fields", [])
+        if schema_fields and all(isinstance(field, dict) and field.get("name") for field in schema_fields):
+            return {str(field["name"]) for field in schema_fields}
     return None
 
 
@@ -378,7 +391,6 @@ class _IROptimizer:
         parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] | None = None,
         macro_stack: tuple[str, ...] = (),
         macro_keys: set[str] | None = None,
-        runtime_facts: dict[str, Any] | None = None,
         preserve_anchors: bool = False,
     ) -> None:
         from alteryx2python.runtime.app_config import prepare_workflow
@@ -407,7 +419,6 @@ class _IROptimizer:
         }
         self._macro_stack = macro_stack
         self._macro_keys = set() if macro_keys is None else macro_keys
-        self.runtime_facts: dict[str, Any] = runtime_facts or {}
         self.preserve_anchors = preserve_anchors
 
     def _record_elimination(self, old_id: str, target_id: str | None, status: str, reason: str) -> None:
@@ -1071,22 +1082,12 @@ class _IROptimizer:
             ):
                 continue
 
-            target_cols = _known_output_columns(target_node, by_id, incoming)
+            target_cols = _known_output_columns(target_node, by_id, incoming, require_closed=True)
+            # An open target can acquire colliding names on any later run.
             if target_cols is None:
-                observed_cols = (
-                    self.runtime_facts.get("node_output_columns", {})
-                    .get(target_node.node_id, {})
-                    .get(target_edge.source_anchor)
-                )
-                if observed_cols is not None:
-                    target_cols = list(observed_cols)
-            if target_cols is not None and ({c.casefold() for c in target_cols} & {c.casefold() for c in col_names}):
                 continue
-            if target_cols is None:
-                # Require statically known target columns or provable drop of all lifted columns
-                dropped = _columns_provably_dropped_before_sinks(append_node.node_id, set(col_names), self.workflow, by_id)
-                if dropped != set(col_names):
-                    continue
+            if {c.casefold() for c in target_cols} & {c.casefold() for c in col_names}:
+                continue
 
             normalized_row = _normalize_row(rows[0], col_names)
             # A null bound cell can acquire a type at runtime. Keep TextInput inference
@@ -1337,7 +1338,7 @@ class _IROptimizer:
             outs = outgoing.get(node.node_id, [])
             if len(inc) != 1 or not outs:
                 continue
-            if _is_identity_select(_norm_cfg(node)):
+            if not node.expected_output_schema and _is_identity_select(_norm_cfg(node)):
                 up = inc[0]
                 if _container_scope(by_id[up.source_node_id], by_id) != _container_scope(node, by_id):
                     continue
@@ -1422,10 +1423,14 @@ class _IROptimizer:
             if _container_scope(first, by_id) != _container_scope(second, by_id):
                 continue
 
-            if first.metadata.get("select_parameter") or second.metadata.get("select_parameter"):
+            if any(node.metadata.get(key) for node in (first, second)
+                   for key in ("select_parameter", "batch_select_fields")):
                 continue
 
-            composed = _compose_select_configs(_norm_cfg(first), _norm_cfg(second))
+            composed = _compose_select_configs(
+                {**_norm_cfg(first), "expected_output_schema": first.expected_output_schema},
+                _norm_cfg(second),
+            )
             if composed is None:
                 continue
 
@@ -1645,7 +1650,7 @@ def _is_identity_select(cfg: dict[str, Any]) -> bool:
     fields_list = cfg.get("select_fields", [])
     if not fields_list:
         return False
-    if cfg.get("order_changed"):
+    if cfg.get("order_changed") or cfg.get("expected_output_schema"):
         return False
     if len(fields_list) == 1:
         f = fields_list[0]
@@ -1660,12 +1665,24 @@ def _is_identity_select(cfg: dict[str, Any]) -> bool:
 
 def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[str, Any] | None:
     """Compose Select_1 -> Select_2 into a single Select config when lossless."""
-    from alteryx2python.tools.select import _normalize_select_fields
+    from alteryx2python.tools.select import _normalize_select_fields, _preserves_cast_order
 
     fields1 = _normalize_select_fields(cfg1)
     fields2 = _normalize_select_fields(cfg2)
     unknown1 = any(f["source"] == "*Unknown" and f["selected"] for f in fields1)
     unknown2 = any(f["source"] == "*Unknown" and f["selected"] for f in fields2)
+    explicit1 = [f for f in fields1 if f["selected"] and f["source"] != "*Unknown"]
+    explicit2 = [f for f in fields2 if f["selected"] and f["source"] != "*Unknown"]
+    # The second Select can read the first Select's order through a forced cast
+    # or through wildcard expansion. The composed field list may reorder either.
+    if _preserves_cast_order(cfg2.get("order_changed"), explicit2):
+        return None
+    if unknown2 and (
+        cfg1.get("expected_output_schema")
+        or _preserves_cast_order(cfg1.get("order_changed"), explicit1)
+        or (unknown1 and explicit1)
+    ):
+        return None
 
     # Map intermediate column name -> Select_1 explicit entry
     produced_by_1: dict[str, dict[str, Any]] = {}
@@ -1757,7 +1774,9 @@ def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[
     return {
         **cfg2,
         "select_fields": composed_fields,
-        "order_changed": bool(cfg1.get("order_changed") or cfg2.get("order_changed")),
+        # The entries above encode the output order. Do not reinterpret inherited
+        # forced flag combinations as a cast-only Select on the original input.
+        "order_changed": True,
     }
 
 
@@ -1770,12 +1789,11 @@ def optimize_workflow_ir(
     runtime_facts: dict[str, Any] | None = None,
     preserve_anchors: bool = False,
 ) -> OptimizationResult:
-    """Run all deterministic Phase 2 IR optimization passes on workflow."""
+    """Run deterministic Phase 2 passes. Captured runtime facts are observational."""
     return _IROptimizer(
         workflow,
         parameters=parameters,
         parameter_bindings=parameter_bindings,
         parameter_expressions=parameter_expressions,
-        runtime_facts=runtime_facts,
         preserve_anchors=preserve_anchors,
     ).run()

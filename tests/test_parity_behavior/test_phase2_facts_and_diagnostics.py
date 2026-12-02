@@ -91,8 +91,8 @@ def test_phase2_union_numeric_and_text_promotion_sorts_without_type_error(tmp_pa
         assert p2_csv == p1_csv
 
 
-def test_phase2_runtime_facts_optimizes_homogeneous_union_and_folds_param_table(tmp_path):
-    """Phase 1 runtime facts unlock homogeneous pd.concat and 1-row AppendFields folding on DbFileInput."""
+def test_phase2_runtime_facts_keep_union_and_open_append_kernels(tmp_path):
+    """Keep the Union and AppendFields contracts for later runs with different inputs."""
     data_csv = tmp_path / "trades.csv"
     data_csv.write_text("TradeId,Amount\nT1,100\nT2,250\n", encoding="utf-8")
 
@@ -151,11 +151,8 @@ def test_phase2_runtime_facts_optimizes_homogeneous_union_and_folds_param_table(
     artifact.write(pkg_dir)
     assert artifact.manifest["runtime_facts_used"] is True
     transforms = (pkg_dir / "transforms.py").read_text(encoding="utf-8")
-    # Homogeneous Union uses clean pd.concat instead of stack_union_rows.
-    assert "pd.concat" in transforms
-    assert "stack_union_rows" not in transforms
-    # 1-row parameter table was folded into direct column assignment.
-    assert "append_fields_tables" not in transforms
+    assert "stack_union_rows" in transforms
+    assert "append_rows" in transforms
     # CSV-only workflow omits YXDB and Excel readers/writers in io_utils.py.
     io_src = (pkg_dir / "io_utils.py").read_text(encoding="utf-8")
     assert "read_yxdb_frame" not in io_src

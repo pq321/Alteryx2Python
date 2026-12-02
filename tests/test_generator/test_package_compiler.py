@@ -176,7 +176,7 @@ def test_ubs_packages_keep_host_metadata_out_of_generated_python():
         for path, code in package.files.items():
             if not path.endswith(".py"):
                 continue
-            assert re.search(r"(?i)[a-z]:[/\\]|\bbase_dir\b|expected_output_schema|OneDrive", code) is None, path
+            assert re.search(r"(?i)(?<!\w)[a-z]:[/\\]|\bbase_dir\b|expected_output_schema|OneDrive", code) is None, path
             assert "positions.index(" not in code, path
             if path in {"pipeline.py", "transforms.py", "helpers.py"}:
                 assert not re.search(r"(?m)^import (?:ctypes|os)\b", code), path
@@ -186,8 +186,7 @@ def test_ubs_packages_keep_host_metadata_out_of_generated_python():
             assert "def compute_is_wash_suspect(" in pipeline
             assert "def compute_rolling_split_notional(" in pipeline
             assert re.search(r"\.shift\(1(?:,|\))", pipeline)
-            assert "for pos, idx in enumerate(positions):" in pipeline
-            assert pipeline.count("rel = pos - 1") == 1
+            assert "multirow_frame" in pipeline
         if case.name.startswith("04"):
             assert "def join_name_to_source_field(" in pipeline
             assert ".str.rjust(3" in pipeline
@@ -707,7 +706,7 @@ def test_declared_truncation_applies_when_the_same_package_receives_new_data(tmp
     workflow = XmlWorkflowParser().parse(wf_path)
 
     artifact = ModularPackageGenerator().generate(workflow)
-    assert ".str.slice(0, 3)" in artifact.files["transforms.py"]
+    assert "project_select" in artifact.files["transforms.py"]
     pkg_dir = tmp_path / "truncation_pkg"
     artifact.write(pkg_dir)
 
@@ -716,7 +715,11 @@ def test_declared_truncation_applies_when_the_same_package_receives_new_data(tmp
     transform = importlib.import_module(pkg_dir.name).transform
     for code in ("ABC", "ABCDEF"):
         data = pd.DataFrame({"code": [code], "region": ["APAC"]})
-        result = transform({f"input_{inp}": data})
+        if code == "ABCDEF":
+            with pytest.warns(RuntimeWarning, match="truncated to 3 characters"):
+                result = transform({f"input_{inp}": data})
+        else:
+            result = transform({f"input_{inp}": data})
         assert result.to_dict("records") == [{"code": "ABC", "region": "APAC"}]
         assert data.at[0, "code"] == code
     empty = transform({f"input_{inp}": data.iloc[:0]})
@@ -1478,7 +1481,12 @@ def test_standalone_formula_promotes_decimal_after_append(tmp_path):
         capture_output=True, encoding="utf-8",
     )
     assert run.returncode == 0, run.stderr
-    assert (output / "amount.csv").read_bytes() == (tmp_path / "amount.csv").read_bytes()
+    phase_one = _read_csv(tmp_path / "amount.csv")
+    phase_two = _read_csv(output / "amount.csv")
+    assert [row[:-1] for row in phase_two] == [row[:-1] for row in phase_one]
+    assert phase_two[0][-1] == phase_one[0][-1]
+    assert phase_two[1][-1] == format(float(phase_one[1][-1]), ".15g")
+    assert phase_two[2][-1] == phase_one[2][-1] == ""
 
 
 def test_native_package_formula_preserves_null_arithmetic(tmp_path):

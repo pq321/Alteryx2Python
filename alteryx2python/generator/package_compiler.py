@@ -64,6 +64,18 @@ IO_BOUNDARY_TOOLS = frozenset({
 })
 
 
+def _declared_field_kind(dtype: str) -> str:
+    if dtype == "FixedDecimal":
+        return "decimal"
+    if dtype in INTEGER_BYTES or dtype in {"int64", "Float", "Double", "float64"}:
+        return "numeric"
+    if dtype in {"Bool", "bool"}:
+        return "bool"
+    if dtype in STRING_TYPES or dtype in {"Date", "DateTime", "Time"}:
+        return "string"
+    return "any"
+
+
 def _ident(value: str, default: str = "step") -> str:
     normalized = unicodedata.normalize("NFKC", str(value)).lower()
     cleaned = re.sub(r"[\W_]+", "_", normalized).strip("_") or default
@@ -153,7 +165,6 @@ class _SubgraphEmitter:
         delivery_profile: str | None = None,
         helper_linker: SourceLinker | None = None,
         is_macro: bool = False,
-        runtime_facts: dict[str, Any] | None = None,
         amp_engine: bool | None = None,
         debug_trace: bool = False,
         semantics: str = "strict",
@@ -175,7 +186,6 @@ class _SubgraphEmitter:
         self.trace_anchor_aliases = {node.node_id: node.metadata["trace_anchor_aliases"]
                                      for node in self.workflow.nodes
                                      if debug_trace and node.metadata.get("trace_anchor_aliases")}
-        self.runtime_facts: dict[str, Any] = runtime_facts or {}
         self.pipeline_imports: set[str] = {"from __future__ import annotations", "import pandas as pd"}
         self.stage_defs: list[tuple[str, list[str], str]] = []  # (func_name, source_node_ids, code)
         self.stage_audit: dict[str, tuple[str, str]] = {}
@@ -403,117 +413,41 @@ class _SubgraphEmitter:
                 param = param_names[control]
                 kernel = self.linker.function(project_batch_schema)
                 return [f"return {kernel}({frame}, {param}, {replacements!r}, {cfg.get('order_changed')!r})"], imps, {param}, [], False, {}
-            from alteryx2python.tools.select import (
-                _expected_output_columns, _normalize_select_fields, _preserves_cast_order, _projection_order,
-            )
+            from alteryx2python.tools.select import _expected_output_columns, _normalize_select_fields, project_select
 
-            fields_list = _normalize_select_fields(cfg)
+            fields = _normalize_select_fields(cfg)
+            kernel = self.linker.function(project_select)
+            fields_arg = repr(fields)
+            lines = []
             if selection := node.metadata.get("select_parameter"):
                 from alteryx2python.runtime.app_config import select_field_states
 
                 control, choices = selection
                 param = param_names[control]
+                params_used.add(param)
                 parse_states = self.linker.function(select_field_states)
-                out_kinds: dict[str, str] = {}
-                lines = [f"states = {parse_states}({param}, {choices!r})", "columns = {}"]
-                explicit = [field["source"] for field in fields_list if field["source"] != "*Unknown"]
-                for field in fields_list:
-                    src, dst = field["source"], field["rename"]
-                    chosen = f"states.get({src!r}, {field['selected']!r})"
-                    lines.append(f"if {chosen}:")
-                    if src == "*Unknown":
-                        lines.append(f"    for name in {frame}.columns:")
-                        lines.append(f"        if name not in {explicit!r}:")
-                        lines.append(f"            columns[name] = {frame}[name].copy()")
-                    else:
-                        lines[-1] = f"if {src!r} in {frame}.columns and {chosen}:"
-                        cast, kind_tag = self._native_cast_expr(f"{frame}[{src!r}]", field["dtype"], field.get("size"))
-                        lines.append(f"    columns[{dst!r}] = {cast}.copy()")
-                        out_kinds[dst] = kind_tag or in_kinds.get(src, "any")
-                lines.append(f"return pd.DataFrame(columns, index={frame}.index)")
-                return lines, imps, {param}, [], False, out_kinds
-            unknown = any(f["source"] == "*Unknown" and f["selected"] for f in fields_list)
-            selected = [f for f in fields_list if f["selected"] and f["source"] != "*Unknown"]
-            explicit_sources = [f["source"] for f in fields_list if f["source"] != "*Unknown"]
-            out_kinds: dict[str, str] = {}
-
-            def preserve_schema(lines):
-                if self.writes_yxdb:
-                    from alteryx2python.generator.native_fields import declaration
-
-                    names = {f["source"]: f["rename"] for f in selected}
-                    lines.append(f"field_names = {names!r}")
-                    lines.append(
-                        f"out.attrs['alteryx_schema'] = [{{**field, 'name': field_names.get(field['name'], field['name'])}} "
-                        f"for field in {frame}.attrs.get('alteryx_schema', []) "
-                        "if field_names.get(field['name'], field['name']) in out.columns]"
-                    )
-                    lines.extend(declaration(self, "out", f["rename"], f["dtype"], f.get("size"))
-                                 for f in selected if f["dtype"])
-                return [*lines, "return out"]
-
-            if not unknown:
-                pure_subset = all(
-                    f["rename"] == f["source"]
-                    and not f["dtype"]
-                    for f in selected
-                )
-                order = _expected_output_columns(cfg.get("expected_output_schema"))
-                cols = [f["rename"] for f in selected]
-                if order:
-                    cols = [c for c in order if c in cols] + [c for c in cols if c not in order]
-                if pure_subset:
-                    for c in cols:
-                        if c in in_kinds:
-                            out_kinds[c] = in_kinds[c]
-                    if self.writes_yxdb:
-                        return preserve_schema([f"out = {frame}[{cols!r}].copy()"]), imps, params_used, [], False, out_kinds
-                    return [f"return {frame}[{cols!r}].copy()"], imps, params_used, [], True, out_kinds
-
-                col_exprs: list[str] = []
-                for f in selected:
-                    src, dst = f["source"], f["rename"]
-                    cast_code, k_tag = self._native_cast_expr(
-                        f"{frame}[{src!r}]", f["dtype"], f.get("size")
-                    )
-                    if cast_code == f"{frame}[{src!r}]":
-                        cast_code += ".copy()"
-                        k_tag = in_kinds.get(src, "any")
-                    out_kinds[dst] = k_tag
-                    col_exprs.append(f"{dst!r}: {cast_code}")
-                lines = [f"out = pd.DataFrame({{{', '.join(col_exprs)}}}, index={frame}.index)"]
-                if order:
-                    lines.append(f"ordered = [c for c in {order!r} if c in out.columns]")
-                    lines.append("out = out.reindex(columns=ordered + [c for c in out.columns if c not in ordered])")
-                elif _preserves_cast_order(cfg.get("order_changed"), selected):
-                    order_fields = self.linker.function(_projection_order)
-                    mappings = [{"source": field["source"], "rename": field["rename"]} for field in selected]
-                    lines.append(f"out = out.loc[:, {order_fields}({frame}.columns, {mappings!r}, out.columns)]")
-                return preserve_schema(lines), imps, params_used, [], not self.writes_yxdb, out_kinds
-
-            # Select with *Unknown enabled
-            out_kinds.update(in_kinds)
-            dropped = [f["source"] for f in fields_list if not f["selected"] and f["source"] != "*Unknown"]
-            lines = [f"out = {frame}.copy()"]
-            if dropped:
-                lines.append(f"out = out.drop(columns=[c for c in {dropped!r} if c in out.columns])")
-            renames = {f["source"]: f["rename"] for f in selected if f["rename"] != f["source"]}
-            if renames:
-                lines.append(f"out = out.rename(columns={renames!r})")
-                for s_col, d_col in renames.items():
-                    if s_col in out_kinds:
-                        out_kinds[d_col] = out_kinds.pop(s_col)
-            for f in selected:
-                dst = f["rename"]
-                if f["dtype"]:
-                    cast_code, k_tag = self._native_cast_expr(
-                        f"out[{dst!r}]", f["dtype"], f.get("size")
-                    )
-                    lines.append(f"out[{dst!r}] = {cast_code}")
-                    out_kinds[dst] = k_tag
-            return preserve_schema(lines), imps, params_used, [], not self.writes_yxdb, out_kinds
+                lines = [
+                    f"states = {parse_states}({param}, {choices!r})",
+                    f"fields = [{{**field, 'selected': (field['source'] == '*Unknown' or field['source'] in {frame}.columns)"
+                    f" and states.get(field['source'], field['selected'])}} for field in {fields!r}]",
+                ]
+                fields_arg = "fields"
+            explicit = {field["source"] for field in fields}
+            unknown = any(field["source"] == "*Unknown" and field["selected"] for field in fields)
+            out_kinds = {name: value for name, value in in_kinds.items() if unknown and name not in explicit}
+            for field in fields:
+                source = field["source"]
+                if source != "*Unknown" and (field["selected"] or selection):
+                    dtype = field["dtype"]
+                    out_kinds[field["rename"]] = _declared_field_kind(dtype) if dtype else in_kinds.get(source, "any")
+            order_changed = cfg.get("order_changed")
+            expected = _expected_output_columns(cfg.get("expected_output_schema"))
+            lines.append(f"return {kernel}({frame}, {fields_arg}, {order_changed!r}, {expected!r}, semantics={self.semantics!r})")
+            return lines, imps, params_used, [], not selection, out_kinds
 
         if kind == "Formula":
+            from alteryx2python.tools.formula import convert_formula_field
+
             lines = [f"out = {frame}.copy()"]
             out_kinds = dict(in_kinds)
             for idx, f_entry in enumerate(cfg.get("formula_fields", [])):
@@ -551,15 +485,9 @@ class _SubgraphEmitter:
                         field = f"out[{target_col!r}]"
                         stringify = self.linker.function(to_string_series)
                         lines.append(f"{field} = {stringify}({field}).mask({field}.isna())")
-                    cast_code, k_tag = self._native_cast_expr(
-                        f"out[{target_col!r}]", f_type, f_entry.get("size")
-                    )
-                    if cast_code != f"out[{target_col!r}]":
-                        lines.append(f"out[{target_col!r}] = {cast_code}")
-                    if self.writes_yxdb:
-                        from alteryx2python.generator.native_fields import declaration
-
-                        lines.append(declaration(self, "out", target_col, f_type, f_entry.get("size")))
+                    convert = self.linker.function(convert_formula_field)
+                    lines.append(f"{convert}(out, {target_col!r}, {f_type!r}, {f_entry.get('size')!r}, semantics={self.semantics!r})")
+                    k_tag = _declared_field_kind(f_type)
                 out_kinds[target_col] = k_tag
 
             lines.append("return out")
@@ -620,63 +548,20 @@ class _SubgraphEmitter:
             return body, imps, params_used, [], True, dict(in_kinds)
 
         if kind == "Summarize":
-            s_fields = cfg.get("summarize_fields", [])
-            sort_groups = not self.amp_engine
-            if not s_fields:
+            from alteryx2python.tools.summarize import SUMMARY_ACTIONS, summarize_frame
+
+            fields = cfg.get("summarize_fields", [])
+            if not fields:
                 raise UnsupportedLowering("Summarize requires fields")
-            group_fields = [f for f in s_fields if f["action"] == "GroupBy"]
-            measures = [f for f in s_fields if f["action"] != "GroupBy"]
-            groups = [f["field"] for f in group_fields]
-            out_cols = [f.get("rename") or f["field"] for f in [*group_fields, *measures]]
+            if cfg.get("_ordered_count_fallback"):
+                from alteryx2python.generator.native_tabular import lower_tabular
 
-            agg_map = {
-                "Sum": "sum",
-                "Count": "size",
-                "Min": "min",
-                "Max": "max",
-                "Avg": "mean",
-                "Median": "median",
-            }
-            simple_groups = (
-                bool(groups)
-                and all(not f.get("rename") or f["rename"] == f["field"] for f in group_fields)
-                and len(set(out_cols)) == len(out_cols)
-                and all(m["action"] in agg_map for m in measures)
-                and set(out_cols[len(groups) :]).isdisjoint({"self", "func", "engine", "engine_kwargs"})
-            )
-            if simple_groups:
-                lines = [
-                    f"if {frame}.empty:",
-                    f"    return pd.DataFrame(columns={out_cols!r})",
-                ]
-                num_cols = sorted({m["field"] for m in measures if m["action"] in {"Sum", "Avg", "Median"}})
-                work = frame
-                if num_cols:
-                    lines.append(f"work = {frame}.copy()")
-                    for nc in num_cols:
-                        lines.append(f'work[{nc!r}] = pd.to_numeric(work[{nc!r}], errors="coerce")')
-                    work = "work"
-                if measures:
-                    named_aggs = ", ".join(
-                        f"{(m.get('rename') or m['field'])!r}: "
-                        f"({(groups[0] if m['action'] == 'Count' else m['field'])!r}, {agg_map[m['action']]!r})"
-                        for m in measures
-                    )
-                    lines.append(f"grouped = {work}.groupby({groups!r}, sort={sort_groups}, dropna=False)")
-                    lines.append(f"return grouped.agg(**{{{named_aggs}}}).reset_index()")
-                else:
-                    lines.append(f"distinct_groups = {work}[{groups!r}].drop_duplicates()")
-                    if sort_groups:
-                        lines.append(f'distinct_groups = distinct_groups.sort_values({groups!r}, kind="stable")')
-                    lines.append("return distinct_groups.reset_index(drop=True)")
-                return lines, imps, params_used, [], False, {}
-
-            # General Summarize fallback (handles Concat, Mode, CountBlank, ungrouped reductions, etc.)
-            from alteryx2python.generator.native_tabular import lower_tabular
-
-            dummy_compiler = type("_C", (), {"linker": self.linker})()
-            body = lower_tabular(dummy_compiler, "Summarize", {**cfg, "sort_groups": sort_groups}, frame)
-            return body, imps, params_used, [], False, {}
+                return lower_tabular(self, kind, cfg, frame), imps, params_used, [], False, {}
+            for field in fields:
+                if field["action"] not in SUMMARY_ACTIONS:
+                    raise UnsupportedLowering(f"Unsupported Summarize action: {field['action']}")
+            summarize = self.linker.function(summarize_frame)
+            return [f"return {summarize}({frame}, {fields!r}, {not self.amp_engine!r})"], imps, params_used, [], False, {}
 
         if kind == "Unique":
             u_fields = cfg.get("unique_fields")
@@ -728,9 +613,6 @@ class _SubgraphEmitter:
             frames_expr = "[" + ", ".join(arg_names[a] for a in ordered) + "]"
             mode = str(cfg.get("mode", "ByName")).lower()
             lines = [f"frames = {frames_expr}"]
-            homogeneous_nodes = set(self.runtime_facts.get("union_homogeneous_nodes") or ())
-            is_proven_homogeneous = node.node_id in homogeneous_nodes and mode == "byname"
-
             if mode == "byname":
                 lines.extend(lower_union_by_name(self, cfg))
             elif mode == "bypos":
@@ -747,14 +629,8 @@ class _SubgraphEmitter:
             else:
                 raise UnsupportedLowering(f"Unsupported Union mode: {mode}")
 
-            if is_proven_homogeneous:
-                lines.extend([
-                    "aligned = [f.reindex(columns=columns) for f in frames]",
-                    "return pd.concat(aligned, ignore_index=True)",
-                ])
-            else:
-                h_stack = self.linker.function(stack_union_rows)
-                lines.append(f"return {h_stack}(frames, columns)")
+            h_stack = self.linker.function(stack_union_rows)
+            lines.append(f"return {h_stack}(frames, columns)")
             return lines, imps, params_used, [], False, {}
 
         if kind in {"FindReplace", "JoinMultiple"}:
@@ -1214,6 +1090,10 @@ class _SubgraphEmitter:
             )
 
         if kind == "MultiFieldFormula":
+            from alteryx2python.tools.formula import convert_formula_field
+            from alteryx2python.tools.multifieldformula import multifield_output_contract
+
+            dtype, size = multifield_output_contract(cfg)
             p_ast = self.operators[node.node_id].expression("expression")
             params_used |= self._collect_expr_params(p_ast, param_names)
             flds = [str(f) for f in cfg.get("fields", [])]
@@ -1258,22 +1138,21 @@ class _SubgraphEmitter:
                     '        row["_CurrentField_"] = row[field]',
                     '        row["_CurrentFieldName_"] = field',
                     f"        values.append({expr_c})",
-                    f"    out[{target}] = values",
                 ])
-            if cfg.get("change_field_type"):
-                output_type = cfg.get("output_field_type", {})
-                dtype, size = output_type.get("type"), output_type.get("size")
-                if dtype == "FixedDecimal" and size and output_type.get("scale") is not None:
-                    size = f'{size}.{output_type["scale"]}'
-                cast, _ = self._native_cast_expr(f"out[{target}]", dtype, size)
-                lines.append(f"    out[{target}] = {cast}")
+                values = "pd.Series(values, index=out.index, dtype=object)" if dtype else "values"
+                lines.append(f"    out[{target}] = {values}")
+            if dtype:
+                convert = self.linker.function(convert_formula_field)
+                lines.append(f"    {convert}(out, {target}, {dtype!r}, {size!r}, semantics={self.semantics!r})")
             lines.append("return out")
             return lines, imps, params_used, [], False, {}
 
         if kind == "MultiRowFormula":
             from dataclasses import fields as dc_fields, is_dataclass
             from alteryx2python.expressions.ast import FieldReference
-            from alteryx2python.tools.multirowformula import _empty_row_values, _empty_value_for, _target_field, other_rows_mode
+            from alteryx2python.tools.multirowformula import (
+                _empty_row_values, _target_field, multirow_frame, other_rows_mode,
+            )
 
             target = _target_field(cfg)
             p_ast = self.operators[node.node_id].expression("expression")
@@ -1297,10 +1176,9 @@ class _SubgraphEmitter:
             other_rows = other_rows_mode(cfg)
             nearest = other_rows == "Nearest"
             empty = other_rows == "Empty"
-            ordered_frame = (
-                f"{frame}.sort_values({groups!r}, kind='stable', na_position='first')" if groups else frame
-            )
-            if not nearest and all(offset < 0 and fld.casefold() != target.casefold() for offset, fld in refs.values()):
+            if not groups and not nearest and all(
+                offset < 0 and fld.casefold() != target.casefold() for offset, fld in refs.values()
+            ):
                 aliases = {ref: f"lag_{i}" for i, ref in enumerate(refs, 1)}
                 lowered = try_lower_vectorized(
                     p_ast, "out", param_names=param_names, param_meta=self.config_spec.parameter_meta,
@@ -1312,10 +1190,7 @@ class _SubgraphEmitter:
                     },
                 )
                 if lowered is not None:
-                    lines = [f"out = {ordered_frame}.copy()"]
-                    if groups and refs:
-                        lines.append(f"grouped = out.groupby({groups!r}, sort=False, dropna=False)")
-                    source = "grouped" if groups else "out"
+                    lines = [f"out = {frame}.copy()"]
                     if empty and any(in_kinds.get(fld, "any") == "any" for _, fld in refs.values()):
                         lines.append(f"boundary = {self.linker.function(_empty_row_values)}(out)")
                     for ref, (offset, fld) in refs.items():
@@ -1328,7 +1203,7 @@ class _SubgraphEmitter:
                                 defaults = {"numeric": 0, "decimal": 0, "bool": False, "string": ""}
                                 if field_kind in defaults:
                                     fill = f", fill_value={defaults[field_kind]!r}"
-                        lines.append(f"{aliases[ref]} = {source}[{fld!r}].shift({-offset}{fill})")
+                        lines.append(f"{aliases[ref]} = out[{fld!r}].shift({-offset}{fill})")
                     lines.append(f"out[{target!r}] = {lowered.code}")
                     kind_out = lowered.kind
                     if dtype:
@@ -1340,61 +1215,12 @@ class _SubgraphEmitter:
                     }
 
             expr_c = self._scalar_expression(p_ast, param_names, static_consts)
-            lines = [f"ordered = {ordered_frame}", "rows = ordered.to_dict('records')"]
-            if empty and refs:
-                lines.append(f"boundary = {self.linker.function(_empty_row_values)}({frame})")
-            if not cfg.get("update_field"):
-                initial = _empty_value_for(dtype)
-                lines.extend(["for row in rows:", f"    row[{target!r}] = {initial!r}"])
-                if empty and refs:
-                    lines.append(f"boundary[{target!r}] = {initial!r}")
-            lines.append(
-                f"pos_by_group = ordered.groupby({groups!r}, sort=False, dropna=False, observed=True).indices"
-                if groups else "pos_by_group = {(): range(len(rows))}"
-            )
-            loop = [
-                "    rec = rows[idx]",
-                "    row = dict(rec)",
-            ]
-            neighbors = {}
-            for ref_name, (offset, fld) in refs.items():
-                if offset not in neighbors:
-                    neighbor = f"neighbor_{len(neighbors) + 1}"
-                    neighbors[offset] = neighbor
-                    fb = "(positions[0] if rel < 0 else positions[-1])" if nearest else "None"
-                    loop.extend([
-                        f"    rel = pos {'-' if offset < 0 else '+'} {abs(offset)}",
-                        f"    {neighbor} = positions[rel] if 0 <= rel < len(positions) else {fb}",
-                    ])
-                neighbor = neighbors[offset]
-                boundary_value = f"boundary.get({fld!r})" if empty else "None"
-                loop.append(f"    row[{ref_name!r}] = {boundary_value} if {neighbor} is None else rows[{neighbor}].get({fld!r})")
-            conv = (
-                "bool" if dtype.lower() == "bool" else (
-                    "int" if dtype.lower() in {"byte", "int16", "int32", "int64"} else (
-                        "float" if dtype.lower() in {"fixeddecimal", "double", "float"} else None
-                    )
-                )
-            )
-            comp = f"val if val is None or pd.isna(val) else {conv}(val)" if conv else "val"
-            if dtype.lower() == "fixeddecimal":
-                from alteryx2python.tools.multirowformula import _coerce_value
-
-                converter = self.linker.function(_coerce_value)
-                comp = f"{converter}(val, {dtype!r}, {cfg.get('create_field_size', '')!r})"
-            loop.extend([
-                "    try:",
-                f"        val = {expr_c}",
-                "    except TypeError:",
-                "        val = None",
-                f"    rec[{target!r}] = {comp}",
-            ])
-            lines += [
-                "for positions in pos_by_group.values():",
-                "    for pos, idx in enumerate(positions):",
-                *["    " + line for line in loop],
-                f"out_cols = list(ordered.columns) + ([] if {target!r} in ordered.columns else [{target!r}])",
-                "return pd.DataFrame(rows, columns=out_cols)",
+            apply_rows = self.linker.function(multirow_frame)
+            lines = [
+                f"return {apply_rows}({frame}, {target!r}, lambda row, _field_types: {expr_c}, "
+                f"group_by_fields={groups!r}, num_rows={int(cfg.get('num_rows', 1))!r}, "
+                f"other_rows={other_rows!r}, update_field={bool(cfg.get('update_field'))!r}, "
+                f"create_type={dtype!r}, create_size={cfg.get('create_field_size', '')!r})",
             ]
             return lines, imps, params_used, [], False, {}
 
@@ -2410,7 +2236,6 @@ class ModularPackageGenerator:
             parameters=param_specs,
             parameter_bindings=prepared.metadata.get("parameter_bindings", []),
             parameter_expressions=param_exprs,
-            runtime_facts=runtime_facts,
             preserve_anchors=optimization_level == 0,
         )
 
@@ -2451,7 +2276,6 @@ class ModularPackageGenerator:
             config_spec,
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
-            runtime_facts=runtime_facts,
             amp_engine=amp_engine,
             debug_trace=debug_trace,
             semantics=semantics,

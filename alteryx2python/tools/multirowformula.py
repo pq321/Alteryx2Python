@@ -64,8 +64,7 @@ def _group_key(row: dict[str, Any], group_by_fields: list[str]) -> tuple[Any, ..
     return tuple(None if pd.isna(value) else value for value in values)
 
 
-def _resolve_reference_index(position: int, offset: int, group_positions: list[int], other_rows: str) -> int | None:
-    group_index = group_positions.index(position)
+def _resolve_reference_index(group_index: int, offset: int, group_positions: list[int], other_rows: str) -> int | None:
     target_group_index = group_index + offset
     if 0 <= target_group_index < len(group_positions):
         return group_positions[target_group_index]
@@ -96,6 +95,55 @@ def _add_row_references(
                 row_context[f"Row+{offset}:{field_name}"] = value
 
 
+def multirow_frame(
+    input_frame, target_field, evaluate_row, *, group_by_fields, num_rows,
+    other_rows, update_field, create_type, create_size,
+):
+    """Evaluate neighbors within each group in stable ascending group order."""
+    ensure_fields_exist(input_frame, group_by_fields)
+    if group_by_fields:
+        output = input_frame.sort_values(
+            group_by_fields, kind="stable", na_position="first", ignore_index=True,
+        )
+    else:
+        output = input_frame.copy()
+    rows = output.to_dict("records")
+    positions_by_group = {}
+    for index, row in enumerate(rows):
+        positions_by_group.setdefault(_group_key(row, group_by_fields), []).append(index)
+
+    field_types = frame_field_types(input_frame)
+    if not update_field:
+        field_types[target_field] = create_type
+        initial_value = _empty_value_for(create_type)
+        for row in rows:
+            row[target_field] = initial_value
+    boundary = (
+        {name: _empty_value_for(dtype) for name, dtype in field_types.items()}
+        if other_rows == "Empty"
+        else {}
+    )
+
+    for positions in positions_by_group.values():
+        for group_index, index in enumerate(positions):
+            row = rows[index]
+            row_context = dict(row)
+            _add_row_references(
+                row_context, rows, group_index, positions, num_rows, other_rows, field_types, boundary,
+            )
+            try:
+                computed = evaluate_row(row_context, field_types)
+            except TypeError:
+                computed = None
+            row[target_field] = _coerce_value(computed, create_type, create_size)
+
+    output[target_field] = pd.Series([row[target_field] for row in rows], index=output.index, dtype=object)
+    if not update_field and create_type and (create_size or create_type != "FixedDecimal"):
+        contract_size = create_size if create_type in STRING_TYPES | {"FixedDecimal"} else None
+        set_field_contract(output, target_field, create_type, contract_size)
+    return output
+
+
 def multirowformula_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
@@ -114,53 +162,16 @@ def multirowformula_tool(
     if not expression:
         raise ValueError("MultiRowFormula config requires expression")
     group_by_fields = [str(field) for field in config.get("group_by_fields", [])]
-    ensure_fields_exist(input_frame, group_by_fields)
     other_rows = other_rows_mode(config)
     num_rows = int(config.get("num_rows", 1))
-    create_type = config.get("create_field_type", "")
-    create_size = config.get("create_field_size", "")
-
-    rows = input_frame.copy().to_dict("records")
-    field_types = frame_field_types(input_frame)
-    if not config.get("update_field"):
-        field_types[target_field] = config.get("create_field_type")
-        initial_value = _empty_value_for(field_types[target_field])
-        for row in rows:
-            row[target_field] = initial_value
-    boundary = (
-        {name: _empty_value_for(dtype) for name, dtype in field_types.items()}
-        if other_rows == "Empty"
-        else {}
-    )
-
-    positions_by_group: dict[tuple[Any, ...], list[int]] = {}
-    for index, row in enumerate(rows):
-        positions_by_group.setdefault(_group_key(row, group_by_fields), []).append(index)
-
     parsed_expression = parse_expression(expression)
-    for index, row in enumerate(rows):
-        row_context = dict(row)
-        _add_row_references(
-            row_context,
-            rows,
-            index,
-            positions_by_group[_group_key(row, group_by_fields)],
-            num_rows,
-            other_rows,
-            field_types,
-            boundary,
-        )
-        try:
-            computed = evaluate_expression(parsed_expression, row_context, field_types=field_types)
-        except TypeError:
-            computed = None
-        row[target_field] = _coerce_value(computed, create_type, create_size)
-
-    output = input_frame.copy()
-    output[target_field] = pd.Series([row[target_field] for row in rows], index=output.index, dtype=object)
-    if not config.get("update_field") and create_type and (create_size or create_type != "FixedDecimal"):
-        contract_size = create_size if create_type in STRING_TYPES | {"FixedDecimal"} else None
-        set_field_contract(output, target_field, create_type, contract_size)
+    output = multirow_frame(
+        input_frame, target_field,
+        lambda row, field_types: evaluate_expression(parsed_expression, row, field_types=field_types),
+        group_by_fields=group_by_fields, num_rows=num_rows, other_rows=other_rows,
+        update_field=bool(config.get("update_field")), create_type=config.get("create_field_type", ""),
+        create_size=config.get("create_field_size", ""),
+    )
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

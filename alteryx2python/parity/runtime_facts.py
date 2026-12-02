@@ -29,7 +29,11 @@ def _column_kinds(snapshot: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def extract_runtime_facts(workflow: WorkflowIR, capture: dict[str, Any] | None) -> dict[str, Any]:
-    """Build lightweight structural facts from a Phase 1 capture without exposing raw data."""
+    """Summarize the observed Phase 1 run for diagnostics without exposing raw data.
+
+    Captured columns and Union kinds describe one run. They cannot guarantee
+    future inputs have the same schema, field types, widths, or scales.
+    """
     if not isinstance(capture, dict) or not capture.get("nodes"):
         return {}
 
