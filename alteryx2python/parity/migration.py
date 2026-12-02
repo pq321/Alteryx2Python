@@ -645,14 +645,16 @@ def resume_migration(directory, *, native_outcome=None, failed_nodes=(), skipped
     return result
 
 
-def launch_designer(directory, mode, pid, launcher=None):
+def launch_designer(directory, mode, pid, launcher=None, timeout=600):
     verify_manifest(directory / "native")
     if (directory / "answers.json").is_file():
         print(f"Using recorded App answers from {directory / 'answers.json'}.", file=sys.stderr, flush=True)
-    return launch_designer_plan(directory / "designer-plan.json", directory / "designer-run.json", mode, pid, launcher)
+    return launch_designer_plan(
+        directory / "designer-plan.json", directory / "designer-run.json", mode, pid, launcher, timeout=timeout,
+    )
 
 
-def launch_designer_plan(plan, report, mode, pid=None, launcher=None, *, log=None, timeout=180):
+def launch_designer_plan(plan, report, mode, pid=None, launcher=None, *, log=None, timeout=600):
     runner = Path(__file__).resolve().parents[2] / "scripts" / "designer_click_run.ps1"
     shell = shutil.which("pwsh")
     if shell is None or not runner.is_file():

@@ -369,3 +369,65 @@ def test_deliver_shows_compare_blockers_and_unverified_candidate(tmp_path, has_c
         assert f"python -I -X utf8 '{candidate}' --config '{candidate / 'config.toml'}'" in md
     else:
         assert "phase-two-candidate" not in md and "```powershell" not in md
+
+
+def test_designer_step_supports_timeout_flag_and_timeout_retry_hint(tmp_path, monkeypatch, capsys):
+    case = tmp_path / "Confirm Suppression" / "case"
+    (case / "native").mkdir(parents=True)
+    presentation.write_json(case / "migration.json", {
+        "native_workflow": str(case / "native" / "instrumented.yxmd"),
+    })
+    monkeypatch.setattr(presentation, "verify_manifest", lambda _p: {"engine_mode": "amp", "probe_mode": "outputs_only"})
+
+    recorded = []
+
+    def fake_launch(directory, mode, pid, launcher=None, timeout=600):
+        recorded.append(timeout)
+        return {
+            "status": "blocked",
+            "stage": "wait for instrumented.yxmd outputs",
+            "detail": "Designer automation timed out during 'wait for instrumented.yxmd outputs'.",
+        }
+
+    monkeypatch.setattr(presentation, "launch_designer", fake_launch)
+    assert cli.main(["demo", "designer", "--case", str(case)]) == 1
+    out1 = capsys.readouterr().out
+    assert recorded[-1] == 600
+    assert "--timeout 900" in out1
+
+    assert cli.main(["demo", "designer", "--case", str(case), "--timeout", "900"]) == 1
+    out2 = capsys.readouterr().out
+    assert recorded[-1] == 900
+    assert "--timeout 1200" in out2
+
+
+def test_deliver_summary_lists_cli_py_and_interactive_flag_for_app_parameters(tmp_path, monkeypatch):
+    case = tmp_path / "Topday Rec" / "case"
+    compare_dir = case / "compare"
+    o2_pkg = compare_dir / "o2" / "package"
+    o2_pkg.mkdir(parents=True)
+    presentation.write_json(o2_pkg / "manifest.json", {
+        "workflow_name": "EUC-37970 Topday Rec",
+        "parameters": [{"name": "Date (121)", "python_name": "date_121"}],
+    })
+    report_path = compare_dir / "acceptance.json"
+    presentation.write_json(report_path, {
+        "verification": "designer-target",
+        "status": "coarse_match",
+        "native_status": "success",
+        "as_of": "2026-12-03 00:41:22",
+        "input_dir": str(case),
+        "report": str(report_path),
+        "targets": {
+            "o2": {"status": "success", "package": str(o2_pkg), "config": str(compare_dir / "o2" / "case_config.json")},
+        },
+        "sinks": [],
+    })
+    presentation.write_json(case / "presentation-result.json", {"report": str(report_path), "node": None})
+    monkeypatch.setattr(presentation, "verify_target_receipt", lambda *_a, **_kw: None)
+
+    assert cli.main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+    md = (compare_dir / "delivery-summary.md").read_text(encoding="utf-8")
+    assert str(o2_pkg / "cli.py") in md
+    assert "--interactive --use-workflow-output-paths" in md
+    assert "--help" in md

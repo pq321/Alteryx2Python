@@ -1773,9 +1773,9 @@ function Run-Case($Case) {
                 }
             }
             if ($allSettled) { $true }
-        } ([Math]::Min(30, $TimeoutSeconds)))
+        } ([Math]::Min(60, $TimeoutSeconds)))
     }
-    $finishTimeout = [Math]::Min(15, $TimeoutSeconds)
+    $finishTimeout = [Math]::Min(45, $TimeoutSeconds)
     Set-DesignerStage "wait for $name to finish" ($finishTimeout + 10)
     $idle = Wait-For {
         if ([DesignerMouse]::IsRunReady($handle)) { $true }

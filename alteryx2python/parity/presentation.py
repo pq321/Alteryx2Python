@@ -65,6 +65,8 @@ def add_parser(subparsers, handler):
                           help="Re-enter App answers and logging event choices instead of reusing the saved profile")
     designer.add_argument("--archive", action="store_true",
                           help="Use a timestamped case folder even for the first run")
+    designer.add_argument("--timeout", type=int, default=600, metavar="SECONDS",
+                          help="Designer automation timeout in seconds (5 to 3600, default: 600)")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
     designer.add_argument("-v", "--verbose", action="store_true", help="Print step-by-step diagnostic progress")
     compare = steps.add_parser("compare", help="Compare Designer output with the standalone target")
@@ -342,8 +344,11 @@ def _designer(args, state_file, state):
     if args.prepare_only:
         lines.append(f'Next: demo designer --case "{case}"')
         return {**result, "display": "\n".join(lines)}, 0
+    timeout = int(getattr(args, "timeout", 600) or 600)
+    if not 5 <= timeout <= 3600:
+        raise ValueError("Designer timeout must be between 5 and 3600 seconds")
     try:
-        receipt = launch_designer(case, args.app_launch, args.designer_pid, args.designer_launcher)
+        receipt = launch_designer(case, args.app_launch, args.designer_pid, args.designer_launcher, timeout)
     except PathAccessError as error:
         record_path_issue(case, error.issue)
         raise
@@ -384,7 +389,13 @@ def _designer(args, state_file, state):
     if completed:
         lines.append("Next: demo compare")
     elif receipt["status"] == "blocked":
-        lines.append(f'Retry this prepared case after clearing the Designer blocker: demo designer --case "{case}"')
+        if "timed out" in str(receipt.get("detail", "")).lower():
+            suggested = min(3600, max(900, timeout + 300))
+            lines.append(
+                f'Retry this prepared case with a larger timeout: demo designer --case "{case}" --timeout {suggested}'
+            )
+        else:
+            lines.append(f'Retry this prepared case after clearing the Designer blocker: demo designer --case "{case}"')
     return {**result, "display": "\n".join(lines)}, 0 if completed else 1
 
 
@@ -1244,10 +1255,12 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
     pkg_path = Path(preferred["package"]) if preferred.get("package") else None
     manifest_file = pkg_path / "manifest.json" if pkg_path else None
     workflow_name = case.parent.name
+    has_app_params = False
     if manifest_file and manifest_file.is_file():
         try:
             manifest_data = _read(manifest_file)
             workflow_name = manifest_data.get("workflow_name") or workflow_name
+            has_app_params = bool(manifest_data.get("parameters"))
         except (OSError, ValueError):
             pass
     slug = _workflow_slug(workflow_name)
@@ -1313,21 +1326,27 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
         pkg = Path(packages[level]["package"])
         tag = "recommended" if level == "o2" else "unoptimized"
         md.append(f"- **`-O{level[1:]}` package ({tag})**: `{pkg}`")
+        md.append(f"  - CLI entrypoint: `{pkg / 'cli.py'}` (invoked automatically by `python {pkg}` via `__main__.py`)")
         md.append(f"  - Pipeline: `{pkg / 'pipeline.py'}`")
         md.append(f"  - Config: `{pkg / 'config.toml'}`")
 
     if pkg_path is not None:
         pkg_arg = _powershell_arg(pkg_path)
+        interactive_flag = " --interactive" if has_app_params else ""
         md.extend([
             "",
             "### Run Standalone Python",
             "",
             "```powershell",
-            "# Run using the workflow's own configured output paths (e.g. share drive / local paths in .yxmd):",
-            f"python -I -X utf8 {pkg_arg} --use-workflow-output-paths",
+            "# Run using the workflow's own configured output paths (e.g. share drive / local paths in .yxmd/.yxwz):",
+            f"python -I -X utf8 {pkg_arg}{interactive_flag} --use-workflow-output-paths",
             "",
-            "# Or redirect inputs and outputs to custom directories:",
-            f"python -I -X utf8 {pkg_arg} --input-dir '<INPUT_DIR>' --output-dir '<OUTPUT_DIR>'",
+            "# Or redirect inputs and outputs to custom directories (passing cli.py directly is equivalent):",
+            f"python -I -X utf8 {pkg_arg}{interactive_flag} --input-dir '<INPUT_DIR>' --output-dir '<OUTPUT_DIR>'",
+            *(
+                ["", "# See all Analytic App parameter flags:", f"python -I -X utf8 {pkg_arg} --help"]
+                if has_app_params else []
+            ),
             "```",
         ])
         if preferred_level and preferred_level in replay_commands:
