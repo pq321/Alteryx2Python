@@ -10,12 +10,14 @@ import pytest
 from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.generator.python_generator import PythonGenerator
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
+from alteryx2python.tools.csv_input import read_csv_input
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 
-def _file_config(reference, options, file_format="0"):
+def _file_config(reference, options, file_format="0", *, record_limit=None):
+    limit = "" if record_limit is None else f' RecordLimit="{record_limit}"'
     return (
-        f'<File FileFormat="{file_format}">{reference}</File>'
+        f'<File FileFormat="{file_format}"{limit}>{reference}</File>'
         f"<FormatSpecificOptions>{options}</FormatSpecificOptions>"
     )
 
@@ -33,7 +35,7 @@ def _phase_one(workflow, directory):
     return result.node_results
 
 
-def _standalone_rows(workflow, directory, level=2):
+def _run_standalone(workflow, directory, level=2):
     destination = directory / f"o{level}"
     package = destination / "package"
     output = destination / "out"
@@ -46,8 +48,16 @@ def _standalone_rows(workflow, directory, level=2):
         timeout=30,
     )
     assert process.returncode == 0, process.stderr
-    with (output / "result.csv").open(encoding="utf-8-sig", newline="") as stream:
+    return output
+
+
+def _csv_rows(path):
+    with path.open(encoding="utf-8-sig", newline="") as stream:
         return list(csv.reader(stream))
+
+
+def _standalone_rows(workflow, directory, level=2):
+    return _csv_rows(_run_standalone(workflow, directory, level) / "result.csv")
 
 
 def _assert_input_result(builder, directory, source, columns, rows):
@@ -129,6 +139,66 @@ def test_join_crm_to_headerless_field_1(tmp_path):
     assert result["Right"]["Field_1"].tolist() == ["CRM,right-only"]
     for level in (0, 2):
         assert _standalone_rows(workflow, tmp_path, level) == expected
+
+
+@pytest.mark.parametrize(("data", "field_values", "matched"), [
+    pytest.param(b"\r\nCRM1\r\n\r\nCRM2\r\n", [None, "CRM1", None, "CRM2"], ["CRM1"], id="leading-blank"),
+    pytest.param(b"\r\n\r\n\r\n", [None, None, None], [], id="all-blank"),
+])
+def test_join_crm_to_headerless_csv_with_blank_records(tmp_path, data, field_values, matched):
+    (tmp_path / "suppressions.csv").write_bytes(data)
+    builder = WorkflowBuilder()
+    crm_values = ["CRM1", "CRM,left-only"]
+    left = builder.add_text_input(["CRM"], [[value] for value in crm_values])
+    options = "<HeaderRow>False</HeaderRow><Delimeter>,</Delimeter><CodePage>28591</CodePage><FieldLen>254</FieldLen>"
+    right = builder._node("DbFileInput", _file_config("suppressions.csv", options), (100, 200))
+    join = builder.add_join("CRM", "Field_1")
+    builder.connect(left, join, target_anchor="Left")
+    builder.connect(right, join, target_anchor="Right")
+    builder.connect(right, builder.add_csv_output("input_rows.csv"))
+    builder.connect(join, builder.add_csv_output("result.csv"), source_anchor="Join")
+    builder.connect(join, builder.add_csv_output("left.csv"), source_anchor="Left")
+    workflow = _parse(builder, tmp_path)
+
+    results = _phase_one(workflow, tmp_path)
+    source = results[str(right)].outputs["Output"]
+    assert source.columns.tolist() == ["Field_1"]
+    assert [None if pd.isna(value) else value for value in source["Field_1"]] == field_values
+    joined = results[str(join)].outputs
+    join_rows = [[key, key] for key in matched]
+    left_rows = [[key] for key in crm_values if key not in matched]
+    assert joined["Join"].columns.tolist() == ["CRM", "Field_1"]
+    assert joined["Join"].values.tolist() == join_rows
+    assert joined["Left"].values.tolist() == left_rows
+    csv_input_rows = [[] if value is None else [value] for value in field_values]
+    for level in (0, 2):
+        output = _run_standalone(workflow, tmp_path, level)
+        assert _csv_rows(output / "input_rows.csv") == [["Field_1"], *csv_input_rows]
+        assert _csv_rows(output / "result.csv") == [["CRM", "Field_1"], *join_rows]
+        assert _csv_rows(output / "left.csv") == [["CRM"], *left_rows]
+
+
+@pytest.mark.parametrize("data", [
+    pytest.param(b"\r\nCRM1\r\nCRM2\r\n", id="leading-blank"),
+    pytest.param(b"\r\n\r\n\r\n", id="all-blank"),
+])
+def test_headerless_csv_record_limit_zero_preserves_field_1(tmp_path, data):
+    (tmp_path / "input.csv").write_bytes(data)
+    builder = WorkflowBuilder()
+    options = "<HeaderRow>False</HeaderRow><Delimeter>,</Delimeter><CodePage>28591</CodePage>"
+    config = _file_config("input.csv", options, record_limit=0)
+    source = builder._node("DbFileInput", config, (100, 100))
+    _assert_input_result(builder, tmp_path, source, ["Field_1"], [])
+
+
+def test_headerless_csv_infers_width_with_explicit_blank_record_preservation(tmp_path):
+    path = tmp_path / "input.csv"
+    path.write_bytes(b"ignored\r\n\r\nCRM1,Active\r\n")
+    frame = read_csv_input(path, header=None, skiprows=1, skip_blank_lines=False)
+    assert frame.columns.tolist() == ["Field_1", "Field_2"]
+    assert frame.shape == (2, 2)
+    assert frame.iloc[0].isna().all()
+    assert frame.iloc[1].tolist() == ["CRM1", "Active"]
 
 
 def test_dynamic_input_reads_headerless_csv(tmp_path):

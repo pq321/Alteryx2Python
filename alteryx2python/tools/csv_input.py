@@ -113,7 +113,8 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
         options["float_precision"] = "round_trip"
 
     has_header = options.get("header", "infer") is not None
-    if options.get("nrows") == 0:
+    schema_only = options.get("nrows") == 0
+    if schema_only and (has_header or "names" in options):
         try:
             frame = pd.read_csv(path, encoding=encoding, **options)
         except pd.errors.EmptyDataError:
@@ -133,11 +134,19 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
             # In a one-field file an empty record represents a null, not a missing row.
             options.setdefault("skip_blank_lines", False)
             options["skiprows"] = header_line
-    elif "skip_blank_lines" not in options:
+    else:
         lines = islice(StringIO(data, newline=""), options.get("skiprows") or 0, None)
-        first = next((row for row in csv.reader(lines, delimiter=delimiter) if row), [])
-        if len(first) == 1:
-            options["skip_blank_lines"] = False
+        rows = csv.reader(lines, delimiter=delimiter)
+        first = next(rows, None)
+        has_lines = first is not None
+        if not first:
+            first = next((row for row in rows if row), [])
+        if len(first) == 1 or (not first and has_lines):
+            # Pandas needs the field count when keeping a leading blank record.
+            options.setdefault("skip_blank_lines", False)
+            options.setdefault("names", [0])
+        elif first and (schema_only or options.get("skip_blank_lines") is False):
+            options.setdefault("names", list(range(len(first))))
     data, token = protect_quoted_empty_fields(data, delimiter)
     try:
         frame = pd.read_csv(StringIO(data, newline=""), **options)
