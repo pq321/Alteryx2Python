@@ -7,6 +7,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.sort import sort_binary_frame
 
 
 RANK_METHODS = {
@@ -14,6 +15,7 @@ RANK_METHODS = {
     "Dense": "dense",
     "Standard": "min",
     "Competition": "max",
+    "ModifiedCompetition": "max",
     "Fractional": "average",
 }
 
@@ -25,12 +27,27 @@ def rank_output_column(mode, modes, native_output):
     return "Rank" if len(modes) == 1 else f"Rank_{mode}"
 
 
-def _rank_series(frame: pd.DataFrame, sort_field: str, ascending: bool, mode: str, group_fields: list[str]) -> pd.Series:
-    method = RANK_METHODS.get(mode, "first")
-    values = pd.to_numeric(frame[sort_field], errors="coerce")
+def rank_frame(frame, sort_fields, ascending, group_fields, modes, native_output):
+    ensure_fields_exist(frame, [*group_fields, *sort_fields])
+    output = sort_binary_frame(frame, sort_fields, ascending)
+    positions = pd.Series(range(1, len(output) + 1), index=output.index, dtype="Int64")
     if group_fields:
-        return values.groupby([frame[field] for field in group_fields], sort=False).rank(method=method, ascending=ascending)
-    return values.rank(method=method, ascending=ascending)
+        positions = output.groupby(group_fields, sort=False, dropna=False, observed=True).cumcount().add(1).astype("Int64")
+    keys = list(dict.fromkeys([*group_fields, *sort_fields]))
+    ties = positions.groupby([output[key] for key in keys], sort=False, dropna=False, observed=True)
+    first = ties.transform("min")
+    for mode in modes:
+        method = RANK_METHODS.get(mode, "first")
+        if method == "dense":
+            starts = positions.eq(first).astype("Int64")
+            ranked = (starts.groupby([output[key] for key in group_fields], sort=False, dropna=False).cumsum()
+                      if group_fields else starts.cumsum())
+        elif method == "first":
+            ranked = positions
+        else:
+            ranked = ties.transform("mean" if method == "average" else method)
+        output[rank_output_column(mode, modes, native_output)] = ranked
+    return output
 
 
 def rank_tool(
@@ -48,18 +65,9 @@ def rank_tool(
         raise ValueError("Rank config requires sort_fields")
     group_fields = [str(field) for field in config.get("group_fields", [])]
     ranking_modes = [str(mode) for mode in config.get("ranking_modes", ["Ordinal"])]
-    ensure_fields_exist(input_frame, [*group_fields, *[str(field.get("field", "")) for field in sort_fields]])
-
     by = [str(field["field"]) for field in sort_fields]
     ascending = [str(field.get("order", "Ascending")).lower() != "descending" for field in sort_fields]
-    output = input_frame.sort_values(by=by, ascending=ascending, kind="mergesort").reset_index(drop=True)
-    primary_sort = by[0]
-    primary_ascending = ascending[0]
-    for mode in ranking_modes:
-        column = rank_output_column(mode, ranking_modes, config.get("native_output", False))
-        output[column] = _rank_series(output, primary_sort, primary_ascending, mode, group_fields).astype("Float64")
-        if mode in {"Ordinal", "Dense", "Standard", "Competition"}:
-            output[column] = output[column].astype("Int64")
+    output = rank_frame(input_frame, by, ascending, group_fields, ranking_modes, config.get("native_output", False))
 
     outputs = {"Output": output}
     context.record_node(

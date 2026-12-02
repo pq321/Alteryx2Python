@@ -8,6 +8,22 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.sort import sort_binary_frame
+
+
+def runningtotal_frame(frame, groups, totals, prefix):
+    ensure_fields_exist(frame, [*groups, *totals])
+    output = sort_binary_frame(frame, groups, [True] * len(groups)).copy() if groups else frame.copy()
+    for field in totals:
+        values = pd.to_numeric(output[field], errors="coerce", dtype_backend="numpy_nullable")
+        values = values.where(values.eq(values).fillna(False), 0)
+        if groups:
+            grouped = values.groupby([output[group] for group in groups], sort=False, dropna=False, observed=True)
+            result = grouped.transform(lambda group: list(accumulate(group)))
+        else:
+            result = list(accumulate(values))
+        output[f"{prefix}{field}"] = pd.Series(result, index=output.index, dtype=values.dtype)
+    return output
 
 
 def runningtotal_tool(
@@ -22,20 +38,7 @@ def runningtotal_tool(
         raise TypeError("Input anchor must contain a pandas DataFrame")
     group_fields = [str(field) for field in config.get("group_by_fields", [])]
     total_fields = [str(field) for field in config.get("running_total_fields", [])]
-    ensure_fields_exist(input_frame, [*group_fields, *total_fields])
-
-    output = input_frame.copy()
-    if group_fields:
-        output = output.sort_values(group_fields, kind="stable", na_position="first").reset_index(drop=True)
-    prefix = config.get("output_prefix", "RunningTotal_")
-    for field in total_fields:
-        numeric = pd.to_numeric(output[field], errors="coerce").fillna(0)
-        output[f"{prefix}{field}"] = (
-            numeric.groupby([output[group] for group in group_fields], sort=False, dropna=False)
-            .transform(lambda group: list(accumulate(group)))
-            if group_fields
-            else list(accumulate(numeric))
-        )
+    output = runningtotal_frame(input_frame, group_fields, total_fields, config.get("output_prefix", "RunningTotal_"))
 
     outputs = {"Output": output}
     context.record_node(

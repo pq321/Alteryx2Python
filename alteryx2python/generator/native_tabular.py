@@ -6,55 +6,31 @@ from alteryx2python.tools.field_contracts import field_contract
 
 def lower_tabular(compiler, kind, config, frame):
     if kind == 'DataCleansing':
-        from alteryx2python.tools.datacleansing import PUNCTUATION_TRANSLATION
+        from alteryx2python.tools.datacleansing import _clean_series
 
-        selected = [str(field) for field in config.get('selected_fields', [])]
+        clean = compiler.linker.function(_clean_series)
+        selected = config.get('selected_fields')
+        options = {key: config[key] for key in (
+            'replace_string_nulls', 'replace_numeric_nulls', 'remove_tabs_line_breaks_duplicate_whitespace',
+            'remove_all_whitespace', 'remove_letters', 'remove_numbers', 'remove_punctuation',
+            'remove_leading_trailing_whitespace', 'modify_case', 'case_mode',
+        ) if key in config}
         lines = [f'out = {frame}.copy()']
-        if selected:
-            lines.append(f'fields = [field for field in {selected!r} if field in out] or list(out)')
-        else:
-            lines.append('fields = list(out)')
-        if config.get('remove_null_rows') or config.get('remove_null_columns'):
-            lines.extend(['values = out[fields]', 'empty = values.isna() | values.eq("").fillna(False)'])
         if config.get('remove_null_rows'):
-            lines += ['if fields:', '    keep = ~empty.all(axis=1)', '    out = out.loc[keep].copy()', '    empty = empty.loc[keep]']
+            lines.append('out = out.dropna(axis="index", how="all")')
         if config.get('remove_null_columns'):
-            lines += ['out = out.drop(columns=empty.columns[empty.all()])', 'fields = [field for field in fields if field in out]']
-        transformations = []
-        if config.get('replace_string_nulls'):
-            transformations.append('series = series.fillna("")')
-        if config.get('remove_tabs_line_breaks_duplicate_whitespace'):
-            transformations.append(r'series = series.str.replace(r"\s+", " ", regex=True)')
-        if config.get('remove_all_whitespace'):
-            transformations.append(r'series = series.str.replace(r"\s+", "", regex=True)')
-        if config.get('remove_letters'):
-            transformations.append('series = series.map(lambda value: "".join(c for c in value if not c.isalpha()), na_action="ignore")')
-        if config.get('remove_numbers'):
-            transformations.append('series = series.str.replace(r"[0-9０-９]", "", regex=True)')
-        if config.get('remove_punctuation'):
-            from pprint import pformat
-
-            transformations.append(f'series = series.str.translate({pformat(PUNCTUATION_TRANSLATION, width=72)})')
-        if config.get('remove_leading_trailing_whitespace'):
-            transformations.append(r'series = series.str.strip(" \t\n\r\u00a0")')
-        case = config.get('case_mode')
-        if config.get('modify_case') and case in {'upper', 'lower', 'title'}:
-            transformations.append(f'series = series.str.{case}()')
-        if any('.str.' in line or '.map(' in line for line in transformations):
-            transformations.append('series = pd.Series(series.to_numpy(), index=series.index)')
-        if transformations or config.get('replace_numeric_nulls'):
-            lines += ['for field in fields:', '    series = out[field]']
-        if transformations:
-            lines += [
-                '    if isinstance(series.dtype, pd.StringDtype) or pd.api.types.infer_dtype(series, skipna=True) in {"string", "empty"}:',
-                '        if not isinstance(series.dtype, pd.StringDtype):',
-                '            series = series.astype("string")',
-                *['        ' + line.replace('\n', '\n        ') for line in transformations],
-                '        out[field] = series',
-            ]
-        if config.get('replace_numeric_nulls'):
-            lines += ['    if pd.api.types.is_numeric_dtype(series):', '        out[field] = series.fillna(0)']
-        return lines + ['return out']
+            lines.append('out = out.dropna(axis="columns", how="all")')
+        lines += [
+            'fields = list(out)' if selected is None else f'fields = [field for field in {selected!r} if field in out]',
+            'schema = out.attrs.get("alteryx_schema", [])',
+            'field_types = {field["name"]: field.get("type") for field in schema}',
+            'for field in fields:',
+            f'    out[field] = {clean}(out[field], {options!r}, classic=True, field_type=field_types.get(field))',
+            'if schema:',
+            '    out.attrs["alteryx_schema"] = [field for field in schema if field["name"] in out]',
+            'return out',
+        ]
+        return lines
     if kind == 'BlobConvert':
         from alteryx2python.tools.blobconvert import convert_blob_field
 
@@ -207,112 +183,36 @@ def lower_tabular(compiler, kind, config, frame):
     if kind in {'RunningTotal', 'Rank'}:
         groups = config.get('group_by_fields' if kind == 'RunningTotal' else 'group_fields', [])
         if kind == 'RunningTotal':
-            compiler.linker.imports.add('from itertools import accumulate')
-            lines = [f'output = {frame}.copy()']
-            if groups:
-                lines += [f'output = output.sort_values({groups!r}, kind="stable", na_position="first").reset_index(drop=True)']
-            prefix = config.get('output_prefix', 'RunningTotal_')
-            for field in config.get('running_total_fields', []):
-                numeric = f'pd.to_numeric(output[{field!r}], errors="coerce").fillna(0)'
-                if groups:
-                    expression = f'{numeric}.groupby([output[field] for field in {groups!r}], sort=False, dropna=False).transform(lambda group: list(accumulate(group)))'
-                else:
-                    expression = f'list(accumulate({numeric}))'
-                lines += [f'output[{prefix + field!r}] = {expression}']
+            from alteryx2python.tools.runningtotal import runningtotal_frame
+
+            total = compiler.linker.function(runningtotal_frame)
+            return [f'return {total}({frame}, {groups!r}, {config.get("running_total_fields", [])!r}, '
+                    f'{config.get("output_prefix", "RunningTotal_")!r})']
         else:
-            from alteryx2python.tools.rank import RANK_METHODS, rank_output_column
-            fields, modes = config.get('sort_fields', []), config.get('ranking_modes', ['Ordinal'])
+            from alteryx2python.tools.rank import rank_frame
+
+            fields = config.get('sort_fields', [])
             if not fields:
                 raise UnsupportedLowering('Rank requires sort fields')
             by = [field['field'] for field in fields]
             ascending = [field.get('order', 'Ascending').lower() != 'descending' for field in fields]
-            lines = [f'output = {frame}.sort_values(by={by!r}, ascending={ascending!r}, kind="mergesort").reset_index(drop=True)']
-            for mode in modes:
-                column = rank_output_column(mode, modes, config.get('native_output', False))
-                grouped = f'.groupby([output[field] for field in {groups!r}], sort=False)' if groups else ''
-                lines += [f'output[{column!r}] = pd.to_numeric(output[{by[0]!r}], errors="coerce"){grouped}.rank(method={RANK_METHODS.get(mode, "first")!r}, ascending={ascending[0]!r}).astype("Float64")']
-                if mode in {'Ordinal', 'Dense', 'Standard', 'Competition'}:
-                    lines += [f'output[{column!r}] = output[{column!r}].astype("Int64")']
-        return lines + ['return output']
+            rank = compiler.linker.function(rank_frame)
+            return [f'return {rank}({frame}, {by!r}, {ascending!r}, {groups!r}, '
+                    f'{config.get("ranking_modes", ["Ordinal"])!r}, {config.get("native_output", False)!r})']
     if kind == 'Summarize':
-        from alteryx2python.tools import summarize
+        from alteryx2python.tools.summarize import SUMMARY_ACTIONS, summarize_frame
+
         fields = config.get('summarize_fields', [])
-        sort_groups = config.get('sort_groups', True)
         if not fields:
             raise UnsupportedLowering('Summarize requires fields')
         if config.get('_ordered_count_fallback'):
             name = fields[0].get('rename') or fields[0]['field']
             return [f'return pd.DataFrame({{{name!r}: [len({frame})]}}, dtype=object)']
-        group_fields = [field for field in fields if field['action'] == 'GroupBy']
-        measures = [field for field in fields if field['action'] != 'GroupBy']
-        groups = [field['field'] for field in group_fields]
-        columns = [field.get('rename') or field['field'] for field in [*group_fields, *measures]]
-        ordinary_keys = groups and columns[:len(groups)] == groups and len(set(columns)) == len(columns)
-        entries = []
-        for field in (measures if ordinary_keys else [*group_fields, *measures]):
-            column, action = field['field'], field['action']
-            values = f'group[{column!r}]'
-            numeric = f'pd.to_numeric({values}, errors="coerce")'
-            operations = {'Sum': numeric + '.sum()', 'Avg': numeric + '.mean()', 'Median': numeric + '.median()',
-                          'StdDev': numeric + '.std()', 'Variance': numeric + '.var()', 'Count': 'len(group)',
-                          'CountNonNull': f'int({values}.count())', 'CountNull': f'int({values}.isna().sum())',
-                          'Min': values + '.min()', 'Max': values + '.max()', 'GroupBy': f'group.iloc[0][{column!r}]',
-                          'First': f'({values}.iloc[0] if len({values}) else None)', 'Last': f'({values}.iloc[-1] if len({values}) else None)'}
-            if action in operations:
-                expression = operations[action]
-            elif action in {'CountDistinct', 'CountDistinctNonNull'}:
-                count_distinct = compiler.linker.function(summarize._count_distinct)
-                expression = f'{count_distinct}({values}, {action == "CountDistinct"})'
-            elif action in {'Mode', 'Longest', 'Shortest'}:
-                expression = f'{compiler.linker.function(getattr(summarize, "_" + action.lower()))}({values})'
-            elif action in {'CountBlank', 'CountNonBlank', 'Concat'}:
-                blank = compiler.linker.function(summarize._is_blank)
-                if action == 'Concat':
-                    expression = f'{field.get("concat_start", "")!r} + {field.get("separator", "")!r}.join(str(value) for value in {values} if not {blank}(value)) + {field.get("concat_end", "")!r}'
-                else:
-                    expression = f'int(({"~" if action == "CountNonBlank" else ""}{values}.map({blank})).sum())'
-            else:
-                raise UnsupportedLowering(f'Unsupported Summarize action: {action}')
-            entries.append(f'{field.get("rename") or column!r}: {expression}')
-        row = '{' + ', '.join(entries) + '}'
-        if ordinary_keys:
-            keys = config.get('_shared_group_keys') or repr(groups)
-            lines = [f'group_keys = {keys}', f'grouped = {frame}.groupby(group_keys, sort={sort_groups}, dropna=False)']
-            reserved = {'self', 'func', 'engine', 'engine_kwargs'}
-            if (measures and reserved.isdisjoint(columns[len(groups):])
-                    and all(field['action'] in {'Sum', 'Count'} for field in measures)):
-                aggregations = {field.get('rename') or field['field']:
-                                (groups[0] if field['action'] == 'Count' else field['field'],
-                                 {'Sum': 'sum', 'Count': 'size'}[field['action']])
-                                for field in measures}
-                sums = [field['field'] for field in measures if field['action'] == 'Sum']
-                # Restrict pandas reductions to types that preserve the Phase 1 values and dtypes.
-                compatible = (f'all(str({frame}[key].dtype) in ("str", "string", "int64") for key in group_keys)'
-                              f' and {frame}[group_keys].notna().all().all()')
-                if sums:
-                    compatible += f' and all(str({frame}[column].dtype) in ("int64", "Int64") for column in {sums!r})'
-                columns = f'[*group_keys, *aggregations]'
-                lines += [
-                    f'aggregations = {aggregations!r}',
-                    f'if {compatible}:',
-                    '    summary = grouped.agg(**aggregations).reset_index()',
-                    f'    return pd.DataFrame(summary.to_dict("records"), columns={columns})',
-                ]
-            else:
-                columns = f'[*group_keys, *{columns[len(groups):]!r}]'
-            unpacked = ', ' + ', '.join(entries) if entries else ''
-            return lines + [
-                f'rows = [{{**dict(zip(group_keys, group.iloc[0][group_keys])){unpacked}}} for _, group in grouped]',
-                f'return pd.DataFrame(rows, columns={columns})',
-            ]
-        if groups:
-            names = list(dict.fromkeys(columns))
-            grouped = f'{frame}.groupby({groups!r}, sort={sort_groups}, dropna=False)'
-            return [f'return pd.DataFrame([{row} for _, group in {grouped}], columns={names!r})']
-        if all(field['action'] == 'Count' for field in fields):
-            return [f'if {frame}.empty:', f'    return pd.DataFrame(columns={columns!r})',
-                    f'group = {frame}', f'return pd.DataFrame([{row}])']
-        return [f'group = {frame}', f'return pd.DataFrame([{row}])']
+        for field in fields:
+            if field['action'] not in SUMMARY_ACTIONS:
+                raise UnsupportedLowering(f'Unsupported Summarize action: {field["action"]}')
+        summarize = compiler.linker.function(summarize_frame)
+        return [f'return {summarize}({frame}, {fields!r}, {config.get("sort_groups", True)!r})']
     if kind == 'TextToColumns':
         from alteryx2python.tools.texttocolumns import _delimiter_pattern, imported_split_options, split_imported_field
 

@@ -133,7 +133,7 @@ def lower_reshape(compiler, kind, config, frame):
             raise UnsupportedLowering(f'Unsupported RegEx method: {method}')
         return lines + ['return output']
     if kind == 'CrossTab':
-        from alteryx2python.tools.crosstab import crosstab_methods, pivot_crosstab
+        from alteryx2python.tools.crosstab import _legacy_pivot, crosstab_methods, pivot_crosstab
 
         groups, header, data = config.get('group_fields', []), config.get('header_field', ''), config.get('data_field', '')
         method = str(config.get('method', 'First')).lower()
@@ -147,21 +147,6 @@ def lower_reshape(compiler, kind, config, frame):
             pivot = compiler.linker.function(pivot_crosstab)
             return [f'return {pivot}({frame}, {groups!r}, {header!r}, {data!r}, {methods!r}, '
                     f'{config.get("separator", ",")!r}, {config.get("field_size")!r})']
-        numeric = 'pd.to_numeric(pd.Series(values), errors="coerce")'
-        aggregates = {'first': 'values[0]', 'last': 'values[-1]', 'count': 'len(values)',
-                      'sum': numeric + '.sum(min_count=1)', 'avg': numeric + '.mean()', 'average': numeric + '.mean()',
-                      'min': numeric + '.min()', 'max': numeric + '.max()', 'median': numeric + '.median()',
-                      'concat': f'{config.get("separator", ",")!r}.join(str(value) for value in values if value is not None and not pd.isna(value))'}
-        aggregates['concatenate'] = aggregates['concat']
-        if method not in aggregates:
-            raise UnsupportedLowering(f'Unsupported CrossTab method: {method}')
-        return [f'{frame}[{groups + [header, data]!r}]',
-                f'headers = list(dict.fromkeys({frame}[{header!r}].dropna().astype(str)))', 'grouped_rows = {}', 'cells = {}',
-                f'for row in {frame}.to_dict("records"):', f'    key = tuple(row[field] for field in {groups!r})',
-                f'    grouped_rows.setdefault(key, {{field: row[field] for field in {groups!r}}})', f'    header = row[{header!r}]',
-                '    if not pd.isna(header):', f'        cells.setdefault((key, str(header)), []).append(row[{data!r}])',
-                'rows = []', 'for key, row in grouped_rows.items():', '    for header in headers:',
-                f'        if header in {groups!r}:', '            continue', '        values = cells.get((key, header))',
-                f'        row[header] = {aggregates[method]} if values else None', '    rows.append(row)',
-                f'output = pd.DataFrame(rows, columns={groups!r} + headers)', 'return output.astype(object).where(pd.notna(output), None)']
+        pivot = compiler.linker.function(_legacy_pivot)
+        return [f'return {pivot}({frame}, {groups!r}, {header!r}, {data!r}, {method!r}, {config.get("separator", ",")!r})']
     return None

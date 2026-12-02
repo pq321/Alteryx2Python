@@ -10,6 +10,7 @@ from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.expressions.fields import field_value
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.sort import sort_binary_frame
 
 
 NATIVE_METHODS = {
@@ -57,6 +58,10 @@ def _pivot_sum(values):
     return float(pd.to_numeric(pd.Series(values), errors="coerce").sum())
 
 
+def _header_key(value):
+    return None if pd.isna(value) else str(value).casefold()
+
+
 def pivot_crosstab(frame, groups, header, data, methods, separator, field_size):
     frame = pd.DataFrame({name: field_value(frame, name) for name in [*groups, header, data]})
     single_method = len(methods) == 1
@@ -66,16 +71,17 @@ def pivot_crosstab(frame, groups, header, data, methods, separator, field_size):
     percent_row = ("XRow", "percent_row") in methods
     percent_column = ("XCol", "percent_column") in methods
     names = {}
-    for value in frame[header].dropna().astype(str):
-        names.setdefault(value.casefold(), value)
+    for value in frame[header]:
+        key = _header_key(value)
+        names.setdefault(key, "_Null_" if key is None else str(value))
     columns = {}
     used = {field.casefold() for field in groups}
     if total_column:
         used.add("total")
-    for key, value in sorted(names.items()):
-        field = re.sub(r"[^\w]", "_", value)
+    for key, value in sorted(names.items(), key=lambda item: (item[0] is not None, item[0] or "")):
+        field = re.sub(r"[^\w]", "_", value) or "_"
         for label, method in methods:
-            unprefixed = single_method and method in {"sum", "first", "last"}
+            unprefixed = single_method and method in {"sum", "first", "last", "concat"}
             stem = field if unprefixed else f"{label}_{field}"
             name = stem
             suffix = 2
@@ -86,18 +92,17 @@ def pivot_crosstab(frame, groups, header, data, methods, separator, field_size):
             used.add(name.casefold())
 
     if groups:
-        ordered = frame.sort_values(groups, kind="stable", na_position="first")
-        batches = ordered.groupby(groups, sort=False, dropna=False)
+        ordered = sort_binary_frame(frame, groups, [True] * len(groups))
+        batches = ordered.groupby(groups, sort=False, dropna=False, observed=True)
     else:
         batches = [((), frame)] if not frame.empty else []
     cells = []
     all_values = {}
     for _, batch in batches:
-        row = {field: batch.iloc[0][field] for field in groups}
+        row = {field: batch[field].iloc[0] for field in groups}
         values = {}
         for source_header, value in zip(batch[header], batch[data]):
-            if not pd.isna(source_header):
-                values.setdefault(str(source_header).casefold(), []).append(value)
+            values.setdefault(_header_key(source_header), []).append(value)
         cells.append((row, values))
         if total_row or percent_column:
             for key, items in values.items():
@@ -112,7 +117,7 @@ def pivot_crosstab(frame, groups, header, data, methods, separator, field_size):
         total = sum(sums.values())
         for (key, method), column in columns.items():
             if key not in values:
-                cell = None
+                cell = "" if method == "concat" else None
             elif method == "percent_row":
                 cell = 100 * sums[key] / total if total else None
             elif method == "percent_column":
@@ -186,7 +191,7 @@ def _legacy_pivot(input_frame, group_fields, header_field, data_field, method, s
     grouped_rows: dict[tuple[Any, ...], dict[str, Any]] = {}
     cells = {}
     for row in input_frame.to_dict("records"):
-        key = tuple(row[field] for field in group_fields)
+        key = tuple(None if pd.isna(row[field]) else row[field] for field in group_fields)
         output_row = grouped_rows.setdefault(
             key,
             {field: row[field] for field in group_fields},

@@ -7,8 +7,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-
-
+from alteryx2python.tools.field_contracts import coerce_field, field_contract
 from alteryx2python.tools.sort import sort_binary_frame
 
 
@@ -19,6 +18,15 @@ def join_keys(config, connection):
 
 def _prefix_frame(frame: pd.DataFrame, prefix: str) -> pd.DataFrame:
     return frame.rename(columns={column: f"{prefix}_{column}" for column in frame.columns})
+
+
+def normalize_join_key(value):
+    """Compare text without changing the original key or coercing numbers."""
+    if isinstance(value, str):
+        return value.casefold()
+    if pd.api.types.is_integer(value):
+        return int(value)
+    return value
 
 
 def _selected_output(joined, select_fields, left_columns, right_columns, order_changed):
@@ -40,9 +48,22 @@ def _selected_output(joined, select_fields, left_columns, right_columns, order_c
                 selected.append((source, field.get("rename", default_names[source])))
         elif include_unknown:
             selected.append((source, default_names[source]))
-    result = joined[[source for source, _ in selected]].copy()
-    result.columns = [name for _, name in selected]
-    return result
+    output = joined[[source for source, _ in selected]].copy()
+    schema = {field["name"]: field for field in joined.attrs.get("alteryx_schema", [])}
+    projected = []
+    for source, name in selected:
+        field = fields.get(source, {})
+        declaration = schema.get(source)
+        if dtype := field.get("dtype"):
+            size = field.get("size")
+            output[source] = coerce_field(output[source], dtype, size)
+            declaration = field_contract(dtype, size)
+        if declaration:
+            projected.append({**declaration, "name": name})
+    output.columns = [name for _, name in selected]
+    if projected or schema:
+        output.attrs["alteryx_schema"] = projected
+    return output
 
 
 def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_position):
@@ -54,16 +75,18 @@ def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_po
     right_indexed = _prefix_frame(right.reset_index(drop=True), "Right")
     left_indexed["__left_index"] = range(len(left))
     right_indexed["__right_index"] = range(len(right))
-    merged = left_indexed.merge(
-        right_indexed,
-        how="inner",
-        left_on=["__left_index"] if by_position else [f"Left_{key}" for key in left_keys],
-        right_on=["__right_index"] if by_position else [f"Right_{key}" for key in right_keys],
-        sort=True,  # Original engine emits key-sorted groups (native SortInfo).
-    )
-    if not by_position:
-        # Classic sorts keys, including nulls before empty strings.
-        order = [f"Left_{key}" for key in left_keys] + ["__right_index", "__left_index"]
+    if by_position:
+        merged = left_indexed.merge(right_indexed, left_on="__left_index", right_on="__right_index")
+    else:
+        keys = [f"__join_key_{index}" for index in range(len(left_keys))]
+        for frame, prefix, names in ((left_indexed, "Left", left_keys), (right_indexed, "Right", right_keys)):
+            for key, name in zip(keys, names):
+                values = frame[f"{prefix}_{name}"]
+                frame[key] = pd.Series(
+                    (normalize_join_key(value) for value in values), index=frame.index, dtype=object
+                )
+        merged = left_indexed.dropna(subset=keys).merge(right_indexed.dropna(subset=keys), on=keys)
+        order = [*keys, "__right_index", "__left_index"]
         merged = sort_binary_frame(merged, order, [True] * len(order))
     left_matched = set(merged["__left_index"].tolist())
     right_matched = set(merged["__right_index"].tolist())
@@ -71,6 +94,14 @@ def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_po
     left_prefixed = merged[[f"Left_{column}" for column in left.columns]]
     right_prefixed = merged[[f"Right_{column}" for column in right.columns]]
     joined = pd.concat([left_prefixed, right_prefixed], axis=1)
+    schema = [
+        {**field, "name": f"{prefix}_{field['name']}"}
+        for prefix, frame in (("Left", left), ("Right", right))
+        for field in frame.attrs.get("alteryx_schema", [])
+        if field["name"] in frame.columns
+    ]
+    if schema:
+        joined.attrs["alteryx_schema"] = schema
     if fields:
         output = _selected_output(joined, fields, left.columns, right.columns, order_changed)
     else:
@@ -92,6 +123,12 @@ def join_tool(
     left_keys = [] if by_position else join_keys(config, "Left")
     right_keys = [] if by_position else join_keys(config, "Right")
     fields = [field for field in config.get("select_fields", []) if isinstance(field, dict)]
+    if fields and config.get("output_connection"):
+        from alteryx2python.generator.native_relational import resolve_join_output_names
+
+        explicit = [field["source"] for field in fields
+                    if field.get("rename") != field["source"].split("_", 1)[-1]]
+        fields = resolve_join_output_names(left.columns, right.columns, fields, explicit)
     outputs = dict(zip(("Join", "Left", "Right"), join_frames(
         left, right, left_keys, right_keys, fields, config.get("order_changed", True), by_position
     )))

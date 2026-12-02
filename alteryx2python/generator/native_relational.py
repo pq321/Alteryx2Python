@@ -102,7 +102,7 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         lines = ['streams = [' + ', '.join(f'({name!r}, {frame})' for name, frame in streams) + ']']
         if config.get('join_by_record_position'):
             join = compiler.linker.function(_join_by_position)
-            lines.append(f'joined = {join}(streams)')
+            lines.append(f'joined = {join}(streams, {config.get("output_join_only", False)!r})')
         else:
             keys = {name: _join_fields(config, name) for name, _ in streams}
             join = compiler.linker.function(_join_by_fields)
@@ -111,7 +111,8 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         saved_columns = _expected_output_columns(config.get('expected_output_schema'))
         native_names = 'output_join_only' in config
         return lines + [f'return {select}(joined, {config.get("select_fields", [])!r}, '
-                        f'{saved_columns!r}, native_names={native_names!r}).reset_index(drop=True)']
+                        f'{saved_columns!r}, native_names={native_names!r}, '
+                        f'order_changed={config.get("order_changed", False)!r}).reset_index(drop=True)']
     if kind == 'Union':
         from alteryx2python.tools.union import _ordered_input_anchors, _expected_output_columns, rename_union_fields, stack_union_rows
         ordered = _ordered_input_anchors(arguments, config)
@@ -149,17 +150,6 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         function = compiler.linker.function(join_frames)
         lines.append(f'joined_out, left_out, right_out = {function}({left}, {right}, {left_keys!r}, {right_keys!r}, '
                      f'selections, {config.get("order_changed", True)!r}, {by_position!r})')
-        casts = [field for field in fields if field.get("dtype") and field.get("selected", True)
-                 and field["source"].startswith(("Left_", "Right_"))]
-        if casts:
-            lines.append('names = {field["source"]: field["rename"] for field in selections if "rename" in field}')
-        for field in casts:
-            side, name = field["source"].split("_", 1)
-            frame = arguments[side]
-            cast = coerce(compiler, 'joined_out[output_name]', field["dtype"], field.get("size"))
-            lines.extend([f'if {name!r} in {frame}.columns:',
-                          f'    output_name = names[{field["source"]!r}]',
-                          f'    joined_out[output_name] = {cast}'])
         result = {"Join": "joined_out", "Left": "left_out", "Right": "right_out"}
         return lines + ['return ' + ', '.join(result[anchor] for anchor in (join_anchors or result))]
     if kind == 'AppendFields':
