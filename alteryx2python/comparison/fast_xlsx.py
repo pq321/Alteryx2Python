@@ -7,32 +7,41 @@ requiring third-party accelerator binaries.
 from __future__ import annotations
 
 from collections import Counter
+import codecs
+import csv
 from datetime import date, datetime, time, timedelta
 import hashlib
+from io import StringIO
 from itertools import zip_longest
 import json
 import math
 from pathlib import Path
+import posixpath
 import re
 from typing import Any, Iterator
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from alteryx2python.parity.snapshot import encode_value
+from alteryx2python.tools.csv_input import detect_legacy_encoding, protect_quoted_empty_fields
+from alteryx2python.tools.table_files import excel_calendar_format, excel_number_format_tokens
 
 _BUILTIN_DATE_FMTS = frozenset({14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47})
-_DATE_FMT_STRIP = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]')
-_DATE_FMT_TOKEN = re.compile(r"[ymdhHsS]")
+_BUILTIN_TIME_FMTS = frozenset({18, 19, 20, 21, 45, 47})
+_DATE_FMT_TOKEN = re.compile(r"[ymdhs]")
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _EXCEL_EPOCH_1900 = datetime(1899, 12, 30)
 _EXCEL_EPOCH_1904 = datetime(1904, 1, 1)
+_NUMERIC_DIFFS = {"numeric_roundoff", "numeric_string_roundoff"}
+_COARSE_DIFFS = _NUMERIC_DIFFS | {"date_cell_representation", "cell_type_representation"}
+_NUMERIC_REASON = "only floating-point precision roundoff (absolute 1e-6 or relative 1e-9)"
+_COARSE_REASON = "coarse_match: values equivalent; only numeric roundoff / cell representation differs"
+_NUMERIC_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+_PADDED_NUMBER = re.compile(r"[+-]?0[0-9]")
 
 
 def _is_date_format_code(code: str | None) -> bool:
-    if not code:
-        return False
-    stripped = _DATE_FMT_STRIP.sub("", code)
-    return bool(_DATE_FMT_TOKEN.search(stripped))
+    return bool(code and _DATE_FMT_TOKEN.search(excel_number_format_tokens(code)))
 
 
 def _col_to_index(letters: str) -> int:
@@ -51,26 +60,18 @@ def _index_to_col(index: int) -> str:
     return "".join(reversed(out))
 
 
-def _excel_serial_to_temporal(value: float, epoch_1904: bool) -> datetime | time:
-    if not epoch_1904 and 0 <= value < 1:
-        total_us = round(value * 86_400_000_000)
-        secs, us = divmod(total_us, 1_000_000)
-        mins, sec = divmod(secs, 60)
-        hrs, minute = divmod(mins, 60)
-        return time(hrs % 24, minute, sec, us)
+def _excel_serial_to_temporal(value: float, epoch_1904: bool, style: str) -> datetime | time | timedelta:
+    if style == "elapsed":
+        return timedelta(milliseconds=round(value * 86_400_000))
     epoch = _EXCEL_EPOCH_1904 if epoch_1904 else _EXCEL_EPOCH_1900
-    days = int(math.floor(value))
-    frac = value - days
-    if not epoch_1904 and days < 60:
-        # Excel's 1900 leap-year bug: serial 1 is 1900-01-01, serial 60 is nonexistent 1900-02-29.
+    days, frac = divmod(value, 1)
+    fraction = timedelta(milliseconds=round(frac * 86_400_000))
+    if 0 <= value < 1 and fraction.days == 0 and (not epoch_1904 or style == "clock"):
+        return (epoch + fraction).time()
+    if not epoch_1904 and 0 < value < 60:
+        # The 1900 calendar reserves a serial for the nonexistent February 29.
         days += 1
-    dt = epoch + timedelta(days=days, microseconds=round(frac * 86_400_000_000))
-    # Round sub-millisecond floating noise (e.g. 23:59:59.999999 -> next second)
-    if dt.microsecond >= 999_500:
-        dt = (dt + timedelta(microseconds=1_000_000 - dt.microsecond)).replace(microsecond=0)
-    elif dt.microsecond <= 500:
-        dt = dt.replace(microsecond=0)
-    return dt
+    return epoch + timedelta(days=days) + fraction
 
 
 def _parse_iso_temporal(raw: str) -> datetime | date | time | str:
@@ -89,10 +90,9 @@ def _parse_iso_temporal(raw: str) -> datetime | date | time | str:
 
 
 def _parse_number(raw: str) -> int | float:
-    try:
-        num = float(raw)
-    except ValueError:
-        return float("nan")
+    num = float(raw)
+    if raw == "-0":
+        return num
     if math.isfinite(num) and num.is_integer() and "." not in raw and "e" not in raw.lower():
         return int(raw)
     return num
@@ -102,7 +102,7 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, list[bool], list[str]]:
+def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, list[str | None], list[str]]:
     names = set(archive.namelist())
     # 1. Workbook sheets & 1904 epoch
     wb_root = ET.fromstring(archive.read("xl/workbook.xml"))
@@ -120,9 +120,7 @@ def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, 
                 rid = elem.attrib.get("Id")
                 target = elem.attrib.get("Target", "")
                 if rid and target:
-                    target_clean = target.lstrip("/")
-                    if not target_clean.startswith("xl/"):
-                        target_clean = "xl/" + target_clean
+                    target_clean = posixpath.normpath(target.lstrip("/") if target.startswith("/") else "xl/" + target)
                     rels[rid] = target_clean
 
     sheets: list[tuple[str, str]] = []
@@ -135,14 +133,15 @@ def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, 
                     rid = v
                     break
             target = rels.get(rid or "", "")
-            if target in names:
-                sheets.append((title, target))
+            if target not in names:
+                raise ValueError(f"Missing worksheet part for {title!r}")
+            sheets.append((title, target))
 
     # 2. Styles -> date style index lookup
-    date_styles: list[bool] = []
+    date_styles: list[str | None] = []
     if "xl/styles.xml" in names:
         style_root = ET.fromstring(archive.read("xl/styles.xml"))
-        custom_fmts: dict[int, bool] = {}
+        custom_fmts: dict[int, str] = {}
         for elem in style_root.iter():
             tag = _local(elem.tag)
             if tag == "numFmt":
@@ -150,7 +149,11 @@ def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, 
                     fid = int(elem.attrib["numFmtId"])
                 except (KeyError, ValueError):
                     continue
-                custom_fmts[fid] = _is_date_format_code(elem.attrib.get("formatCode"))
+                code = elem.attrib.get("formatCode", "")
+                if _is_date_format_code(code):
+                    custom_fmts[fid] = "calendar" if excel_calendar_format(code) else "clock"
+                if re.search(r"\[(?:h+|m+|s+)\]", code, re.IGNORECASE):
+                    custom_fmts[fid] = "elapsed"
         for elem in style_root.iter():
             if _local(elem.tag) == "cellXfs":
                 for xf in elem:
@@ -159,7 +162,12 @@ def _load_workbook_meta(archive: ZipFile) -> tuple[list[tuple[str, str]], bool, 
                             fid = int(xf.attrib.get("numFmtId", "0"))
                         except ValueError:
                             fid = 0
-                        date_styles.append(fid in _BUILTIN_DATE_FMTS or custom_fmts.get(fid, False))
+                        if fid == 46:
+                            date_styles.append("elapsed")
+                        elif fid in _BUILTIN_TIME_FMTS:
+                            date_styles.append("clock")
+                        else:
+                            date_styles.append("calendar" if fid in _BUILTIN_DATE_FMTS else custom_fmts.get(fid))
                 break
 
     # 3. Shared strings
@@ -205,7 +213,7 @@ def _iter_sheet_rows(
     member: str,
     *,
     epoch_1904: bool,
-    date_styles: list[bool],
+    date_styles: list[str | None],
     shared_strings: list[str],
 ) -> Iterator[tuple[int, list[tuple[str, Any] | None]]]:
     """Stream non-trailing rows as ``(1-based row_number, trimmed_cells)``."""
@@ -254,11 +262,11 @@ def _iter_sheet_rows(
                 else:
                     col_idx = max_col + 1
                 cell_type = attrib.get("t")
-                style_raw = attrib.get("s")
-                is_date = False
+                style_raw = attrib.get("s", "0")
+                temporal_style = None
                 if style_raw and style_raw.isdigit():
                     s_i = int(style_raw)
-                    is_date = s_i < n_styles and date_styles[s_i]
+                    temporal_style = date_styles[s_i] if s_i < n_styles else None
 
                 formula_text = None
                 val_text = None
@@ -273,12 +281,14 @@ def _iter_sheet_rows(
                         if len(child) == 1 and child[0].tag == t_tag:
                             inline_text = child[0].text or ""
                         else:
-                            inline_text = "".join(sub.text or "" for sub in child.iter(t_tag))
+                            inline_text = "".join(
+                                sub.text or "" for sub in [
+                                    *child.findall(t_tag), *child.findall(f"{ns}r/{t_tag}"),
+                                ]
+                            )
 
                 parsed: tuple[str, Any] | None = None
-                if formula_text is not None:
-                    parsed = ("f", "=" + formula_text)
-                elif cell_type == "s":
+                if cell_type == "s":
                     if val_text is not None:
                         s_idx = int(val_text)
                         parsed = ("s", shared_strings[s_idx] if 0 <= s_idx < n_strings else "")
@@ -290,7 +300,7 @@ def _iter_sheet_rows(
                         parsed = ("s", val_text)
                 elif cell_type == "b":
                     if val_text is not None:
-                        parsed = ("b", val_text == "1")
+                        parsed = ("b", val_text in {"1", "true"})
                 elif cell_type == "e":
                     if val_text is not None:
                         parsed = ("e", val_text)
@@ -299,10 +309,12 @@ def _iter_sheet_rows(
                         parsed = ("d", _parse_iso_temporal(val_text))
                 elif val_text is not None:
                     num = _parse_number(val_text)
-                    if is_date and type(num) is not bool and math.isfinite(float(num)):
-                        parsed = ("d", _excel_serial_to_temporal(float(num), epoch_1904))
+                    if temporal_style and math.isfinite(float(num)):
+                        parsed = ("d", _excel_serial_to_temporal(float(num), epoch_1904, temporal_style))
                     else:
                         parsed = ("n", num)
+                if formula_text is not None:
+                    parsed = ("f", ("=" + formula_text, parsed)) if parsed is not None else ("f", "=" + formula_text)
 
                 if parsed is not None:
                     if col_idx == len(dense):
@@ -333,6 +345,9 @@ def _fast_encode_value(value: Any) -> dict[str, Any]:
         return {"kind": "float", "value": "nan" if math.isnan(value) else value.hex()}
     if t is bool:
         return {"kind": "bool", "value": value}
+    if t is tuple:
+        formula, (kind, cached) = value
+        return {"kind": "formula", "value": [formula, kind, _fast_encode_value(cached)]}
     return encode_value(value)
 
 
@@ -359,6 +374,9 @@ def fast_workbook_digest(path: Path) -> str:
                 encoded = [[cell[0], fast_enc(cell[1])] if cell is not None else None for cell in row]
                 digest.update(dumps(encoded, ensure_ascii=False).encode("utf-8"))
                 digest.update(b"\n")
+        if path.suffix.lower() == ".xlsm" and "xl/vbaProject.bin" in archive.namelist():
+            digest.update(b"VBA:")
+            digest.update(hashlib.sha256(archive.read("xl/vbaProject.bin")).digest())
     return digest.hexdigest()
 
 
@@ -376,13 +394,29 @@ def _date_iso(cell: tuple[str, Any] | None) -> str | None:
         if isinstance(val, time):
             return val.isoformat()
         return str(val)
-    if kind == "s" and isinstance(val, str):
-        text = val.strip()
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)?", text):
-            if text.endswith(" 00:00:00") or text.endswith("T00:00:00"):
-                return text[:10]
-            return text.replace("T", " ")
+    if kind == "s":
+        temporal = _parse_iso_temporal(val)
+        if not isinstance(temporal, str):
+            return _date_iso(("d", temporal))
     return None
+
+
+def _numeric_values_close(a: Any, b: Any) -> bool:
+    try:
+        a, b = float(a), float(b)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(a) and math.isfinite(b) and abs(a - b) <= max(1e-6, max(abs(a), abs(b)) * 1e-9)
+
+
+def _numeric_text_roundoff(a: str, b: str) -> bool:
+    return (
+        any(mark in a or mark in b for mark in ".eE")
+        and not (_PADDED_NUMBER.match(a) or _PADDED_NUMBER.match(b))
+        and _NUMERIC_TEXT.fullmatch(a) is not None
+        and _NUMERIC_TEXT.fullmatch(b) is not None
+        and _numeric_values_close(a, b)
+    )
 
 
 def _classify_cell_diff(left: tuple[str, Any] | None, right: tuple[str, Any] | None) -> str:
@@ -390,18 +424,15 @@ def _classify_cell_diff(left: tuple[str, Any] | None, right: tuple[str, Any] | N
         return "null_vs_empty_string"
     if left is None or right is None:
         return "value_mismatch"
-    l_iso, r_iso = _date_iso(left), _date_iso(right)
-    if l_iso is not None and r_iso is not None and l_iso == r_iso:
+    lk, lv = left
+    rk, rv = right
+    if "d" in {lk, rk} and {lk, rk} <= {"s", "d"} and _date_iso(left) == _date_iso(right):
         return "date_cell_representation"
-    if left[0] == "n" and right[0] == "n":
-        try:
-            a, b = float(left[1]), float(right[1])
-            if math.isfinite(a) and math.isfinite(b):
-                if abs(a - b) <= max(1e-6, max(abs(a), abs(b)) * 1e-9):
-                    return "numeric_roundoff"
-        except (TypeError, ValueError):
-            pass
-    if left[0] != right[0] and str(left[1]) == str(right[1]):
+    if lk == rk == "s" and _numeric_text_roundoff(lv, rv):
+        return "numeric_string_roundoff"
+    if lk == rk == "n" and (type(lv) is float or type(rv) is float) and _numeric_values_close(lv, rv):
+        return "numeric_roundoff"
+    if "s" in {lk, rk} and {lk, rk} <= {"s", "n", "b"} and lk != rk and str(lv) == str(rv):
         return "cell_type_representation"
     return "value_mismatch"
 
@@ -416,6 +447,22 @@ def _fmt_cell(cell: tuple[str, Any] | None) -> str:
     if len(text) > 64:
         text = text[:61] + "..."
     return f"({kind!r}, {text})"
+
+
+def _same_cell(left: tuple[str, Any] | None, right: tuple[str, Any] | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    lk, lv = left
+    rk, rv = right
+    if lk != rk or type(lv) is not type(rv):
+        return False
+    if lk == "n" and type(lv) is float:
+        if lv == rv == 0:
+            return math.copysign(1, lv) == math.copysign(1, rv)
+        return lv == rv or (math.isnan(lv) and math.isnan(rv))
+    if lk == "f" and isinstance(lv, tuple):
+        return lv[0] == rv[0] and _same_cell(lv[1], rv[1])
+    return lv == rv
 
 
 def diff_workbooks(
@@ -440,6 +487,8 @@ def diff_workbooks(
             "total_diff_cells": 0,
             "categories": {},
             "samples": [],
+            "coarse_match_eligible": False,
+            "coarse_match_reason": None,
         }
         if expected_path.suffix.lower() == ".xlsm" or actual_path.suffix.lower() == ".xlsm":
             vba_exp = z_exp.read("xl/vbaProject.bin") if "xl/vbaProject.bin" in z_exp.namelist() else None
@@ -461,6 +510,7 @@ def diff_workbooks(
             act_nonempty_last = 0
             headers_exp: list[Any] = []
             headers_act: list[Any] = []
+            headers_match = True
             col_diffs: dict[str, Counter[str]] = {}
             col_first_row: dict[str, int] = {}
             sheet_diff_cells = 0
@@ -475,7 +525,10 @@ def diff_workbooks(
                 if idx == 1:
                     headers_exp = [c[1] if c is not None else None for c in row_e]
                     headers_act = [c[1] if c is not None else None for c in row_a]
-                    if row_e != row_a:
+                    headers_match = len(row_e) == len(row_a) and all(
+                        _same_cell(ce, ca) for ce, ca in zip(row_e, row_a)
+                    )
+                    if not headers_match:
                         sheet_diff_cells += 1
                         total_categories["header_mismatch"] += 1
                         if len(samples) < max_samples:
@@ -488,10 +541,8 @@ def diff_workbooks(
                                 "python": headers_act,
                             })
                     continue
-                if row_e == row_a:
-                    continue
                 for c_idx, (ce, ca) in enumerate(zip_longest(row_e, row_a)):
-                    if ce == ca:
+                    if _same_cell(ce, ca):
                         continue
                     sheet_diff_cells += 1
                     col_name = (
@@ -518,7 +569,7 @@ def diff_workbooks(
                 "sheet": title,
                 "rows_alteryx": exp_nonempty_last,
                 "rows_python": act_nonempty_last,
-                "headers_match": headers_exp == headers_act,
+                "headers_match": headers_match,
                 "column_count_alteryx": len(headers_exp),
                 "column_count_python": len(headers_act),
                 "diff_cells": sheet_diff_cells,
@@ -536,80 +587,114 @@ def diff_workbooks(
 
         summary["categories"] = dict(total_categories)
         summary["samples"] = samples
+        cats = set(total_categories)
+        row_counts_match = all(sheet["rows_alteryx"] == sheet["rows_python"] for sheet in summary["sheets"])
+        if (summary["sheets_match"] and summary["vba_match"] and row_counts_match
+                and all(sheet["headers_match"] for sheet in summary["sheets"])
+                and summary["total_diff_cells"] > 0 and cats <= _COARSE_DIFFS):
+            summary["coarse_match_eligible"] = True
+            summary["coarse_match_reason"] = _NUMERIC_REASON if cats <= _NUMERIC_DIFFS else _COARSE_REASON
         if not summary["vba_match"]:
             summary["primary_reason"] = "xl/vbaProject.bin differs"
+        elif not row_counts_match:
+            summary["primary_reason"] = "worksheet row counts differ"
+        elif summary["coarse_match_eligible"]:
+            summary["primary_reason"] = summary["coarse_match_reason"]
         elif total_categories:
-            cats = set(total_categories)
-            if cats <= {"date_cell_representation", "cell_type_representation"}:
-                summary["primary_reason"] = "values match; only Excel cell type/date representation differs"
-            elif cats == {"numeric_roundoff"}:
-                summary["primary_reason"] = "only Excel floating-point roundoff (<= 1e-6)"
+            top_cat, top_n = total_categories.most_common(1)[0]
+            diff_col_count = sum(len(s["columns_with_diffs"]) for s in summary["sheets"])
+            if diff_col_count:
+                summary["primary_reason"] = f"{top_cat} ({top_n} cells across {diff_col_count} column(s))"
             else:
-                top_cat, top_n = total_categories.most_common(1)[0]
-                diff_col_count = sum(len(s["columns_with_diffs"]) for s in summary["sheets"])
-                if diff_col_count:
-                    summary["primary_reason"] = f"{top_cat} ({top_n} cells across {diff_col_count} column(s))"
-                else:
-                    summary["primary_reason"] = f"{top_cat} ({top_n})"
+                summary["primary_reason"] = f"{top_cat} ({top_n})"
         else:
             summary["primary_reason"] = "identical"
         return summary
 
 
-def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples: int = 15) -> dict[str, Any]:
-    """Compare two delimited text files (.csv/.tsv/.txt) line-by-line and summarize differences."""
-    import csv
+def _decode_delimited_file(data: bytes, path: Path) -> str:
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return data.decode("utf-32")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        return data.decode(detect_legacy_encoding(data[:65536], exc, path))
 
-    exp_text = expected_path.read_text(encoding="utf-8-sig", errors="replace")
-    act_text = actual_path.read_text(encoding="utf-8-sig", errors="replace")
-    first_line = exp_text.splitlines()[0] if exp_text else ""
-    if expected_path.suffix.lower() == ".tsv":
-        delimiter = "\t"
-    elif "," in first_line:
-        delimiter = ","
-    else:
-        delimiter = next((cand for cand in ("\t", "|", ";") if cand in first_line), ",")
-    exp_rows = list(csv.reader(exp_text.splitlines(), delimiter=delimiter))
-    act_rows = list(csv.reader(act_text.splitlines(), delimiter=delimiter))
+
+def _delimited_rows(text: str, delimiter: str) -> list[list[str | None]]:
+    text, empty_token = protect_quoted_empty_fields(text, delimiter)
+    return [
+        ["" if cell == empty_token else cell or None for cell in row]
+        for row in csv.reader(StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    ]
+
+
+def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples: int = 15) -> dict[str, Any]:
+    """Compare parsed delimited records, retaining line breaks inside quoted fields."""
+    expected_bytes, actual_bytes = expected_path.read_bytes(), actual_path.read_bytes()
+    expected_text = _decode_delimited_file(expected_bytes, expected_path)
+    actual_text = _decode_delimited_file(actual_bytes, actual_path)
+    delimiter = "\t" if expected_path.suffix.lower() == ".tsv" else ","
+    if expected_path.suffix.lower() != ".tsv":
+        candidates = (",", "\t", "|", ";")
+        delimiter = max(candidates, key=lambda candidate: len(next(
+            csv.reader(StringIO(expected_text, newline=""), delimiter=candidate), (),
+        )))
+    exp_rows = _delimited_rows(expected_text, delimiter)
+    act_rows = _delimited_rows(actual_text, delimiter)
     headers_e = exp_rows[0] if exp_rows else []
     headers_a = act_rows[0] if act_rows else []
     samples: list[dict[str, Any]] = []
-    col_counts: Counter[str] = Counter()
+    categories: Counter[str] = Counter()
+    col_counts: dict[str, Counter[str]] = {}
     col_first_row: dict[str, int] = {}
     diff_cells = 0
     if headers_e != headers_a:
         diff_cells += 1
-        samples.append({
-            "row": 1,
-            "column": "<header>",
-            "category": "header_mismatch",
-            "alteryx": headers_e,
-            "python": headers_a,
-        })
+        categories["header_mismatch"] += 1
+        if max_samples > 0:
+            samples.append({
+                "row": 1,
+                "column": "<header>",
+                "category": "header_mismatch",
+                "alteryx": headers_e,
+                "python": headers_a,
+            })
     for r_idx, (re_row, ra_row) in enumerate(zip_longest(exp_rows[1:], act_rows[1:]), 2):
         if re_row == ra_row:
             continue
-        for c_idx, (ve, va) in enumerate(zip_longest(re_row or (), ra_row or ())):
-            if ve == va:
+        exp_fields, act_fields = re_row or (), ra_row or ()
+        for c_idx, (ve, va) in enumerate(zip_longest(exp_fields, act_fields)):
+            missing_field = c_idx >= min(len(exp_fields), len(act_fields))
+            if ve == va and not missing_field:
                 continue
             diff_cells += 1
-            col = headers_e[c_idx] if c_idx < len(headers_e) else f"Col{c_idx + 1}"
-            col_counts[col] += 1
+            col = (headers_e[c_idx] if c_idx < len(headers_e) else None) or f"Col{c_idx + 1}"
+            category = (
+                "value_mismatch" if missing_field else
+                _classify_cell_diff(("s", ve) if ve is not None else None, ("s", va) if va is not None else None)
+            )
+            categories[category] += 1
+            col_counts.setdefault(col, Counter())[category] += 1
             col_first_row.setdefault(col, r_idx)
             if len(samples) < max_samples:
                 samples.append({
                     "row": r_idx,
                     "column": col,
-                    "category": "value_mismatch",
+                    "category": category,
                     "alteryx": repr(ve),
                     "python": repr(va),
                 })
-    if diff_cells == 0 and expected_path.read_bytes() != actual_path.read_bytes():
-        reason = "parsed rows match; line endings, BOM, or quoting differ"
-    elif diff_cells == 0:
-        reason = "identical"
-    elif len(exp_rows) != len(act_rows):
+    coarse_reason = None
+    if len(exp_rows) != len(act_rows):
         reason = f"row count differs (Alteryx={len(exp_rows)} vs Python={len(act_rows)}, {diff_cells} diff cells)"
+    elif diff_cells == 0:
+        coarse_reason = "parsed rows match; line endings, BOM, or quoting differ"
+        reason = "identical" if expected_bytes == actual_bytes else coarse_reason
+    elif headers_e == headers_a and set(categories) == {"numeric_string_roundoff"}:
+        reason = coarse_reason = _NUMERIC_REASON
     else:
         reason = f"{diff_cells} differing cell(s) across {len(col_counts)} column(s)"
     return {
@@ -618,9 +703,13 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
         "rows_python": len(act_rows),
         "headers_match": headers_e == headers_a,
         "total_diff_cells": diff_cells,
+        "categories": dict(categories),
+        "coarse_match_eligible": coarse_reason is not None,
+        "coarse_match_reason": coarse_reason,
         "columns_with_diffs": [
-            {"column": col, "diff_rows": count, "first_row": col_first_row[col]}
-            for col, count in col_counts.most_common()
+            {"column": col, "diff_rows": sum(counts.values()), "first_row": col_first_row[col],
+             "categories": dict(counts)}
+            for col, counts in sorted(col_counts.items(), key=lambda item: -sum(item[1].values()))
         ],
         "samples": samples,
         "primary_reason": reason,

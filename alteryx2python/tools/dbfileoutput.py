@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -9,6 +10,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.dbfileinput import _ExcelError, _normalize_excel_mixed_columns
 
 
 def _file_attribute(config: dict[str, Any], name: str, default: str = "") -> str:
@@ -87,7 +89,8 @@ def _format_cell(value: Any, date_only: bool = False) -> str | None:
         return None
     if date_only and isinstance(value, pd.Timestamp):
         return value.date().isoformat()
-    if isinstance(value, float) and value == int(value) and abs(value) < 1e15:
+    if (isinstance(value, float) and abs(value) < 1e15 and value.is_integer()
+            and (value != 0 or math.copysign(1, value) > 0)):
         return str(int(value))
     return str(value)
 
@@ -147,9 +150,10 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
     with path.open("w", encoding=encoding, newline="") as stream:
         if header:
             stream.write(delimiter.join(csv_field(str(column)) for column in frame.columns) + line_ending)
-        if not header and len(frame.columns) == 1 and quote_mode not in {"true", "never"}:
+        if (path.suffix.lower() == ".eml" and not header and len(frame.columns) == 1
+                and quote_mode not in {"true", "never"}):
             values = (format_value(value, frame.columns[0]) or "" for value in frame.iloc[:, 0])
-            stream.write(line_ending.join(values) + line_ending)
+            stream.writelines(value + line_ending for value in values)
             return
         for row in frame.itertuples(index=False, name=None):
             fields = (csv_field(format_value(value, column)) for column, value in zip(frame.columns, row))
@@ -173,53 +177,45 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
 
     from openpyxl import Workbook, load_workbook
     from openpyxl.cell import WriteOnlyCell
+    from openpyxl.cell.cell import ERROR_CODES
+    from openpyxl.cell.rich_text import CellRichText
     from openpyxl.utils.cell import range_boundaries
     from openpyxl.utils.dataframe import dataframe_to_rows
 
-    from datetime import date, datetime, time
-
     ensure_output_directory(path.parent)
-    temporal_types = (pd.Timestamp, datetime, date, time)
-    cleaned_cols = []
-    for idx in range(frame.shape[1]):
-        series = frame.iloc[:, idx]
-        if series.dtype == object:
-            has_temporal = False
-            has_other = False
-            for item in series:
-                if item is None or (isinstance(item, float) and pd.isna(item)) or item is pd.NA or item is pd.NaT:
-                    continue
-                if isinstance(item, temporal_types):
-                    has_temporal = True
-                else:
-                    has_other = True
-                if has_temporal and has_other:
-                    break
-            if has_temporal and has_other:
-                def _mixed_text(v):
-                    if v is None or (isinstance(v, float) and pd.isna(v)) or v is pd.NA or v is pd.NaT:
-                        return None
-                    if isinstance(v, (pd.Timestamp, datetime)):
-                        if v.hour == 0 and v.minute == 0 and v.second == 0 and v.microsecond == 0:
-                            return v.date().isoformat()
-                        return v.isoformat(sep=" ", timespec="seconds")
-                    if isinstance(v, date):
-                        return v.isoformat()
-                    if isinstance(v, time):
-                        return v.isoformat(timespec="seconds")
-                    if isinstance(v, float) and v.is_integer():
-                        return str(int(v))
-                    return v.replace("\r\n", "\n") if isinstance(v, str) else str(v)
+    frame = _normalize_excel_mixed_columns(frame.copy(deep=False))
 
-                cleaned_cols.append(series.map(_mixed_text))
+    def prepare_cell(value):
+        if isinstance(value, _ExcelError):
+            return str(value), "e"
+        if isinstance(value, str):
+            if value == "":
+                return CellRichText([""]), "s"
+            text = value.replace("\r\n", "\n")
+            return text, "s" if text.startswith("=") or text in ERROR_CODES else None
+        if isinstance(value, float):
+            if math.isinf(value):
+                return str(value), "s"
+            if value == 0 and math.copysign(1, value) < 0:
+                return "-0.0", "n"
+            if float(format(value, ".16g")) != value:
+                return repr(value), "n"
+        return value, None
+
+    def stream_row(page, row):
+        for value in row:
+            prepared, cell_type = prepare_cell(value)
+            integer_style = native_integer_style and type(value) is int
+            if cell_type or integer_style:
+                cell = WriteOnlyCell(page, value=prepared)
+                if cell_type:
+                    cell.data_type = cell_type
+                if integer_style:
+                    cell.number_format = "0"
+                yield cell
             else:
-                cleaned_cols.append(series.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value))
-        elif pd.api.types.is_string_dtype(series.dtype):
-            cleaned_cols.append(series.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value))
-        else:
-            cleaned_cols.append(series)
-    frame = pd.concat(cleaned_cols, axis=1) if cleaned_cols else frame.copy()
-    frame.columns = list(frame.columns)
+                yield prepared
+
     mode = mode or ("overwrite_sheet" if replace_sheet else "replace_file")
     template = (path if path.is_file() else initial_workbook) if mode != "replace_file" else None
     macro_enabled = path.suffix.lower() == ".xlsm"
@@ -239,26 +235,14 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
         if use_write_only:
             page = book.create_sheet(sheet)
             if header and len(frame.columns):
-                page.append(list(frame.columns))
+                page.append(stream_row(page, frame.columns))
             col_lists = [
                 frame.iloc[:, idx].astype(object).where(frame.iloc[:, idx].notna(), None).tolist()
                 for idx in range(frame.shape[1])
             ]
             if col_lists:
-                if native_integer_style:
-                    for row in zip(*col_lists):
-                        styled = []
-                        for value in row:
-                            if type(value) is int:
-                                cell = WriteOnlyCell(page, value=value)
-                                cell.number_format = "0"
-                                styled.append(cell)
-                            else:
-                                styled.append(value)
-                        page.append(styled)
-                else:
-                    for row in zip(*col_lists):
-                        page.append(row)
+                for row in zip(*col_lists):
+                    page.append(stream_row(page, row))
         else:
             existing = sheet in book.sheetnames
             if mode == "create" and existing:
@@ -293,7 +277,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             values = frame.astype(object).where(frame.notna(), None)
             for row_index, row in enumerate(dataframe_to_rows(values, index=False, header=header), start_row):
                 for col_index, value in enumerate(row, start_col):
-                    cell = page.cell(row_index, col_index, value)
+                    prepared, cell_type = prepare_cell(value)
+                    cell = page.cell(row_index, col_index, prepared)
+                    if cell_type:
+                        cell.data_type = cell_type
                     if native_integer_style and type(value) is int and cell.number_format == "General":
                         cell.number_format = "0"
         with TemporaryDirectory(dir=path.parent) as temporary:
@@ -402,6 +389,10 @@ def dbfileoutput_tool(
                    preserve_format=excel_preserve_format(config))
     elif kind in {"json", "parquet"}:
         write_structured_file(path, output_frame, kind)
+    elif kind == "yxdb":
+        from alteryx2python.yxdb_writer import write_yxdb_table
+
+        write_yxdb_table(path, output_frame)
     else:
         raise NotImplementedError(f"Unsupported DbFileOutput FileFormat: {file_format or path.suffix}")
     context.record_node(

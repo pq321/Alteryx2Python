@@ -1,5 +1,6 @@
 """Compare recorded Designer sink outputs with standalone target packages."""
 
+import csv
 from dataclasses import asdict
 from datetime import datetime
 import json
@@ -291,11 +292,6 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                             cache_key = str(target_entry.get("sha256", ""))
                             target_content_digests[key] = cache_key
                         status = "match" if matched else "mismatch"
-                        target_entry["status"] = status
-                        _vprint(
-                            verbose,
-                            f"  Tool {node} ({native_filename}) vs {key} ({_format_size(path)}): {status} in {perf_counter() - cmp_t0:.1f}s",
-                        )
                         if status == "mismatch":
                             diff_info = diff_by_digest.get(cache_key)
                             if diff_info is None:
@@ -313,8 +309,16 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                                         f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}",
                                     )
                             target_entry["diff"] = diff_info
+                            if diff_info.get("coarse_match_eligible") is True:
+                                status = "coarse_match"
+                                target_entry["reason"] = diff_info.get("coarse_match_reason")
+                        target_entry["status"] = status
+                        _vprint(
+                            verbose,
+                            f"  Tool {node} ({native_filename}) vs {key} ({_format_size(path)}): {status} in {perf_counter() - cmp_t0:.1f}s",
+                        )
                     row["targets"][key] = target_entry
-                except (ValueError, RuntimeError, OSError, BadZipFile, InvalidFileException, YxdbAmpError) as error:
+                except (ValueError, RuntimeError, OSError, BadZipFile, InvalidFileException, YxdbAmpError, csv.Error) as error:
                     row["targets"][key] = {"status": "incomplete", "reason": str(error)}
                     _vprint(verbose, f"  Tool {node} vs {key}: incomplete ({type(error).__name__}: {error})")
             if "o0" in target_content_digests and "o2" in target_content_digests:
@@ -326,10 +330,10 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             report["sinks"].append(row)
         statuses = {item["status"] for row in report["sinks"] for item in row["targets"].values()}
         unexpected = any(target.get("unexpected_files") for target in report["targets"].values())
-        if statuses == {"match"} and not unexpected:
-            report["status"] = "match"
-        elif "mismatch" in statuses or unexpected:
+        if "mismatch" in statuses or unexpected:
             report["status"] = "mismatch"
+        elif statuses and statuses <= {"match", "coarse_match"}:
+            report["status"] = "coarse_match" if "coarse_match" in statuses else "match"
     write_json(destination / "acceptance.json", report)
     verify_manifest(native)
     _load_native_sinks(case, manifest, verbose=verbose)
@@ -338,7 +342,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
 
 
 def verify_target_receipt(case, report, *, verbose: bool = False):
-    if report["status"] != "match":
+    if report["status"] not in {"match", "coarse_match"}:
         return
     native = case / "native"
     manifest = verify_manifest(native)

@@ -229,7 +229,8 @@ def test_demo_compare_automatically_emits_structured_diff_report_on_mismatch(tmp
     rc = main(["demo", "compare", "--case", str(case), "--verbose"])
     assert rc == 1
     captured = capsys.readouterr()
-    assert "only Excel cell type/date representation differs" in captured.out
+    assert "Designer / Target: coarse_match" in captured.out
+    assert "only numeric roundoff / cell representation differs" in captured.out
     assert "Affected columns: Trade Dat (2 rows: date_cell_representation=2)" in captured.out
     assert "-O0 vs -O2 identical" in captured.out
     assert "-O0 vs -O2 content: identical" in captured.err
@@ -237,6 +238,7 @@ def test_demo_compare_automatically_emits_structured_diff_report_on_mismatch(tmp
     result_meta = json.loads((case / "presentation-result.json").read_text(encoding="utf-8"))
     report_path = Path(result_meta["report"])
     acceptance = json.loads(report_path.read_text(encoding="utf-8"))
+    assert acceptance["status"] == "coarse_match"
     sink = acceptance["sinks"][0]
     assert sink["o0_vs_o2_match"] is True
     assert sink["targets"]["o2"]["diff"]["categories"] == {"date_cell_representation": 2}

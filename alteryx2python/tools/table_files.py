@@ -19,6 +19,17 @@ def table_format(code, suffix):
     return FILE_FORMATS.get(code) or SUFFIX_FORMATS.get(suffix.lower())
 
 
+def excel_number_format_tokens(code):
+    import re
+
+    return re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", code.split(";", 1)[0]).lower()
+
+
+def excel_calendar_format(code):
+    tokens = excel_number_format_tokens(code)
+    return "y" in tokens or "d" in tokens or ("m" in tokens and not any(mark in tokens for mark in "hs:"))
+
+
 def wildcard_files(path, recursive=False, *, directory_order=False):
     """Expand a filename pattern using deterministic filename and path order."""
     if not any(char in path.name for char in "*?"):
@@ -55,14 +66,83 @@ def add_input_filename(frame, path, mode):
 def read_structured_file(path, kind, limit):
     import pandas as pd
 
-    frame = (pd.read_json(path, orient="records", convert_dates=False)
-             if kind == "json" else pd.read_parquet(path, engine="pyarrow"))
-    return frame.head(limit) if limit is not None else frame
+    if kind == "json":
+        import json
+
+        with path.open(encoding="utf-8-sig") as stream:
+            records = json.load(stream)
+        if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+            raise ValueError("Structured JSON input requires an array of objects")
+        columns = list(dict.fromkeys(key for record in records for key in record))
+        return pd.DataFrame(records[:limit], columns=columns, dtype=object)
+
+    from pyarrow import null, types
+    from pyarrow.compute import any as any_value, is_nan
+    from pyarrow.parquet import read_table
+
+    table = read_table(path)
+    if limit is not None:
+        table = table.slice(0, limit)
+    frame = table.to_pandas(integer_object_nulls=True)
+    for index, column in enumerate(table.columns):
+        # Keep Arrow's type on empty/all-null fields and distinguish a valid NaN from null.
+        typed_nulls = column.type != null() and column.null_count == table.num_rows
+        has_nan = types.is_floating(column.type) and any_value(is_nan(column)).as_py() is True
+        if typed_nulls or has_nan:
+            frame.isetitem(index, pd.arrays.ArrowExtensionArray(column))
+    return frame
 
 
 def write_structured_file(path, frame, kind):
+    from tempfile import TemporaryDirectory
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    if kind == "json":
-        frame.to_json(path, orient="records", date_format="iso", force_ascii=False)
-    else:
-        frame.to_parquet(path, engine="pyarrow", index=False)
+    with TemporaryDirectory(dir=path.parent) as temporary:
+        scratch = path.__class__(temporary) / path.name
+        if kind == "json":
+            _write_json_records(scratch, frame)
+        else:
+            frame.to_parquet(scratch, engine="pyarrow", index=False)
+        scratch.replace(path)
+
+
+def _write_json_records(path, frame):
+    from datetime import date, datetime, time, timedelta
+    from decimal import Decimal
+    import json
+    import math
+    import pandas as pd
+
+    def cell(value):
+        if value is pd.NA or value is pd.NaT:
+            return None
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if isinstance(value, Decimal):
+            return cell(float(value))
+        return value
+
+    def encode_extra(value):
+        if isinstance(value, datetime):
+            return value.isoformat(timespec="microseconds" if value.microsecond % 1000 else "milliseconds")
+        if isinstance(value, date):
+            return value.isoformat() + "T00:00:00.000"
+        if isinstance(value, time):
+            return value.isoformat()
+        if isinstance(value, timedelta):
+            return pd.Timedelta(value).isoformat()
+        if hasattr(value, "tolist"):
+            return cell(value.tolist())
+        raise TypeError(f"Unsupported JSON value of type {type(value).__name__}")
+
+    columns = [str(column) for column in frame.columns]
+    if len(set(columns)) != len(columns):
+        raise ValueError("JSON records require unique field names")
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=encode_extra)
+    with path.open("w", encoding="utf-8") as stream:
+        stream.write("[")
+        separator = ""
+        for row in frame.itertuples(index=False, name=None):
+            stream.write(separator + encoder.encode(dict(zip(columns, map(cell, row)))))
+            separator = ","
+        stream.write("]")

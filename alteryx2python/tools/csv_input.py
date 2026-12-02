@@ -69,29 +69,49 @@ def _csv_headers(source, options):
     return [], start
 
 
-def _preserve_padded_integers(frame, data, options, separators):
+def _preserve_integer_text(frame, data, options, separators):
     if options.get("dtype") is not None:
         return
     numeric_columns = frame.select_dtypes(include="number").columns
-    if numeric_columns.empty or not re.search(rf'(?:^|[{separators}])"?[+-]?0\d+"?(?=[{separators}]|$)', data):
+    integer_text = r"[+-]?(?:0[0-9]+|[0-9]{16,})"
+    if numeric_columns.empty or not re.search(rf'(?:^|[{separators}])"?{integer_text}"?(?=[{separators}]|$)', data):
         return
     text = pd.read_csv(StringIO(data, newline=""), **{**options, "dtype": str})
     for column in numeric_columns:
-        if text[column].str.fullmatch(r"[+-]?0\d+", na=False).any():
+        if text[column].str.fullmatch(integer_text, na=False).any():
             frame[column] = text[column]
+
+
+def protect_quoted_empty_fields(data, delimiter):
+    """Mark quoted empty fields so a CSV parser can distinguish them from nulls."""
+    if '""' not in data:
+        return data, None
+    separators = re.escape(delimiter) + r"\r\n"
+    fields = re.compile(rf'(^|[{separators}])("(?:[^"]|"")*"|[^{separators}]*)(?=[{separators}]|$)')
+    token = "__a2p_quoted_empty__"
+    while token in data:
+        token += "_"
+    return fields.sub(lambda field: field[1] + token if field[2] == '""' else field[0], data), token
 
 
 def _parse_delimited_file(path, encoding, options, *, text_fields=False):
     options = {"keep_default_na": False, "na_values": [""], **options}
     if text_fields:
         options.setdefault("dtype", str)
-    delimiter = options.get("delimiter", ",")
-    if len(delimiter) != 1:
+    delimiter = options.get("delimiter", options.get("sep", ","))
+    if not isinstance(delimiter, str) or len(delimiter) != 1:
         return pd.read_csv(path, encoding=encoding, **options)
+    options.pop("sep", None)
+    options["delimiter"] = delimiter
+    if options.get("engine") in {None, "c"} and "float_precision" not in options:
+        options["float_precision"] = "round_trip"
 
     has_header = options.get("header", "infer") is not None
     if options.get("nrows") == 0:
-        frame = pd.read_csv(path, encoding=encoding, **options)
+        try:
+            frame = pd.read_csv(path, encoding=encoding, **options)
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame()
         if has_header:
             with open(path, encoding=encoding, newline="") as source:
                 names, _ = _csv_headers(source, options)
@@ -107,18 +127,17 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
             # In a one-field file an empty record represents a null, not a missing row.
             options.setdefault("skip_blank_lines", False)
             options["skiprows"] = header_line
-    # Protect quoted empty fields before pandas strips the quotes. In Alteryx,
-    # quoted empties are strings and unquoted empty fields are null.
-    separators = re.escape(delimiter) + r"\r\n"
-    token = None
-    if '""' in data:
-        fields = re.compile(rf'(^|[{separators}])("(?:[^"]|"")*"|[^{separators}]*)(?=[{separators}]|$)')
-        token = "__a2p_quoted_empty__"
-        while token in data:
-            token += "_"
-        data = fields.sub(lambda field: field[1] + token if field[2] == '""' else field[0], data)
-    frame = pd.read_csv(StringIO(data, newline=""), **options)
-    _preserve_padded_integers(frame, data, options, separators)
+    elif "skip_blank_lines" not in options:
+        lines = islice(StringIO(data, newline=""), options.get("skiprows") or 0, None)
+        first = next((row for row in csv.reader(lines, delimiter=delimiter) if row), [])
+        if len(first) == 1:
+            options["skip_blank_lines"] = False
+    data, token = protect_quoted_empty_fields(data, delimiter)
+    try:
+        frame = pd.read_csv(StringIO(data, newline=""), **options)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+    _preserve_integer_text(frame, data, options, re.escape(delimiter) + r"\r\n")
     if names is not None and len(names) == len(frame.columns):
         frame.columns = names
     return frame.replace(token, "") if token else frame

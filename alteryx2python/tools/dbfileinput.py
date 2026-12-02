@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -10,6 +11,7 @@ from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import input_field_names, read_delimited_file
+from alteryx2python.tools.table_files import excel_calendar_format
 
 
 def _node_text(node: Any, default: str = "") -> str:
@@ -148,51 +150,125 @@ def excel_selection_options(selector, options, *, allow_bare=False):
             "skiprows": int(start) - 1 + offset, "nrows": rows if limit is None else min(rows, limit)}
 
 
+class _ExcelError(str):
+    """An Excel error cell, retaining its text value and cell type."""
+
+
 def _format_excel_mixed_value(value: Any) -> Any:
     from datetime import date, datetime, time
 
     if value is None or pd.isna(value):
         return None
+    if isinstance(value, str):
+        return value
     if isinstance(value, (pd.Timestamp, datetime)):
         if value.hour == 0 and value.minute == 0 and value.second == 0 and value.microsecond == 0:
             return value.date().isoformat()
-        return value.isoformat(sep=" ", timespec="seconds")
+        return value.isoformat(sep=" ")
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, time):
-        return value.isoformat(timespec="seconds")
-    if isinstance(value, float) and value.is_integer():
+        return value.isoformat()
+    if (isinstance(value, float) and value.is_integer()
+            and (value != 0 or math.copysign(1, value) > 0)):
         return str(int(value))
     return str(value)
 
 
 def _normalize_excel_mixed_columns(frame: pd.DataFrame) -> pd.DataFrame:
-    """Match Alteryx XlsxReadSheetData promotion when an Excel column mixes dates and other scalar types."""
-    from datetime import date, datetime, time
+    """Promote heterogeneous text or temporal columns using readable scalar values."""
+    from datetime import date, time
 
-    temporal_types = (pd.Timestamp, datetime, date, time)
+    temporal_types = (date, time)
     for col_idx in range(frame.shape[1]):
         series = frame.iloc[:, col_idx]
         if series.dtype != object:
             continue
-        has_temporal = False
-        has_other = False
+        families = set()
         for item in series:
-            if item is None or (isinstance(item, float) and pd.isna(item)) or item is pd.NA or item is pd.NaT:
+            if item is None or isinstance(item, _ExcelError) or pd.isna(item):
                 continue
             if isinstance(item, temporal_types):
-                has_temporal = True
+                families.add("temporal")
+            elif isinstance(item, str):
+                families.add("text")
             else:
-                has_other = True
-            if has_temporal and has_other:
+                families.add("scalar")
+            if len(families) > 1:
+                frame.isetitem(col_idx, pd.Series(
+                    [_format_excel_mixed_value(value) for value in series], index=frame.index, dtype=object,
+                ))
                 break
-        if has_temporal and has_other:
-            frame.iloc[:, col_idx] = pd.Series(
-                [_format_excel_mixed_value(item) for item in series],
-                index=frame.index,
-                dtype=object,
-            )
     return frame
+
+
+def _iter_ooxml_rows(sheet, skiprows, start, stop):
+    from openpyxl.worksheet._reader import VALUE_TAG, WorkSheetParser
+
+    class ValueParser(WorkSheetParser):
+        def parse_cell(self, element):
+            cell = super().parse_cell(element)
+            if cell["data_type"] == "n" and cell["value"] == 0 and element.findtext(VALUE_TAG) == "-0":
+                cell["value"] = -0.0
+            return cell
+
+    book = sheet.parent
+    next_row = skiprows + 1
+    with sheet._get_source() as source:
+        parser = ValueParser(source, sheet._shared_strings, data_only=True, epoch=book.epoch,
+                             date_formats=book._date_formats, timedelta_formats=book._timedelta_formats)
+        for index, row in parser.parse():
+            if index >= next_row:
+                yield from (() for _ in range(next_row, index))
+                yield sheet._get_row(row, start + 1, stop)
+                next_row = index + 1
+
+
+def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
+    from datetime import datetime, time
+    from itertools import islice
+    from openpyxl import load_workbook
+    from openpyxl.utils.datetime import MAC_EPOCH
+
+    with Path(path).open("rb") as stream:
+        workbook = load_workbook(stream, read_only=True, data_only=True)
+        try:
+            sheet = workbook.worksheets[sheet_name] if isinstance(sheet_name, int) else workbook[sheet_name]
+            uses_mac_epoch = workbook.epoch == MAC_EPOCH
+            rows = []
+            error_columns = set()
+            width = (stop - start) if stop is not None else 0
+            pending = 0
+            row_limit = None if limit is None else limit + int(header == 0)
+            cells = _iter_ooxml_rows(sheet, skiprows, start, stop)
+            for row in islice(cells, row_limit):
+                values = []
+                for index, cell in enumerate(row):
+                    value = cell.value
+                    if cell.data_type == "e" and value is not None:
+                        value = _ExcelError(value)
+                        error_columns.add(index)
+                    elif uses_mac_epoch and isinstance(value, time) and excel_calendar_format(cell.number_format):
+                        # A calendar-formatted serial zero belongs to the first day of the 1904 epoch.
+                        value = datetime.combine(MAC_EPOCH.date(), value)
+                    values.append(value)
+                while values and values[-1] is None:
+                    values.pop()
+                width = max(width, len(values))
+                if values or (header == 0 and not rows and not pending):
+                    rows.extend([] for _ in range(pending))
+                    rows.append(values)
+                    pending = 0
+                else:
+                    pending += 1
+        finally:
+            workbook.close()
+    labels = rows.pop(0) if header == 0 and rows else []
+    if stop is not None and limit is not None:
+        rows.extend([] for _ in range(limit - len(rows)))
+    columns = fill_excel_blank_headers(range(width), labels) if header == 0 else range(width)
+    frame = pd.DataFrame([row + [None] * (width - len(row)) for row in rows], columns=columns, dtype=object)
+    return frame, error_columns
 
 
 def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, defined_name=None, sheet_list=False, **options):
@@ -223,6 +299,18 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
         start = column_index_from_string(first) - 1
         stop = column_index_from_string(last)
     try:
+        if (Path(path).suffix.lower() in {".xlsx", ".xlsm"} and header in {0, None}
+                and isinstance(sheet_name, (int, str)) and isinstance(skiprows, int)
+                and options.keys() <= {"nrows", "dtype"} and options.get("dtype", object) is object):
+            frame, error_columns = _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, options.get("nrows"))
+            frame = _normalize_excel_mixed_columns(frame)
+            if "dtype" in options:
+                return frame
+            inferred = frame.infer_objects()
+            for index in error_columns:
+                # A pandas string column would turn an Excel error into ordinary text.
+                inferred.isetitem(index, frame.iloc[:, index])
+            return inferred
         excel_engine = None
         if Path(path).suffix.lower() in {".xlsx", ".xlsm", ".xlsb"}:
             try:
@@ -305,11 +393,17 @@ def _read_input_file(path, selector, config, file_format, *, text_fields=False):
 
     kind = table_format(file_format, path.suffix)
     if kind == "yxdb":
+        from alteryx2python.yxdb_amp import is_amp_yxdb, read_amp_yxdb
         from alteryx2python.yxdb_file import read_yxdb_records
 
         if selector:
             raise NotImplementedError("YXDB input does not support a sheet or range selector")
-        schema, rows = read_yxdb_records(path, limit=_record_limit(config))
+        limit = _record_limit(config)
+        if is_amp_yxdb(path):
+            schema, rows = read_amp_yxdb(path)
+            rows = rows[:limit]
+        else:
+            schema, rows = read_yxdb_records(path, limit=limit)
         output = pd.DataFrame(rows, columns=[field["name"] for field in schema], dtype=object)
         output.attrs["alteryx_schema"] = schema
         return output

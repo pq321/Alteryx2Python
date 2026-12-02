@@ -966,7 +966,9 @@ def _compare_target(args, case, manifest):
             if stderr_log.is_file():
                 line += f" (see {stderr_log})"
         display.append(line)
-    if result["status"] != "match" and not verbose:
+    if result["status"] == "coarse_match":
+        display.append("Coarse match. See the comparison report for the exact differing values.")
+    elif result["status"] != "match" and not verbose:
         display.append("Tip: re-run with --verbose for step-by-step progress, file sizes, and error logs.")
     if args.node or args.anchor:
         display.append("This comparison covers attested final sink artifacts.")
@@ -1032,16 +1034,17 @@ def _compare_target(args, case, manifest):
                 f"headers_match={diff_obj['headers_match']}, diff_cells={diff_obj['total_diff_cells']}"
             )
             if diff_obj.get("columns_with_diffs"):
-                markdown.extend(["", "| Column | Diff rows | First row |", "| --- | ---: | ---: |"])
+                markdown.extend(["", "| Column | Diff rows | First row | Categories |", "| --- | ---: | ---: | --- |"])
                 for col_entry in diff_obj["columns_with_diffs"][:20]:
-                    markdown.append(f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} |")
+                    cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
+                    markdown.append(f"| {_table_text(col_entry['column'])} | {col_entry['diff_rows']} | {col_entry['first_row']} | {cats} |")
         if diff_obj.get("samples"):
             markdown.extend(["", "### Sample differing cells", "", "| Sheet / Row | Column | Category | Alteryx | Python |", "| --- | --- | --- | --- | --- |"])
             for sample in diff_obj["samples"]:
                 loc = f"{sample['sheet']}!{sample.get('cell', sample['row'])}" if sample.get("sheet") else f"Row {sample.get('row')}"
                 markdown.append(
                     f"| {_table_text(loc)} | {_table_text(sample.get('column', ''))} | {_table_text(sample.get('category', ''))} | "
-                    f"`{_table_text(sample.get('alteryx', ''))}` | `{_table_text(sample.get('python', ''))}` |"
+                    f"`{_table_text(str(sample.get('alteryx', '')))}` | `{_table_text(str(sample.get('python', '')))}` |"
                 )
     markdown.extend([
         "",
