@@ -104,12 +104,121 @@ def write_json(path: Path, value: Any) -> None:
     )
 
 
+OFFICE_CONTENT_SUFFIXES = frozenset({".xlsx", ".xlsm"})
+
+
 def file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def sink_digest(path: Path) -> str:
     return workbook_digest(path) if path.suffix.lower() in EXCEL_SUFFIXES else file_hash(path)
+
+
+def content_stable_hash(path: Path) -> str:
+    """Hash logical file content, ignoring Office sensitivity-label/ZIP metadata churn."""
+    suffix = path.suffix.lower()
+    if suffix not in OFFICE_CONTENT_SUFFIXES:
+        return file_hash(path)
+    cell_digest = workbook_digest(path)
+    if suffix != ".xlsm":
+        return cell_digest
+    from zipfile import ZipFile
+
+    vba_hash = ""
+    with ZipFile(path) as archive:
+        if "xl/vbaProject.bin" in archive.namelist():
+            vba_hash = hashlib.sha256(archive.read("xl/vbaProject.bin")).hexdigest()
+    return hashlib.sha256(f"{cell_digest}:{vba_hash}".encode("utf-8")).hexdigest()
+
+
+def check_artifact_integrity(
+    path: Path,
+    expected_raw: str | None,
+    expected_content: str | None = None,
+) -> tuple[bool, bool, str | None]:
+    """Verify a file matches its recorded digest; tolerate Office sensitivity-label metadata edits.
+
+    Returns ``(ok, metadata_only_changed, detail)``.
+    """
+    if not path.is_file():
+        return False, False, f"{path.name}: file is missing"
+    actual_raw = file_hash(path)
+    if actual_raw == expected_raw:
+        return True, False, None
+    size = path.stat().st_size
+    if path.suffix.lower() in OFFICE_CONTENT_SUFFIXES and expected_content is not None:
+        try:
+            actual_content = content_stable_hash(path)
+        except Exception as error:
+            return False, False, f"{path.name}: unreadable workbook after byte change ({error}; size={size})"
+        if actual_content == expected_content:
+            return (
+                True,
+                True,
+                f"{path.name}: container bytes changed (e.g. sensitivity label) while workbook content matched",
+            )
+        return (
+            False,
+            False,
+            f"{path.name}: workbook content changed (expected={expected_content[:12]}, actual={actual_content[:12]}, size={size})",
+        )
+    expected_tag = str(expected_raw)[:12] if expected_raw else "none"
+    return (
+        False,
+        False,
+        f"{path.name}: sha256 changed (expected={expected_tag}, actual={actual_raw[:12]}, size={size})",
+    )
+
+
+def verify_sink_artifacts(
+    directory: Path,
+    manifest: dict,
+    expected_raw: dict[str, str],
+    expected_content: dict[str, str] | None = None,
+) -> tuple[bool, list[str], list[str]]:
+    """Verify recorded sink files, tolerating Office sensitivity-label metadata edits.
+
+    Returns ``(ok, notes, failures)``.
+    """
+    expected_content = expected_content or {}
+    sink_files = manifest.get("sink_files", {})
+    present_nodes = {
+        node_id for node_id, filename in sink_files.items() if (directory / filename).is_file()
+    }
+    if set(expected_raw) != present_nodes:
+        missing = sorted(set(expected_raw) - present_nodes)
+        extra = sorted(present_nodes - set(expected_raw))
+        parts = []
+        if missing:
+            parts.append("missing=" + ",".join(f"{n}({sink_files.get(n)})" for n in missing))
+        if extra:
+            parts.append("unexpected=" + ",".join(f"{n}({sink_files.get(n)})" for n in extra))
+        return False, [], ["; ".join(parts) or "sink membership changed"]
+    notes: list[str] = []
+    failures: list[str] = []
+    for node_id, expected_digest in sorted(expected_raw.items()):
+        filename = sink_files.get(node_id)
+        if not filename:
+            failures.append(f"node {node_id}: missing filename in manifest")
+            continue
+        ok, metadata_only, detail = check_artifact_integrity(
+            directory / filename, expected_digest, expected_content.get(node_id)
+        )
+        if not ok:
+            failures.append(detail or f"{filename}: changed")
+        elif metadata_only and detail:
+            notes.append(detail)
+    return not failures, notes, failures
+
+
+def native_sink_content_artifacts(directory: Path, manifest: dict) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for node_id, filename in manifest.get("sink_files", {}).items():
+        path = directory / filename
+        if path.is_file() and path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
+            result[node_id] = content_stable_hash(path)
+    return result
 
 
 def comparable_artifact(path: Path) -> str:
@@ -918,6 +1027,7 @@ def verify_manifest(directory: Path) -> dict:
     for path, digest in {**manifest.get("event_commands_sha256", {}), **manifest.get("tool_commands_sha256", {})}.items():
         if not Path(path).is_file() or file_hash(Path(path)) != digest:
             raise ValueError(f"Command executable changed after preparation: {path}")
+    inputs_content = manifest.get("inputs_content_sha256", {})
     for path, digest in manifest.get("inputs_sha256", {}).items():
         origin = manifest.get("input_origins", {}).get(path, {})
         snapshot = Path(path)
@@ -929,7 +1039,9 @@ def verify_manifest(directory: Path) -> dict:
             raise PathAccessError("Read input snapshot", snapshot, error,
                                   consumers=origin.get("consumers", []), source=origin.get("source")) from error
         if actual != digest:
-            raise ValueError(f"Input file changed after preparation: {path}")
+            ok, _, detail = check_artifact_integrity(snapshot, digest, inputs_content.get(path))
+            if not ok:
+                raise ValueError(f"Input file changed after preparation: {path} ({detail})")
     for node_id, pattern in manifest.get("input_patterns", {}).items():
         current = wildcard_files(Path(pattern["path"]), pattern["recursive"])
         if list(map(str, current)) != pattern["files"]:
@@ -1039,8 +1151,11 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
         if run["event_artifacts"] != file_artifacts(directory / "native-events"):
             raise ValueError("Native event artifacts changed after the run")
     if manifest.get("sink_files") and "sink_artifacts" in run:
-        if run["sink_artifacts"] != native_sink_artifacts(directory, manifest):
-            raise ValueError("Native sink artifacts changed after the run")
+        ok, _, failures = verify_sink_artifacts(
+            directory, manifest, run["sink_artifacts"], run.get("sink_content_artifacts")
+        )
+        if not ok:
+            raise ValueError(f"Native sink artifacts changed after the run ({'; '.join(failures)})")
     if manifest.get("render_folders") and "render_artifacts" in run:
         if run["render_artifacts"] != native_render_artifacts(directory, manifest):
             raise ValueError("Native Render artifacts changed after the run")

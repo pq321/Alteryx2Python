@@ -1755,6 +1755,25 @@ function Run-Case($Case) {
     } $TimeoutSeconds
     if ($complete -and $Case.artifacts.Count) {
         Start-Sleep -Milliseconds 750
+        # Wait until large output files (e.g. 300k-row workbooks) finish flushing and release write locks.
+        $stableSizes = @{}
+        [void](Wait-For {
+            $allSettled = $true
+            foreach ($artifact in $Case.artifacts) {
+                $item = Get-Item -LiteralPath $artifact -ErrorAction SilentlyContinue
+                if (-not $item -or $item.Length -le 0) { $allSettled = $false; break }
+                $prev = $stableSizes[$artifact]
+                $stableSizes[$artifact] = $item.Length
+                if ($null -eq $prev -or $prev -ne $item.Length) { $allSettled = $false; continue }
+                try {
+                    $stream = [IO.File]::Open($artifact, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                    $stream.Dispose()
+                } catch {
+                    $allSettled = $false
+                }
+            }
+            if ($allSettled) { $true }
+        } ([Math]::Min(30, $TimeoutSeconds)))
     }
     $finishTimeout = [Math]::Min(15, $TimeoutSeconds)
     Set-DesignerStage "wait for $name to finish" ($finishTimeout + 10)

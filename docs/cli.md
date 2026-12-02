@@ -17,9 +17,17 @@ Certification commands are JSON-first:
 ```powershell
 uv run alteryx2python demo inspect "E:/workflows/reconcile.yxmd"
 uv run alteryx2python demo designer
-uv run alteryx2python demo compare
+uv run alteryx2python demo compare --verbose --timeout 600
 uv run alteryx2python demo deliver --paths-only
 ```
+
+Pass `--verbose` (`-v`) to `demo compare` or `demo deliver` to stream live
+stage progress, file sizes, timings, and failure log paths to stderr. Pass
+`--timeout SECONDS` (default `600`) to `demo compare` for large workbooks.
+For `.xlsx` and `.xlsm` files, integrity verification checks logical worksheet
+cell contents (and VBA bytes for `.xlsm`) whenever container bytes change, so
+corporate sensitivity labels (such as Microsoft Purview / AIP metadata) do not
+trigger false failures.
 
 Inspection writes under the local Downloads folder by default. Pass
 `demo inspect --output-dir <path>` to place the inspection and its case
@@ -81,6 +89,32 @@ projection.
 The command returns `0` for a completed scan, including portfolios with
 migration blockers, and `1` for an incomplete scan. A separate scan error
 count distinguishes unreadable sources from workflows that were audited.
+
+## Batch direct conversion (no Designer required)
+
+```powershell
+uv run --offline alteryx2python batch-convert "E:/Company/Workflows" --output-dir "E:/Migration/out-01" --semantics strict --optimization-level 2 --verbose
+```
+
+`batch-convert` recursively converts `.yxmd`, `.yxwz`, `.yxzp`, and `.zip`
+sources directly into standalone Python packages without opening Designer.
+Macros (`.yxmc`) found in the input folder, nested archives, or repeatable
+`--macro-root` directories are indexed automatically and embedded inside each
+calling workflow's own generated package rather than emitted as separate
+top-level projects.
+
+- `--optimization-level {0,2,both}` (`-O`): emit `-O2` (default), `-O0`, or both.
+- `--semantics {strict,modern}`: `strict` (default) preserves Alteryx field
+  truncation and legacy integer bounds; `modern` preserves full Unicode text and
+  integer precision while emitting runtime warnings when legacy limits are
+  exceeded (keeping leading zeros, `FixedDecimal`, `Null`, and case rules intact).
+- `--delivery-profile {html-draft-v1,html-smtp-v1,xlsx-table-v1}`: optional
+  profile for Render/Email workflows.
+- Outputs `packages/`, `batch-report.json`, and `batch-report.md` with explicit
+  `native_equivalence: "unverified"` status until validated against Designer.
+
+The same `--optimization-level`, `--semantics`, and `--verbose` flags are also
+available on `readable` for single-workflow package compilation.
 
 ## Commands
 

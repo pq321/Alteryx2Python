@@ -156,6 +156,7 @@ class _SubgraphEmitter:
         runtime_facts: dict[str, Any] | None = None,
         amp_engine: bool | None = None,
         debug_trace: bool = False,
+        semantics: str = "strict",
     ) -> None:
         from alteryx2python.ir.canonical import build_canonical_plan
 
@@ -170,6 +171,7 @@ class _SubgraphEmitter:
         self.is_macro = is_macro
         self.amp_engine = amp_engine
         self.debug_trace = debug_trace
+        self.semantics = semantics
         self.trace_anchor_aliases = {node.node_id: node.metadata["trace_anchor_aliases"]
                                      for node in self.workflow.nodes
                                      if debug_trace and node.metadata.get("trace_anchor_aliases")}
@@ -311,6 +313,9 @@ class _SubgraphEmitter:
             return series_code, "any"
 
         if dtype in STRING_TYPES:
+            if self.semantics == "modern":
+                from alteryx2python.generator.native_fields import coerce
+                return coerce(self, series_code, dtype, size), "string"
             code = f'{series_code}.astype("string")'
             contract = field_contract(dtype, size)
             if contract and contract.get("size"):
@@ -319,6 +324,9 @@ class _SubgraphEmitter:
 
         if dtype in INTEGER_BYTES or dtype == "int64":
             if dtype in INTEGER_BYTES:
+                if self.semantics == "modern":
+                    from alteryx2python.generator.native_fields import coerce
+                    return coerce(self, series_code, dtype, size), "numeric"
                 from alteryx2python.tools.field_contracts import coerce_field
 
                 h_coerce = self.linker.function(coerce_field)
@@ -2346,12 +2354,15 @@ class ModularPackageGenerator:
         runtime_facts: dict[str, Any] | None = None,
         portable_staged_inputs: bool = False,
         optimization_level: int = 2,
+        semantics: str = "strict",
     ) -> PackageArtifact:
         log_event_ids = tuple(log_event_ids)
         original = deepcopy(workflow)
 
         if optimization_level not in {0, 2}:
             raise ValueError("Target optimization level must be 0 or 2")
+        if semantics not in {"strict", "modern"}:
+            raise ValueError("Target semantics must be 'strict' or 'modern'")
         if parameter_mode != "dynamic":
             raise UnsupportedLowering("Phase 2 packages require dynamic parameter bindings")
         if workflow.metadata.get("configuration_applied"):
@@ -2407,6 +2418,7 @@ class ModularPackageGenerator:
             log_event_ids=log_event_ids,
             runtime_facts=runtime_facts,
             debug_trace=optimization_level == 0,
+            semantics=semantics,
         )
 
     def _emit_package(
@@ -2418,6 +2430,7 @@ class ModularPackageGenerator:
         log_event_ids: tuple[str, ...],
         runtime_facts: dict[str, Any] | None = None,
         debug_trace: bool = False,
+        semantics: str = "strict",
     ) -> PackageArtifact:
         config_spec = extract_config(
             opt,
@@ -2438,6 +2451,7 @@ class ModularPackageGenerator:
             runtime_facts=runtime_facts,
             amp_engine=amp_engine,
             debug_trace=debug_trace,
+            semantics=semantics,
         )
         pipeline_py, node_mappings = emitter.compile_pipeline()
 
@@ -2447,10 +2461,10 @@ class ModularPackageGenerator:
             macro_files["macros/__init__.py"] = '"""Reusable and iterative/batch macro modules."""\n'
             for m_key, r_spec in sorted(opt.reusable_macros.items()):
                 macro_files[f"macros/{m_key}.py"] = self._render_reusable_macro_module(
-                    r_spec, helper_linker, delivery_profile, amp_engine, opt)
+                    r_spec, helper_linker, delivery_profile, amp_engine, opt, semantics=semantics)
             for m_key, l_spec in sorted(opt.loop_macros.items()):
                 macro_files[f"macros/{m_key}.py"] = self._render_loop_macro_module(
-                    l_spec, helper_linker, delivery_profile, amp_engine, opt)
+                    l_spec, helper_linker, delivery_profile, amp_engine, opt, semantics=semantics)
 
         config_toml = config_spec.to_toml()
         import tomllib
@@ -2548,6 +2562,8 @@ class ModularPackageGenerator:
             "delivery_profile": delivery_profile,
             "config_schema": config_spec.to_dict(),
             "parameter_mode": "dynamic",
+            "semantics": semantics,
+            "optimization_level": 0 if debug_trace else 2,
             "runtime_facts_used": bool(runtime_facts),
             "optimization_provenance": opt.provenance,
             "native_equivalence": "unverified",
@@ -2568,6 +2584,8 @@ class ModularPackageGenerator:
         delivery_profile: str | None,
         amp_engine: bool,
         available: OptimizationResult,
+        *,
+        semantics: str = "strict",
     ) -> str:
         sub_opt = OptimizationResult(
             workflow=spec.workflow,
@@ -2584,6 +2602,7 @@ class ModularPackageGenerator:
             helper_linker=helper_linker,
             is_macro=True,
             amp_engine=amp_engine,
+            semantics=semantics,
         )
         body_py, _ = sub_emitter.compile_pipeline()
         in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors] or ["input_df"]
@@ -2606,6 +2625,8 @@ class ModularPackageGenerator:
         delivery_profile: str | None,
         amp_engine: bool,
         available: OptimizationResult,
+        *,
+        semantics: str = "strict",
     ) -> str:
         sub_opt = OptimizationResult(
             workflow=spec.workflow,
@@ -2622,6 +2643,7 @@ class ModularPackageGenerator:
             helper_linker=helper_linker,
             is_macro=True,
             amp_engine=amp_engine,
+            semantics=semantics,
         )
         if spec.kind == "batch":
             from alteryx2python.tools.macro_engine import concat_batch_frames

@@ -5,6 +5,8 @@ from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
+import sys
+from time import perf_counter
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl.utils.exceptions import InvalidFileException
@@ -15,10 +17,46 @@ from alteryx2python.generator.readable import read_phase_one, workflow_from_dict
 from alteryx2python.yxdb_amp import YxdbAmpError
 
 from .delivery import _case_runtime, _delivery_case_config, _run_package_subprocess
-from .runner import file_artifacts, file_hash, native_sink_artifacts, read_yxdb, sink_digest, verify_manifest, write_json
+from .runner import (
+    OFFICE_CONTENT_SUFFIXES,
+    check_artifact_integrity,
+    content_stable_hash,
+    file_artifacts,
+    file_hash,
+    native_sink_artifacts,
+    read_yxdb,
+    sink_digest,
+    verify_manifest,
+    verify_sink_artifacts,
+    write_json,
+)
 
 
 TARGET_WORKFLOW_FILE = "target-workflow.json"
+
+
+def _vprint(verbose: bool, message: str) -> None:
+    if verbose:
+        print(f"[compare] {message}", file=sys.stderr, flush=True)
+
+
+def _format_size(path: Path) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return "unknown size"
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    if size >= 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size} B"
+
+
+def _stderr_tail(path: Path, max_lines: int = 8) -> str:
+    if not path.is_file():
+        return ""
+    lines = [line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    return "\n".join(lines[-max_lines:])
 
 
 def save_target_workflow(path, workflow):
@@ -42,7 +80,7 @@ def load_target_workflow(case, manifest):
     return workflow
 
 
-def _load_native_sinks(case, manifest):
+def _load_native_sinks(case, manifest, *, verbose: bool = False):
     directory = case / "native"
     for filename in ("manual-review.json", "designer-evidence.json", "native-run.json"):
         path = directory / filename
@@ -59,10 +97,19 @@ def _load_native_sinks(case, manifest):
         if receipt_hash := evidence.get("designer_receipt_sha256"):
             if file_hash(case / "designer-run.json") != receipt_hash:
                 raise ValueError("Designer run receipt changed after capture")
-        sinks = native_sink_artifacts(directory, manifest)
-        if "sink_artifacts" in evidence and evidence["sink_artifacts"] != sinks:
-            raise ValueError("Native sink artifacts changed after capture")
-        return evidence.get("status", "incomplete"), evidence.get("sink_artifacts", {})
+        expected_raw = evidence.get("sink_artifacts", {})
+        expected_content = evidence.get("sink_content_artifacts", {})
+        if "sink_artifacts" in evidence:
+            ok, notes, failures = verify_sink_artifacts(directory, manifest, expected_raw, expected_content)
+            for note in notes:
+                _vprint(verbose, f"Note: {note}")
+            if not ok:
+                detail = "; ".join(failures)
+                raise ValueError(
+                    f"Native sink artifacts changed after capture ({detail}). "
+                    "Re-run with --verbose for details or re-capture in Designer."
+                )
+        return evidence.get("status", "incomplete"), expected_raw, expected_content
     raise ValueError("No Designer evidence. Run demo designer or record the observed outcome.")
 
 
@@ -83,19 +130,23 @@ def _outputs_for_sinks(package, manifest):
     return filenames
 
 
-def _compare_file(native, target):
+def _compare_file(native, target, *, native_digest_cache: dict[Path, str] | None = None):
     suffix = native.suffix.lower()
     if suffix == ".yxdb":
         return read_yxdb(native) == read_yxdb(target)
-    if suffix == ".xlsm":
-        def macro(path):
-            with ZipFile(path) as workbook:
-                key = "xl/vbaProject.bin"
-                return workbook.read(key) if key in workbook.namelist() else None
-
-        if macro(native) != macro(target):
-            return False
-    return sink_digest(native) == sink_digest(target)
+    if suffix in OFFICE_CONTENT_SUFFIXES:
+        cache = native_digest_cache if native_digest_cache is not None else {}
+        expected = cache.get(native)
+        if expected is None:
+            expected = content_stable_hash(native)
+            cache[native] = expected
+        return expected == content_stable_hash(target)
+    if native_digest_cache is not None and native in native_digest_cache:
+        return native_digest_cache[native] == sink_digest(target)
+    expected = sink_digest(native)
+    if native_digest_cache is not None:
+        native_digest_cache[native] = expected
+    return expected == sink_digest(target)
 
 
 def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeout):
@@ -134,11 +185,16 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     }
 
 
-def verify_target_delivery(case, destination, *, manifest=None, timeout=120):
+def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False):
     """Compare both optimizations with attested native final sinks."""
+    started = perf_counter()
     native = case / "native"
+    _vprint(verbose, f"[1/4] Validating case manifest and Designer outputs in {case}")
     manifest = verify_manifest(native) if manifest is None else manifest
-    native_status, sink_hashes = _load_native_sinks(case, manifest)
+    native_status, sink_hashes, sink_content_hashes = _load_native_sinks(case, manifest, verbose=verbose)
+    for node_id, filename in sorted(manifest.get("sink_files", {}).items()):
+        sink_path = native / filename
+        _vprint(verbose, f"  native sink Tool {node_id}: {filename} ({_format_size(sink_path)})")
     workflow = load_target_workflow(case, manifest)
     destination.mkdir(parents=True)
     report = {
@@ -164,36 +220,70 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=120):
         blockers.append("non_sink_side_effects_require_separate_verification")
     if blockers:
         report["reasons"] = blockers
+        _vprint(verbose, f"  blocked before target run: {', '.join(blockers)}")
     else:
         runtime = _case_runtime(manifest)
         runtime["output_node_seeds"] = {
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()
         }
-        for level in (0, 2):
+        for step_index, level in ((2, 0), (3, 2)):
+            t0 = perf_counter()
+            _vprint(verbose, f"[{step_index}/4] Compiling and running -O{level} standalone package (timeout={timeout}s)...")
             try:
-                report["targets"][f"o{level}"] = _run_target(
+                target_res = _run_target(
                     workflow, destination, manifest, runtime, level=level, as_of=report["as_of"], timeout=timeout,
                 )
+                report["targets"][f"o{level}"] = target_res
+                elapsed = perf_counter() - t0
+                stderr_path = destination / f"o{level}" / "stderr.log"
+                _vprint(verbose, f"  -O{level} finished in {elapsed:.1f}s (status={target_res['status']}, rc={target_res['returncode']})")
+                if target_res["status"] != "success":
+                    tail = _stderr_tail(stderr_path)
+                    _vprint(verbose, f"  -O{level} stderr log: {stderr_path}")
+                    if tail:
+                        _vprint(verbose, tail)
             except (ValueError, RuntimeError, OSError, KeyError, ExpressionError, subprocess.TimeoutExpired) as error:
+                elapsed = perf_counter() - t0
                 report["targets"][f"o{level}"] = {
                     "status": "blocked", "failure": {"type": type(error).__name__, "message": str(error)},
                 }
+                _vprint(verbose, f"  -O{level} failed after {elapsed:.1f}s: {type(error).__name__}: {error}")
+        _vprint(verbose, "[4/4] Comparing target outputs against Designer outputs...")
+        native_digest_cache: dict[Path, str] = {}
         for node, native_filename in manifest["sink_files"].items():
-            row = {"node_id": node, "native": str(native / native_filename), "native_sha256": sink_hashes[node],
-                   "targets": {}}
+            native_path = native / native_filename
+            if node in sink_content_hashes:
+                native_digest_cache[native_path] = sink_content_hashes[node]
+            row = {
+                "node_id": node,
+                "native": str(native_path),
+                "native_sha256": sink_hashes[node],
+                **({"native_content_sha256": sink_content_hashes[node]} if node in sink_content_hashes else {}),
+                "targets": {},
+            }
             for key, target in report["targets"].items():
                 filename = target.get("files", {}).get(node)
                 path = destination / key / "outputs" / filename if filename else None
                 status = "incomplete"
+                cmp_t0 = perf_counter()
                 try:
                     if target["status"] == "success" and path and path.is_file():
-                        status = "match" if _compare_file(native / native_filename, path) else "mismatch"
-                    row["targets"][key] = {
-                        "status": status,
-                        **({"path": str(path), "sha256": file_hash(path)} if path and path.is_file() else {}),
-                    }
+                        matched = _compare_file(native_path, path, native_digest_cache=native_digest_cache)
+                        status = "match" if matched else "mismatch"
+                        _vprint(
+                            verbose,
+                            f"  Tool {node} ({native_filename}) vs {key} ({_format_size(path)}): {status} in {perf_counter() - cmp_t0:.1f}s",
+                        )
+                    target_entry = {"status": status}
+                    if path and path.is_file():
+                        target_entry["path"] = str(path)
+                        target_entry["sha256"] = file_hash(path)
+                        if path.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
+                            target_entry["content_sha256"] = content_stable_hash(path)
+                    row["targets"][key] = target_entry
                 except (ValueError, RuntimeError, OSError, BadZipFile, InvalidFileException, YxdbAmpError) as error:
                     row["targets"][key] = {"status": "incomplete", "reason": str(error)}
+                    _vprint(verbose, f"  Tool {node} vs {key}: incomplete ({type(error).__name__}: {error})")
             report["sinks"].append(row)
         statuses = {item["status"] for row in report["sinks"] for item in row["targets"].values()}
         unexpected = any(target.get("unexpected_files") for target in report["targets"].values())
@@ -201,26 +291,39 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=120):
             report["status"] = "match"
         elif "mismatch" in statuses or unexpected:
             report["status"] = "mismatch"
-    verify_manifest(native)
-    _load_native_sinks(case, manifest)
     write_json(destination / "acceptance.json", report)
+    verify_manifest(native)
+    _load_native_sinks(case, manifest, verbose=verbose)
+    _vprint(verbose, f"Done in {perf_counter() - started:.1f}s -> status={report['status']} ({destination / 'acceptance.json'})")
     return report
 
 
-def verify_target_receipt(case, report):
+def verify_target_receipt(case, report, *, verbose: bool = False):
     if report["status"] != "match":
         return
     native = case / "native"
     manifest = verify_manifest(native)
     if file_hash(native / "manifest.json") != report.get("native_manifest_sha256"):
         raise ValueError("Designer case manifest changed after comparison. Run demo compare again.")
-    _, hashes = _load_native_sinks(case, manifest)
+    _, hashes, content_hashes = _load_native_sinks(case, manifest, verbose=verbose)
     for row in report["sinks"]:
-        if hashes.get(row["node_id"]) != row["native_sha256"]:
-            raise ValueError("Designer sink changed after comparison. Run demo compare again.")
+        native_path = Path(row["native"])
+        ok, metadata_only, detail = check_artifact_integrity(
+            native_path, row["native_sha256"], row.get("native_content_sha256") or content_hashes.get(row["node_id"])
+        )
+        if metadata_only and detail:
+            _vprint(verbose, f"Note: {detail}")
+        if not ok or (hashes.get(row["node_id"]) != row["native_sha256"] and not metadata_only):
+            raise ValueError(f"Designer sink changed after comparison ({detail or native_path.name}). Run demo compare again.")
         for target in row["targets"].values():
-            if file_hash(Path(target["path"])) != target["sha256"]:
-                raise ValueError("Target output changed after comparison. Run demo compare again.")
+            target_path = Path(target["path"])
+            ok, metadata_only, detail = check_artifact_integrity(
+                target_path, target["sha256"], target.get("content_sha256")
+            )
+            if metadata_only and detail:
+                _vprint(verbose, f"Note: {detail}")
+            if not ok:
+                raise ValueError(f"Target output changed after comparison ({detail or target_path.name}). Run demo compare again.")
     for target in report["targets"].values():
         if file_hash(Path(target["config"])) != target["config_sha256"]:
             raise ValueError("Target case configuration changed after comparison. Run demo compare again.")

@@ -59,6 +59,7 @@ def add_parser(subparsers, handler):
     designer.add_argument("--archive", action="store_true",
                           help="Use a uniquely named case folder even for the first run")
     designer.add_argument("--case", type=Path, help="Launch an already prepared case")
+    designer.add_argument("-v", "--verbose", action="store_true", help="Print step-by-step diagnostic progress")
     compare = steps.add_parser("compare", help="Compare Designer output with the standalone target")
     compare.add_argument("node", nargs="?", help="Alteryx Tool ID to highlight")
     compare.add_argument("--anchor", help="Anchor to highlight for the selected node")
@@ -72,12 +73,17 @@ def add_parser(subparsers, handler):
                          help="Skip AMP node probes and compare final outputs directly")
     compare.add_argument("--archive", action="store_true",
                          help="Keep prior delivery/ folders (creating delivery-2, etc.) instead of updating delivery/ in place")
+    compare.add_argument("--timeout", type=int, default=600, metavar="SECONDS",
+                         help="Timeout per standalone Python target run (default: 600)")
     compare.add_argument("--amp-timeout", type=int, default=600, metavar="SECONDS",
                          help="Designer timeout per AMP export batch (5 to 3600 seconds)")
+    compare.add_argument("-v", "--verbose", action="store_true",
+                         help="Print live stage progress, timings, file sizes, and failure log details")
     deliver = steps.add_parser("deliver", help="Show the verified target package and open an output")
     deliver.add_argument("node", nargs="?", help="Node ID to locate in the generated script")
     deliver.add_argument("--paths-only", action="store_true")
     deliver.add_argument("--case", type=Path)
+    deliver.add_argument("-v", "--verbose", action="store_true", help="Print verification notes and diagnostics")
     demo.set_defaults(func=handler)
 
 
@@ -601,13 +607,18 @@ def _compare(args, case):
         except (OSError, ValueError) as error:
             export_issue = str(error)
     export_seconds = perf_counter() - export_started
+    verbose = bool(getattr(args, "verbose", False))
     evidence_path = native / "designer-evidence.json"
     if outcome is None and not existing:
         receipts = _read(receipt_path)
         if not isinstance(receipts, list) or len(receipts) != 1:
             raise ValueError("Expected one Designer run receipt for the prepared case")
+        if verbose:
+            print(f"[compare] Recording Designer evidence for legacy case {case}...", file=sys.stderr, flush=True)
         record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path,
                                  skip_amp_probes=skip_amp_probes)
+    if verbose:
+        print(f"[compare] Running legacy Phase 1 / Phase 2 comparison on {case}...", file=sys.stderr, flush=True)
     with warnings.catch_warnings(record=True) as recorded_warnings:
         result = resume_migration(case, native_outcome=None if export_issue else outcome,
                                   failed_nodes=failed, skipped_nodes=skipped,
@@ -923,6 +934,8 @@ def _powershell_arg(value):
 
 def _compare_target(args, case, manifest):
     native = case / "native"
+    verbose = bool(getattr(args, "verbose", False))
+    timeout = int(getattr(args, "timeout", 600) or 600)
     if args.outcome:
         from .manual import attest_native
         attest_native(native, args.outcome, failed_nodes=args.failed_node, skipped_nodes=args.skipped_node,
@@ -938,11 +951,23 @@ def _compare_target(args, case, manifest):
         receipts = _read(receipt_path)
         if not isinstance(receipts, list) or len(receipts) != 1:
             raise ValueError("Expected one Designer run receipt for the prepared case")
+        if verbose:
+            print(f"[compare] Recording Designer evidence in {native}...", file=sys.stderr, flush=True)
         record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path, skip_amp_probes=True)
     destination = case / f"target-delivery-{uuid4().hex[:12]}"
-    result = verify_target_delivery(case, destination, manifest=manifest)
+    result = verify_target_delivery(case, destination, manifest=manifest, timeout=timeout, verbose=verbose)
     display = [f"Designer / Target: {result['status']}", f"Designer outcome: {result['native_status']}"]
-    display.extend(f"-O{key[1:]} execution: {target['status']}" for key, target in result["targets"].items())
+    for key, target in result["targets"].items():
+        line = f"-O{key[1:]} execution: {target['status']}"
+        if failure := target.get("failure"):
+            line += f" ({failure.get('type', 'Error')}: {failure.get('message', '')})"
+        elif target["status"] != "success":
+            stderr_log = destination / key / "stderr.log"
+            if stderr_log.is_file():
+                line += f" (see {stderr_log})"
+        display.append(line)
+    if result["status"] != "match" and not verbose:
+        display.append("Tip: re-run with --verbose for step-by-step progress, file sizes, and error logs.")
     if args.node or args.anchor:
         display.append("This comparison covers attested final sink artifacts.")
     markdown = [
@@ -1007,7 +1032,7 @@ def _deliver(args, case):
     result = _read(report_path)
     directory = report_path.parent
     if result.get("verification") == "designer-target":
-        verify_target_receipt(case, result)
+        verify_target_receipt(case, result, verbose=bool(getattr(args, "verbose", False)))
         return _deliver_target(args, result, directory)
     pkg_script = directory / "package" / "pipeline.py"
     pkg_manifest = directory / "package" / "manifest.json"

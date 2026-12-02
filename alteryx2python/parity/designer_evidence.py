@@ -11,7 +11,7 @@ from alteryx2python.runtime.scheduling import container_members, detour_exclusio
 from .amp_export import _is_amp
 from .runner import (
     file_artifacts, file_hash, instrumented_path, native_render_artifacts, native_sink_artifacts,
-    read_native_probe, write_json,
+    native_sink_content_artifacts, read_native_probe, verify_sink_artifacts, write_json,
 )
 
 
@@ -63,10 +63,18 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
             # The collector reports the unreadable anchor and still compares readable evidence.
             continue
     sinks = native_sink_artifacts(directory, manifest)
+    sink_contents = native_sink_content_artifacts(directory, manifest)
     renders = native_render_artifacts(directory, manifest)
-    for key, files in (("sink_artifacts", sinks), ("render_artifacts", renders)):
-        if key in previous and previous[key] != files:
-            raise ValueError("Native delivery artifacts changed after Designer evidence was recorded")
+    if "sink_artifacts" in previous:
+        ok, _, failures = verify_sink_artifacts(
+            directory, manifest, previous["sink_artifacts"], previous.get("sink_content_artifacts")
+        )
+        if not ok:
+            raise ValueError(
+                f"Native delivery artifacts changed after Designer evidence was recorded ({'; '.join(failures)})"
+            )
+    if "render_artifacts" in previous and previous["render_artifacts"] != renders:
+        raise ValueError("Native delivery artifacts changed after Designer evidence was recorded")
     emitted.update(sinks)
     emitted.update(node for node, folder in manifest.get("render_folders", {}).items() if renders[folder])
     skipped, containers = _skips(manifest, snapshots, expected, emitted, status)
@@ -88,6 +96,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         "skipped_nodes": sorted(skipped), "node_outcomes": outcomes, "containers": containers,
         **({"designer_receipt_sha256": receipt_hash} if receipt_hash else {}),
         **({"sink_artifacts": sinks} if manifest.get("sink_files") else {}),
+        **({"sink_content_artifacts": sink_contents} if sink_contents else {}),
         **({"render_artifacts": renders} if manifest.get("render_folders") else {}),
         **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
         **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),

@@ -61,6 +61,11 @@ def _build_parser() -> argparse.ArgumentParser:
     readable.add_argument('--bind-input', action='append', default=[], metavar='NODE_ID=PATH')
     readable.add_argument('--format', choices=['auto', 'package', 'single-file'], default='auto',
                           help='Emit a config-decoupled Python package directory or a legacy single-file script')
+    readable.add_argument('--optimization-level', '-O', type=int, choices=[0, 2], default=2,
+                          help='Target optimization level: 0 (node-traceable debug) or 2 (optimized delivery, default)')
+    readable.add_argument('--semantics', choices=['strict', 'modern'], default='strict',
+                          help='Type/width policy: strict (Alteryx parity, default) or modern (no ANSI/width loss, warn instead)')
+    readable.add_argument('-v', '--verbose', action='store_true', help='Print compilation diagnostics')
     readable.set_defaults(func=_readable_command)
     benchmark = subparsers.add_parser('benchmark', help='Build or verify the deterministic two-phase benchmark')
     benchmark.add_argument('action', choices=['build', 'run', 'inventory'])
@@ -110,6 +115,24 @@ def _build_parser() -> argparse.ArgumentParser:
     portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
                            help="Additional directory for local shared macros")
     portfolio.set_defaults(func=_scan_portfolio_command)
+
+    batch = subparsers.add_parser(
+        "batch-convert",
+        help="Directly convert workflows, folders, or YXZP archives into standalone Python packages without Designer",
+    )
+    batch.add_argument("sources", type=Path, nargs="+", help="Workflow file, archive (.yxzp/.zip), or folder to convert recursively")
+    batch.add_argument("--output-dir", type=Path, required=True, help="New directory for generated packages and batch reports")
+    batch.add_argument("--optimization-level", "-O", choices=["0", "2", "both"], default="2",
+                       help="Emit -O0, -O2 (default), or both per workflow")
+    batch.add_argument("--semantics", choices=["strict", "modern"], default="strict",
+                       help="Type/width policy: strict (Alteryx parity, default) or modern (preserve full Unicode/width with warnings)")
+    batch.add_argument("--delivery-profile", choices=["html-draft-v1", "html-smtp-v1", "xlsx-table-v1"])
+    batch.add_argument("--macro-root", type=Path, action="append", default=[],
+                       help="Additional directory for local shared macros (.yxmc files are embedded into calling workflows)")
+    batch.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent workflow conversions (default: 4)")
+    batch.add_argument("-v", "--verbose", action="store_true", help="Print live per-workflow conversion progress")
+    batch.add_argument("--log")
+    batch.set_defaults(func=_batch_convert_command)
 
     generate_parser = subparsers.add_parser("generate", help="Generate a Python script for one workflow")
     generate_parser.add_argument("workflow")
@@ -1232,6 +1255,22 @@ def _command_error_report(
     }
 
 
+def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from alteryx2python.batch_convert import batch_convert
+
+    report = batch_convert(
+        args.sources,
+        args.output_dir,
+        optimization_level=args.optimization_level,
+        semantics=args.semantics,
+        delivery_profile=args.delivery_profile,
+        macro_roots=tuple(args.macro_root),
+        jobs=args.jobs,
+        verbose=args.verbose,
+    )
+    return report, 0 if report["summary"]["blocked"] == 0 else 1
+
+
 def _readable_command(args):
     from alteryx2python.generator.package_compiler import ModularPackageGenerator
     from alteryx2python.generator.readable import ReadablePythonGenerator, read_phase_one, workflow_from_dict
@@ -1246,18 +1285,30 @@ def _readable_command(args):
     answers = json.loads(Path(args.answers).read_text(encoding='utf-8-sig')) if args.answers else None
     constants = json.loads(Path(args.constants).read_text(encoding='utf-8-sig')) if args.constants else None
     fmt = getattr(args, 'format', 'auto')
+    opt_level = getattr(args, 'optimization_level', 2)
+    semantics = getattr(args, 'semantics', 'strict')
+    verbose = bool(getattr(args, 'verbose', False))
     use_package = fmt == 'package' or (
         fmt == 'auto' and not str(args.output).lower().endswith('.py') and args.parameter_mode != 'reusable'
     )
     if use_package:
+        if verbose:
+            print(
+                f"[readable] Compiling {source} (optimization=-O{opt_level}, semantics={semantics}) -> {args.output}",
+                file=sys.stderr,
+                flush=True,
+            )
         artifact = ModularPackageGenerator().generate(
             workflow, answers=answers, constants=constants,
             parameter_mode='dynamic' if args.parameter_mode == 'reusable' else args.parameter_mode,
             delivery_profile=args.delivery_profile, log_event_ids=args.log_event,
             input_bindings=parse_input_bindings(args.bind_input),
+            optimization_level=opt_level,
+            semantics=semantics,
         )
         paths = artifact.write(args.output)
         return {'status': 'generated', 'phase': 2, 'format': 'package',
+                'optimization_level': opt_level, 'semantics': semantics,
                 'files': [str(path.resolve()) for path in paths],
                 'nodes': len(artifact.manifest['nodes']), 'native_equivalence': 'unverified'}, 0
     artifact = ReadablePythonGenerator().generate(workflow, answers=answers, constants=constants,

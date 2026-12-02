@@ -7,7 +7,7 @@ import shutil
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import prepare_workflow
 
-from .runner import file_hash, native_render_artifacts, native_sink_artifacts, verify_manifest
+from .runner import file_hash, native_render_artifacts, native_sink_artifacts, verify_manifest, verify_sink_artifacts
 
 
 def _copy_output(source, destination):
@@ -41,9 +41,14 @@ def build_output_comparison(native, delivery):
         receipt = native / name
         if receipt.is_file():
             evidence = json.loads(receipt.read_text(encoding="utf-8"))
-            for key, inspect in (("sink_artifacts", native_sink_artifacts), ("render_artifacts", native_render_artifacts)):
-                if key in evidence and evidence[key] != inspect(native, manifest):
-                    raise ValueError("Alteryx output changed after its recorded comparison")
+            if "sink_artifacts" in evidence:
+                ok, _, failures = verify_sink_artifacts(
+                    native, manifest, evidence["sink_artifacts"], evidence.get("sink_content_artifacts")
+                )
+                if not ok:
+                    raise ValueError(f"Alteryx output changed after its recorded comparison ({'; '.join(failures)})")
+            if "render_artifacts" in evidence and evidence["render_artifacts"] != native_render_artifacts(native, manifest):
+                raise ValueError("Alteryx output changed after its recorded comparison")
             break
     outputs = delivery / "delivery-output"
     phase_one = delivery / "phase-one-output"

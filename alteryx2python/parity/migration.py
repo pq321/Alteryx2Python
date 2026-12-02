@@ -31,7 +31,15 @@ from .delivery import verify_delivery, write_phase_two_candidate
 from .local_adapters import field_reference, formula_text, insert_input_formula
 from .manual import attest_native
 from .path_access import PathAccessError, record_path_issue
-from .runner import _dynamic_local_tools, file_hash, prepare, verify_manifest, write_json
+from .runner import (
+    OFFICE_CONTENT_SUFFIXES,
+    _dynamic_local_tools,
+    content_stable_hash,
+    file_hash,
+    prepare,
+    verify_manifest,
+    write_json,
+)
 from .target_delivery import TARGET_WORKFLOW_FILE, save_target_workflow
 
 
@@ -88,16 +96,25 @@ def _stage_input(root, source_dir, value, entries, allow_missing, *, consumer, f
                 if not allow_missing:
                     raise
                 digest = None
+            content_digest = None
             if digest is not None:
                 operation, path = "Create input snapshot directory", target.parent
                 target.parent.mkdir(parents=True, exist_ok=True)
                 operation, path = "Copy input snapshot", target
                 shutil.copyfile(source, target)
                 operation = "Verify input snapshot"
-                if file_hash(target) != digest:
-                    raise OSError("Input changed while being copied")
+                target_digest = file_hash(target)
+                if source.suffix.lower() in OFFICE_CONTENT_SUFFIXES:
+                    content_digest = content_stable_hash(target)
+                if target_digest != digest:
+                    if source.suffix.lower() in OFFICE_CONTENT_SUFFIXES and content_stable_hash(source) == content_digest:
+                        digest = target_digest
+                    else:
+                        raise OSError("Input changed while being copied")
             entry = entries[entry_key] = {
-                "source": str(source), "snapshot": str(target), "sha256": digest, "consumers": [],
+                "source": str(source), "snapshot": str(target), "sha256": digest,
+                **({"content_sha256": content_digest} if content_digest is not None else {}),
+                "consumers": [],
             }
     except OSError as error:
         issue = PathAccessError(operation, getattr(error, "filename", None) or path, error,
@@ -512,8 +529,14 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
             ):
                 raise ValueError(f"App Action overrides the isolated output for tool {node.get('ToolID')}")
     # Verify all snapshots, including design-time templates and paths selected by app answers.
+    inputs_content_sha256 = {}
     for snapshots in (entries, templates):
         manifest["inputs_sha256"].update({item["snapshot"]: item["sha256"] for item in snapshots.values()})
+        for item in snapshots.values():
+            if item.get("content_sha256") is not None:
+                inputs_content_sha256[item["snapshot"]] = item["content_sha256"]
+    if inputs_content_sha256:
+        manifest["inputs_content_sha256"] = inputs_content_sha256
     manifest["input_origins"] = {
         item["snapshot"]: {"source": item["source"], "consumers": item["consumers"]}
         for snapshots in (entries, templates) for item in snapshots.values()

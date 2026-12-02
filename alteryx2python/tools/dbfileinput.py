@@ -176,14 +176,35 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
         start = column_index_from_string(first) - 1
         stop = column_index_from_string(last)
     try:
-        with pd.ExcelFile(path) as workbook:
+        excel_engine = None
+        if Path(path).suffix.lower() in {".xlsx", ".xlsm", ".xlsb"}:
+            try:
+                import python_calamine  # noqa: F401
+                excel_engine = "calamine"
+            except ImportError:
+                excel_engine = None
+        with pd.ExcelFile(path, engine=excel_engine) as workbook:
             # Keep text cells as text even if their values look numeric or like pandas NA tokens.
             parse_options = {"dtype": object, "keep_default_na": False, "na_values": [""], **options}
-            frame = workbook.parse(sheet_name, header=header, skiprows=skiprows, **parse_options)
             if header == 0:
-                header_row = workbook.parse(sheet_name, header=None, skiprows=skiprows, nrows=1,
-                                            dtype=object, keep_default_na=False)
-                labels = header_row.iloc[0].tolist() if not header_row.empty else []
+                raw_options = {**parse_options}
+                raw_options.pop("na_values", None)
+                if raw_options.get("nrows") is not None:
+                    raw_options["nrows"] = int(raw_options["nrows"]) + 1
+                raw = workbook.parse(sheet_name, header=None, skiprows=skiprows, **raw_options)
+                if raw.empty:
+                    labels = []
+                    frame = pd.DataFrame()
+                else:
+                    labels = raw.iloc[0].tolist()
+                    frame = raw.iloc[1:].reset_index(drop=True)
+                    for col in frame.columns:
+                        series = frame[col]
+                        blank = series == ""
+                        if blank.any():
+                            frame.loc[blank, col] = None
+            else:
+                frame = workbook.parse(sheet_name, header=header, skiprows=skiprows, **parse_options)
     except ImportError as exc:
         raise NotImplementedError("Excel input requires pandas optional Excel engine support") from exc
 

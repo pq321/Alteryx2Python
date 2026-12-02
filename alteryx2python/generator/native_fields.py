@@ -63,9 +63,17 @@ def coerce(compiler, series, dtype, size=None):
     contract = field_contract(dtype, size)
     if not contract:
         return series + '.copy()'
+    modern = getattr(compiler, "semantics", "strict") == "modern"
     width = contract['size']
     if dtype in STRING_TYPES:
         compiler.linker.imports.add('import warnings')
+        if modern:
+            compiler.linker.definitions['modern_text'] = '''def modern_text(values, width, kind):
+    values = values.astype('string')
+    if width and values.str.len().gt(width).fillna(False).any():
+        warnings.warn(f'{kind} values exceeded legacy Alteryx width {width}; preserved without truncation (modern semantics)', RuntimeWarning, stacklevel=2)
+    return values'''
+            return f'modern_text({series}, {width!r}, {dtype!r})'
         compiler.linker.definitions['bounded_text'] = '''def bounded_text(values, width, kind, ansi=False):
     values = values.astype('string')
     if ansi:
@@ -76,6 +84,28 @@ def coerce(compiler, series, dtype, size=None):
         return f'bounded_text({series}, {width!r}, {dtype!r}' + (', ansi=True)' if dtype in {'String', 'V_String'} else ')')
     if dtype in INTEGER_BYTES:
         compiler.linker.imports.update({'from decimal import Decimal, InvalidOperation', 'import warnings'})
+        bits = INTEGER_BYTES[dtype] * 8
+        low, high = (0, 255) if dtype == 'Byte' else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
+        if modern:
+            compiler.linker.definitions['modern_integer'] = '''def modern_integer(values, kind, minimum, maximum):
+    converted = []
+    exceeded = False
+    for value in values:
+        if value is None or pd.isna(value):
+            converted.append(pd.NA)
+            continue
+        try:
+            number = int(Decimal(str(value)))
+            if not minimum <= number <= maximum:
+                exceeded = True
+            converted.append(number)
+        except (ValueError, InvalidOperation, OverflowError):
+            warnings.warn(f'{kind} conversion invalid input; converted to null', RuntimeWarning, stacklevel=2)
+            converted.append(pd.NA)
+    if exceeded:
+        warnings.warn(f'{kind} values exceeded legacy Alteryx bounds [{minimum}, {maximum}]; preserved as Int64 (modern semantics)', RuntimeWarning, stacklevel=2)
+    return pd.Series(converted, index=values.index, name=values.name, dtype='Int64')'''
+            return f'modern_integer({series}, {dtype!r}, {low}, {high})'
         compiler.linker.definitions['nullable_integer'] = '''def nullable_integer(values, dtype, minimum, maximum):
     converted = []
     for value in values:
@@ -91,8 +121,6 @@ def coerce(compiler, series, dtype, size=None):
             warnings.warn(f'{"Byte" if dtype == "UInt8" else dtype} conversion overflow/invalid input; converted to null', RuntimeWarning, stacklevel=2)
             converted.append(pd.NA)
     return pd.Series(converted, index=values.index, name=values.name, dtype=dtype)'''
-        bits = INTEGER_BYTES[dtype] * 8
-        low, high = (0, 255) if dtype == 'Byte' else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
         return f'nullable_integer({series}, {"UInt8" if dtype == "Byte" else dtype!r}, {low}, {high})'
     if dtype == 'FixedDecimal':
         function = compiler.linker.function(_fixed_decimal)

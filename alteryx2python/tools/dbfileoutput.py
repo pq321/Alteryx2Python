@@ -172,11 +172,20 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     from zipfile import ZipFile
 
     from openpyxl import Workbook, load_workbook
+    from openpyxl.cell import WriteOnlyCell
     from openpyxl.utils.cell import range_boundaries
     from openpyxl.utils.dataframe import dataframe_to_rows
 
     ensure_output_directory(path.parent)
-    frame = frame.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value)
+    cleaned_cols = []
+    for idx in range(frame.shape[1]):
+        series = frame.iloc[:, idx]
+        if series.dtype == object or pd.api.types.is_string_dtype(series.dtype):
+            cleaned_cols.append(series.map(lambda value: value.replace("\r\n", "\n") if isinstance(value, str) else value))
+        else:
+            cleaned_cols.append(series)
+    frame = pd.concat(cleaned_cols, axis=1) if cleaned_cols else frame.copy()
+    frame.columns = list(frame.columns)
     mode = mode or ("overwrite_sheet" if replace_sheet else "replace_file")
     template = (path if path.is_file() else initial_workbook) if mode != "replace_file" else None
     macro_enabled = path.suffix.lower() == ".xlsm"
@@ -184,48 +193,75 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     if template is not None and macro_enabled:
         with ZipFile(template) as archive:
             keep_vba = "xl/vbaProject.bin" in archive.namelist()
+    use_write_only = template is None and not cell_range and len(frame) >= 5000
     if template is not None:
         book = load_workbook(template, keep_vba=keep_vba)
+    elif use_write_only:
+        book = Workbook(write_only=True)
     else:
         book = Workbook()
         book.remove(book.active)
     try:
-        existing = sheet in book.sheetnames
-        if mode == "create" and existing:
-            raise ValueError(f"Worksheet already exists: {sheet}")
-        if existing and mode == "overwrite_sheet" and not cell_range:
-            position = book.sheetnames.index(sheet)
-            code_name = book[sheet].sheet_properties.codeName
-            book.remove(book[sheet])
-            page = book.create_sheet(sheet, position)
-            page.sheet_properties.codeName = code_name
+        if use_write_only:
+            page = book.create_sheet(sheet)
+            if header and len(frame.columns):
+                page.append(list(frame.columns))
+            col_lists = [
+                frame.iloc[:, idx].astype(object).where(frame.iloc[:, idx].notna(), None).tolist()
+                for idx in range(frame.shape[1])
+            ]
+            if col_lists:
+                if native_integer_style:
+                    for row in zip(*col_lists):
+                        styled = []
+                        for value in row:
+                            if type(value) is int:
+                                cell = WriteOnlyCell(page, value=value)
+                                cell.number_format = "0"
+                                styled.append(cell)
+                            else:
+                                styled.append(value)
+                        page.append(styled)
+                else:
+                    for row in zip(*col_lists):
+                        page.append(row)
         else:
-            page = book[sheet] if existing else book.create_sheet(sheet)
-        start_col, start_row = 1, 1
-        if cell_range:
-            start_col, start_row, end_col, end_row = range_boundaries(cell_range)
-            if frame.shape[1] > end_col - start_col + 1 or len(frame) + int(header) > end_row - start_row + 1:
-                raise ValueError(f"Output does not fit Excel range {cell_range}")
-            for cells in page.iter_rows(min_row=start_row, max_row=end_row, min_col=start_col, max_col=end_col):
-                for cell in cells:
-                    cell.value = None
-                    if not preserve_format:
-                        cell._style = None
-        elif mode == "append" and existing:
-            last_row = max((row for row, cells in enumerate(page.values, 1)
-                            if any(value is not None for value in cells)), default=0)
-            if last_row:
-                start_row = last_row + 1
-                header = False
-        if sheet_index is not None and mode == "overwrite_sheet":
-            current = book.sheetnames.index(sheet)
-            book.move_sheet(sheet, offset=min(sheet_index, len(book.sheetnames) - 1) - current)
-        values = frame.astype(object).where(frame.notna(), None)
-        for row_index, row in enumerate(dataframe_to_rows(values, index=False, header=header), start_row):
-            for col_index, value in enumerate(row, start_col):
-                cell = page.cell(row_index, col_index, value)
-                if native_integer_style and type(value) is int and cell.number_format == "General":
-                    cell.number_format = "0"
+            existing = sheet in book.sheetnames
+            if mode == "create" and existing:
+                raise ValueError(f"Worksheet already exists: {sheet}")
+            if existing and mode == "overwrite_sheet" and not cell_range:
+                position = book.sheetnames.index(sheet)
+                code_name = book[sheet].sheet_properties.codeName
+                book.remove(book[sheet])
+                page = book.create_sheet(sheet, position)
+                page.sheet_properties.codeName = code_name
+            else:
+                page = book[sheet] if existing else book.create_sheet(sheet)
+            start_col, start_row = 1, 1
+            if cell_range:
+                start_col, start_row, end_col, end_row = range_boundaries(cell_range)
+                if frame.shape[1] > end_col - start_col + 1 or len(frame) + int(header) > end_row - start_row + 1:
+                    raise ValueError(f"Output does not fit Excel range {cell_range}")
+                for cells in page.iter_rows(min_row=start_row, max_row=end_row, min_col=start_col, max_col=end_col):
+                    for cell in cells:
+                        cell.value = None
+                        if not preserve_format:
+                            cell._style = None
+            elif mode == "append" and existing:
+                last_row = max((row for row, cells in enumerate(page.values, 1)
+                                if any(value is not None for value in cells)), default=0)
+                if last_row:
+                    start_row = last_row + 1
+                    header = False
+            if sheet_index is not None and mode == "overwrite_sheet":
+                current = book.sheetnames.index(sheet)
+                book.move_sheet(sheet, offset=min(sheet_index, len(book.sheetnames) - 1) - current)
+            values = frame.astype(object).where(frame.notna(), None)
+            for row_index, row in enumerate(dataframe_to_rows(values, index=False, header=header), start_row):
+                for col_index, value in enumerate(row, start_col):
+                    cell = page.cell(row_index, col_index, value)
+                    if native_integer_style and type(value) is int and cell.number_format == "General":
+                        cell.number_format = "0"
         with TemporaryDirectory(dir=path.parent) as temporary:
             scratch = path.__class__(temporary) / path.name
             book.save(scratch)
@@ -284,11 +320,10 @@ def xlsx_output_options(config, selector):
         "PreserveFormat": {"", "false", "0", "true", "1"},
         "UNCLocal": {"", "false", "0"},
         "SuppressBlankFile": {"", "false", "0"},
-        "MipSensitivity": {""},
-        "MipTenantId": {""},
     }
+    ignored_metadata = {"OutputOption", "HeaderRow", "SkipFieldNames", "SuppressBlankFile", "MipSensitivity", "MipTenantId"}
     unsupported = [
-        option for option in options.keys() - {"OutputOption", "HeaderRow", "SkipFieldNames", "SuppressBlankFile"}
+        option for option in options.keys() - ignored_metadata
         if _format_option(config, option).strip().lower() not in defaults.get(option, ())
     ]
     if unsupported:

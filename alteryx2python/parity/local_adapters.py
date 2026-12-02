@@ -108,10 +108,34 @@ def workbook_artifacts(directory):
 
 
 def workbook_digest(path):
-    payload = []
-    for sheet, rows in trim_workbook_padding(workbook_snapshot(path)).items():
-        payload.append((sheet, [[(kind, encode_value(value)) for kind, value in row] for row in rows]))
-    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+    from openpyxl import load_workbook
+
+    digest = hashlib.sha256()
+    workbook = load_workbook(path, read_only=True, data_only=False)
+    try:
+        for sheet in workbook.worksheets:
+            sheet.reset_dimensions()
+            digest.update(json.dumps(["SHEET", sheet.title], ensure_ascii=False).encode("utf-8"))
+            digest.update(b"\n")
+            pending_empty = 0
+            for raw_row in sheet.iter_rows():
+                row = [
+                    [cell.data_type, encode_value(cell.value)] if cell.value is not None else None
+                    for cell in raw_row
+                ]
+                while row and row[-1] is None:
+                    row.pop()
+                if not row:
+                    pending_empty += 1
+                    continue
+                if pending_empty:
+                    digest.update(f"EMPTY:{pending_empty}\n".encode("utf-8"))
+                    pending_empty = 0
+                digest.update(json.dumps(row, ensure_ascii=False).encode("utf-8"))
+                digest.update(b"\n")
+    finally:
+        workbook.close()
+    return digest.hexdigest()
 
 
 def isolated_workbook_name(label):
