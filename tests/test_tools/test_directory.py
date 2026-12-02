@@ -29,3 +29,16 @@ def test_directory_can_include_subdirectories(tmp_path: Path, workflow_context):
     )["Output"]
 
     assert output["FileName"].tolist() == ["c.csv"]
+
+
+def test_empty_directory_preserves_declared_schema(tmp_path: Path, workflow_context):
+    output = directory_tool({}, {"directory": str(tmp_path)}, workflow_context)["Output"]
+
+    assert output.shape == (0, 19)
+    fields = output.attrs["alteryx_schema"]
+    assert [field["name"] for field in fields] == output.columns.tolist()
+    assert fields[0] == {"name": "FullPath", "type": "V_WString", "size": 32767}
+    assert fields[7] == {"name": "Size", "type": "Int64", "size": 8}
+    assert all(field["type"] == "Bool" and field["size"] == 1 for field in fields[8:])
+    assert str(output["Size"].dtype) == "Int64"
+    assert str(output["AttributeArchive"].dtype) == "boolean"

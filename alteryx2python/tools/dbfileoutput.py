@@ -74,6 +74,11 @@ def _max_records(config: dict[str, Any]) -> int | None:
     return int(raw)
 
 
+def prepare_output_frame(frame, max_records, suppress_blank):
+    output = frame.head(int(max_records)) if max_records is not None else frame
+    return None if suppress_blank and output.empty else output
+
+
 def _line_ending(config: dict[str, Any]) -> str:
     style = _format_option(config, "LineEndStyle", "CRLF").upper()
     return {"LF": "\n", "CR": "\r"}.get(style, "\r\n")
@@ -522,13 +527,12 @@ def dbfileoutput_tool(
     base = runtime.get('input_dir') if runtime.get('use_workflow_output_paths') else None
     path = _resolve_path(raw_path, base or config.get("base_dir"))
     file_format = _file_attribute(config, "FileFormat")
-    max_records = _max_records(config)
-    output_frame = input_frame.head(max_records) if max_records is not None else input_frame
+    output_frame = prepare_output_frame(input_frame, _max_records(config), suppress_blank_output(config))
+    if output_frame is None:
+        return {}
     from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format, write_structured_file
 
     kind = table_format(file_format, path.suffix)
-    if output_frame.empty and suppress_blank_output(config):
-        return {}
     if kind == "csv":
         _write_delimited_text(path, output_frame, config)
     elif kind == "excel" and path.suffix.lower() in EXCEL_SUFFIXES:

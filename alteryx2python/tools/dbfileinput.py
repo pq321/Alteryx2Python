@@ -11,7 +11,8 @@ from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import input_field_names, read_csv_input
-from alteryx2python.tools.table_files import excel_calendar_format
+from alteryx2python.tools.table_files import add_input_filename, excel_calendar_format, wildcard_files
+from alteryx2python.tools.union import stack_union_rows
 
 
 def _node_text(node: Any, default: str = "") -> str:
@@ -112,6 +113,17 @@ def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.Da
         header=0 if _header_row(config) else None,
         **options,
     )
+
+
+def read_csv_text_table(path, *, field_length, **options):
+    if field_length is None:
+        return read_csv_input(path, **options)
+    frame = read_csv_input(path, dtype=str, **options)
+    output = frame.apply(lambda column: column.str.slice(stop=field_length))
+    output.attrs["alteryx_schema"] = [
+        {"name": name, "type": "V_WString", "size": field_length} for name in output.columns
+    ]
+    return output
 
 
 def excel_selection_options(selector, options, *, allow_bare=False):
@@ -582,13 +594,20 @@ def read_excel_selection(path, selector, *, allow_bare=False, **options):
     return read_excel_data(path, **excel_selection_options(selector, options, allow_bare=allow_bare))
 
 
-def _read_excel(path: Path, selector: str | None, config: dict[str, Any]) -> pd.DataFrame:
-    header = _header_row(config)
-    frame = read_excel_selection(path, selector, skiprows=max(_import_line(config) - 1, 0),
-                                 nrows=_record_limit(config), header=0 if header else None)
-    if not header:
+def read_excel_table(path, *, header=0, sheet_list=False, **options):
+    frame = read_excel_data(path, header=header, sheet_list=sheet_list, **options)
+    if header is None and not sheet_list:
         frame.columns = [f"F{index}" for index in range(1, len(frame.columns) + 1)]
     return frame
+
+
+def _read_excel(path: Path, selector: str | None, config: dict[str, Any]) -> pd.DataFrame:
+    options = excel_selection_options(selector, {
+        "skiprows": max(_import_line(config) - 1, 0),
+        "nrows": _record_limit(config),
+        "header": 0 if _header_row(config) else None,
+    })
+    return read_excel_table(path, **options)
 
 
 def input_file_options(config):
@@ -602,6 +621,17 @@ def input_file_options(config):
         raise ValueError(f"Unsupported OutputFileName setting: {name}")
     recursive = _file_attribute(config, "SearchSubDirs", "False").lower() in {"true", "1"}
     return modes[name], recursive
+
+
+def read_input_files(path, reader, *, name_mode="none", recursive=False, directory_order=False, **read_options):
+    frames = [
+        add_input_filename(reader(file, **read_options), file, name_mode)
+        for file in wildcard_files(path, recursive, directory_order=directory_order)
+    ]
+    if len(frames) == 1:
+        return frames[0]
+    columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))
+    return stack_union_rows(frames, columns)
 
 
 def _read_input_file(path, selector, config, file_format, *, text_fields=False):
@@ -653,17 +683,12 @@ def dbfileinput_tool(
         path = Path(aliases.get(str(path), path))
     file_format = _file_attribute(config, "FileFormat")
 
-    from alteryx2python.tools.table_files import add_input_filename, wildcard_files
-    from alteryx2python.tools.union import stack_union_rows
-
     name_mode, recursive = input_file_options(config)
-    text_fields = any(char in path.name for char in "*?")
-    frames = [
-        add_input_filename(_read_input_file(file, selector, config, file_format, text_fields=text_fields), file, name_mode)
-        for file in wildcard_files(path, recursive)
-    ]
-    columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))
-    output = frames[0] if len(frames) == 1 else stack_union_rows(frames, columns)
+    output = read_input_files(
+        path, _read_input_file, name_mode=name_mode, recursive=recursive,
+        selector=selector, config=config, file_format=file_format,
+        text_fields=any(char in path.name for char in "*?"),
+    )
 
     outputs = {"Output": output}
     context.record_node(

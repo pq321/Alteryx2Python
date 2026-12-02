@@ -22,6 +22,11 @@ def blob_output_options(config):
     return blob_field, file_name or "", method, field or ""
 
 
+def blob_output_destination(output_dir, use_workflow_output_paths=False, *, capture_root=None, capture_dir=None):
+    root = capture_root or (None if use_workflow_output_paths else output_dir)
+    return root, not (capture_root or capture_dir)
+
+
 def write_blob_rows(input_frame, base_dir, blob_field, file_name, method, field, *, output_root=None,
                     preserve_subdirs=False):
     modify_filename = method not in {"", "none"}
@@ -82,12 +87,14 @@ def bloboutput_tool(
     capture_root = config.get("capture_output_root")
     if method != "none" and runtime.get("capture_output_dir"):
         capture_root = Path(runtime["capture_output_dir"]) / f"blob-{config['node_id']}"
-    runtime_root = None if runtime.get("use_workflow_output_paths") else runtime.get("output_dir")
+    output_root, preserve_subdirs = blob_output_destination(
+        runtime.get("output_dir"), runtime.get("use_workflow_output_paths"),
+        capture_root=capture_root, capture_dir=runtime.get("capture_output_dir"),
+    )
     base_dir = config.get("base_dir") or "."
     writes = write_blob_rows(
         input_frame, base_dir, blob_field, file_name, method, field,
-        output_root=capture_root or runtime_root,
-        preserve_subdirs=not capture_root and not runtime.get("capture_output_dir"),
+        output_root=output_root, preserve_subdirs=preserve_subdirs,
     )
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

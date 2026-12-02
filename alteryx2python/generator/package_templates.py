@@ -1082,18 +1082,18 @@ def render_io_utils_py(
     )
 
     io_linker = SourceLinker()
-    from alteryx2python.tools.table_files import (
-        add_input_filename, read_structured_file, wildcard_files, write_structured_file,
-    )
-    from alteryx2python.tools.union import stack_union_rows
-    from alteryx2python.generator.native_io import csv_text_fields, read_json_table, read_xml_table
+    from alteryx2python.generator.native_io import read_json_table, read_xml_table
+    from alteryx2python.tools.dbfileinput import read_csv_text_table, read_excel_table, read_input_files
+    from alteryx2python.tools.dbfileoutput import prepare_output_frame
+    from alteryx2python.tools.table_files import read_structured_file, write_structured_file
 
-    from alteryx2python.tools.bloboutput import write_blob_rows
+    from alteryx2python.tools.bloboutput import blob_output_destination, write_blob_rows
     from alteryx2python.yxdb_writer import _amp_record, write_yxdb_table
 
     write_blob = io_linker.function(write_blob_rows) if any(
         entry.get("format") == "blob" for entry in spec.outputs.values()
     ) else None
+    blob_destination = io_linker.function(blob_output_destination) if write_blob else None
     yxdb_writer = io_linker.function(write_yxdb_table) if any(
         entry.get("format") == "yxdb" for entry in spec.outputs.values()
     ) else None
@@ -1123,23 +1123,15 @@ def render_io_utils_py(
                         body.extend((high << 4) | low for high, low in zip(padded[::2], padded[1::2], strict=True))
                 return body
         ''').strip()
-    expand_files = io_linker.function(wildcard_files)
-    filename_field = io_linker.function(add_input_filename)
-    combine_files = io_linker.function(stack_union_rows)
+    read_files = io_linker.function(read_input_files)
+    prepare_output = io_linker.function(prepare_output_frame)
     structured_reader = io_linker.function(read_structured_file) if has_parquet_in else None
     json_reader = io_linker.function(read_json_table) if has_json_in else None
     xml_reader = io_linker.function(read_xml_table) if has_xml_in else None
     structured_writer = io_linker.function(write_structured_file) if has_structured_out else None
-    csv_reader = excel_reader = yxdb_reader = csv_writer = excel_writer = None
-    if has_csv_in:
-        from alteryx2python.tools.csv_input import read_csv_input
-
-        csv_reader = io_linker.function(read_csv_input)
-    csv_schema = io_linker.function(csv_text_fields) if has_csv_in else None
-    if has_excel_in:
-        from alteryx2python.tools.dbfileinput import read_excel_data
-
-        excel_reader = io_linker.function(read_excel_data)
+    yxdb_reader = csv_writer = excel_writer = None
+    csv_reader = io_linker.function(read_csv_text_table) if has_csv_in else None
+    excel_reader = io_linker.function(read_excel_table) if has_excel_in else None
     if has_yxdb_in:
         from alteryx2python.yxdb_file import read_yxdb_frame
 
@@ -1190,71 +1182,60 @@ def render_io_utils_py(
         keyword = "elif" if read_branches else "if"
         read_branches.append(
             f'{keyword} fmt == "excel":\n'
-            '    df = _read_excel(\n'
+            f'    df = {excel_reader}(\n'
             '        path, header=header, skiprows=skiprows, nrows=nrows,\n'
             '        sheet_name=entry.get("sheet_name", 0), usecols=entry.get("usecols"),\n'
             '        defined_name=entry.get("defined_name"), sheet_list=entry.get("sheet_list", False),\n'
             '    )'
         )
     if has_csv_in:
-        keyword = "else:" if read_branches else 'if fmt in {"csv", "tsv", "txt"} or True:'
+        csv_call = (
+            f'df = {csv_reader}(\n'
+            '    path, encoding=entry.get("encoding") or None, delimiter=entry.get("delimiter", ","),\n'
+            '    header=header, skiprows=skiprows, nrows=nrows,\n'
+            '    field_length=entry["field_length"] if fmt == "csv" else None,\n'
+            ')'
+        )
         if read_branches:
-            read_branches.append(
-                'else:\n'
-                '    df = _read_csv(\n'
-                '        path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),\n'
-                '        header=header, skiprows=skiprows, nrows=nrows, **csv_options,\n'
-                '    )'
-            )
+            read_branches.append("else:\n" + textwrap.indent(csv_call, "    "))
         else:
-            read_branches.append(
-                'df = _read_csv(\n'
-                '    path, encoding=entry.get("encoding") or None, sep=entry.get("delimiter", ","),\n'
-                '    header=header, skiprows=skiprows, nrows=nrows, **csv_options,\n'
-                ')'
-            )
+            read_branches.append(csv_call)
     else:
         if read_branches:
             read_branches.append('else:\n    raise ValueError(f"Unsupported input format: {fmt}")')
         else:
             read_branches.append('raise ValueError(f"Unsupported input format: {fmt}")')
 
-    read_dispatch = textwrap.indent("\n".join(read_branches), "        ")
+    read_dispatch = textwrap.indent("\n".join(read_branches), "    ")
     sections.append(
         textwrap.dedent(
             '''
-            def read_input_table(config: dict, key: str, *, audit=None, tool_label: str = "") -> pd.DataFrame:
-                t0 = time.perf_counter()
-                entry = config["inputs"][key]
-                path = resolve_input_path(config, entry)
+            def _read_input_file(path, entry):
                 fmt = entry.get("format", "csv")
                 has_header = bool(entry.get("has_header", True))
                 header = 0 if has_header else None
                 skiprows = int(entry.get("skip_rows", 0))
                 nrows = entry.get("max_rows")
-
-                csv_options = {"dtype": str} if fmt == "csv" else {}
-                frames = []
-                for path in __EXPAND_FILES__(path, entry.get("search_subdirs", False),
-                                            directory_order=entry.get("directory_order", False)):
             __READ_DISPATCH__
-                    if not has_header and fmt == "excel" and not entry.get("sheet_list"):
-                        df.columns = [f"F{idx}" for idx in range(1, len(df.columns) + 1)]
-            __CSV_SCHEMA__
-                    frames.append(__FILENAME_FIELD__(df, path, entry.get("filename_mode", "none")))
-                columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))
-                df = frames[0] if len(frames) == 1 else __COMBINE_FILES__(frames, columns)
+                return df
+
+
+            def read_input_table(config: dict, key: str, *, audit=None, tool_label: str = "") -> pd.DataFrame:
+                t0 = time.perf_counter()
+                entry = config["inputs"][key]
+                path = resolve_input_path(config, entry)
+                df = __READ_FILES__(
+                    path, _read_input_file, entry=entry,
+                    name_mode=entry.get("filename_mode", "none"),
+                    recursive=entry.get("search_subdirs", False),
+                    directory_order=entry.get("directory_order", False),
+                )
                 if audit is not None:
                     audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)
                 return df
             '''
             ).strip().replace("__READ_DISPATCH__", read_dispatch)
-            .replace("__CSV_SCHEMA__", ("        if fmt == \"csv\":\n"
-                                        f"            df = {csv_schema}(df, entry['field_length'])")
-                     if csv_schema else "")
-            .replace("__EXPAND_FILES__", expand_files)
-            .replace("__FILENAME_FIELD__", filename_field)
-            .replace("__COMBINE_FILES__", combine_files)
+            .replace("__READ_FILES__", read_files)
     )
 
     if spec.references:
@@ -1342,9 +1323,13 @@ def render_io_utils_py(
                 runtime = config.get("runtime", {{}})
                 input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
                 output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
-                root = None if runtime.get("use_workflow_output_paths") else output_dir
+                root, preserve_subdirs = {blob_destination}(
+                    output_dir, runtime.get("use_workflow_output_paths"),
+                    capture_root=entry.get("capture_output_root"), capture_dir=runtime.get("capture_output_dir"),
+                )
                 paths = {write_blob}(out_df, input_dir, entry["blob_field"], entry["path"],
-                                     entry["modify_method"], entry["filename_field"], output_root=root)
+                                     entry["modify_method"], entry["filename_field"], output_root=root,
+                                     preserve_subdirs=preserve_subdirs)
                 return paths[-1] if paths else output_dir
         """).strip(), "    ")
 
@@ -1488,16 +1473,15 @@ def render_io_utils_py(
         ) -> Path:
             t0 = time.perf_counter()
             entry = config["outputs"][key]
-            max_rows = entry.get("max_rows")
-            out_df = df.head(int(max_rows)) if max_rows is not None else df
-            if out_df.empty and entry.get("suppress_blank_file"):
+            out_df = __PREPARE_OUTPUT__(df, entry.get("max_rows"), entry.get("suppress_blank_file"))
+            if out_df is None:
                 return None
             written_path = _write_output_impl(out_df, config, entry)
             if audit is not None:
                 audit.record_io("output", key, tool_label, out_df, written_path, (time.perf_counter() - t0) * 1000.0)
             return written_path
         '''
-    ).strip()
+    ).strip().replace("__PREPARE_OUTPUT__", prepare_output)
     sections.append(writer_code)
 
     if needs_email or any(str(e.get("kind", "")).startswith("email") for e in spec.events):
@@ -1725,10 +1709,6 @@ def render_io_utils_py(
     rendered = "\n\n\n".join(sections) + "\n"
     if yxdb_reader:
         rendered = rendered.replace("_read_yxdb(path", f"{yxdb_reader}(path")
-    if excel_reader:
-        rendered = rendered.replace("_read_excel(", f"{excel_reader}(")
-    if csv_reader:
-        rendered = rendered.replace("_read_csv(", f"{csv_reader}(")
     if csv_writer:
         rendered = rendered.replace("_write_csv(path", f"{csv_writer}(path")
     if excel_writer:

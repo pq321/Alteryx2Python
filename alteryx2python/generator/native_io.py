@@ -8,8 +8,7 @@ import pandas as pd
 
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
-from alteryx2python.tools.blobinput import blob_input_options, read_blob_rows
-from alteryx2python.tools.csv_input import read_csv_input
+from alteryx2python.tools.blobinput import blob_input_options as target_blob_input_options, read_blob_rows
 from alteryx2python.tools.dbfileinput import (
     _delimiter,
     _encoding,
@@ -20,10 +19,24 @@ from alteryx2python.tools.dbfileinput import (
     _record_limit,
     _split_alteryx_file_reference,
     excel_selection_options,
-    read_excel_data,
+    input_file_options,
+    read_csv_text_table,
+    read_excel_table,
+    read_input_files,
 )
-from alteryx2python.tools.dbfileoutput import write_delimited_table, delimited_output_options, _format_option, _line_ending, _max_records, delivery_output_path, ensure_output_directory, write_xlsx, xlsx_output_options
-from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection, excel_preserve_format, suppress_blank_output
+from alteryx2python.tools.dbfileoutput import (
+    _max_records,
+    delivery_output_path,
+    delimited_output_options,
+    excel_output_mode,
+    excel_output_selection,
+    excel_preserve_format,
+    prepare_output_frame,
+    suppress_blank_output,
+    write_delimited_table,
+    write_xlsx,
+    xlsx_output_options,
+)
 from alteryx2python.tools.jsonparse import _flatten_json
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES, SUFFIX_FORMATS
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
@@ -51,24 +64,6 @@ def csv_field_length(config: dict) -> int:
     if value <= 0:
         raise UnsupportedLowering("CSV FieldLen must be positive")
     return value
-
-
-def csv_text_fields(frame, field_length):
-    output = frame.apply(lambda column: column.str.slice(stop=field_length))
-    output.attrs["alteryx_schema"] = [
-        {"name": name, "type": "V_WString", "size": field_length} for name in output.columns
-    ]
-    return output
-
-
-def target_blob_input_options(config):
-    method = str(config.get("modify_method") or "").strip().lower()
-    config = {**config, "modify_method": {"prefix": "prepend", "suffix": "append"}.get(method, method)}
-    if config.get("native_output") and config.get("split_blobs"):
-        chunk_size = int(config.get("blob_chunk_size") or 0)
-        if not 1 <= chunk_size <= 1_048_576:
-            raise ValueError("Blob Input chunk size must be between 1 and 1,048,576 KiB")
-    return blob_input_options(config)
 
 
 def target_read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output):
@@ -214,30 +209,23 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     else:
         path = _path(raw).as_posix() if config.get("explicit_input_binding") else _portable_input(raw, config.get("base_dir"))
         lines = [f"path = input_dir / {path!r}"]
+    name_mode, recursive = input_file_options(config)
+    read_files = compiler.linker.function(read_input_files) if compiler is not None else "read_input_files"
+    arguments = f"name_mode={name_mode!r}, recursive={recursive!r}"
     limit = _record_limit(config)
     if yxdb:
         reader = compiler.linker.function(read_yxdb_frame) if compiler is not None else "read_yxdb_frame"
-        return lines + [f"return {reader}(path, limit={limit!r})"]
+        return lines + [f"return {read_files}(path, {reader}, {arguments}, limit={limit!r})"]
     header = _header_row(config)
-    skiprows = max(_import_line(config) - 1, 0)
-    options = f"skiprows={skiprows!r}, nrows={limit!r}, header={0 if header else None!r}"
+    options = dict(skiprows=max(_import_line(config) - 1, 0), nrows=limit, header=0 if header else None)
     if csv:
-        read_csv = compiler.linker.function(read_csv_input) if compiler is not None else 'read_csv_input'
-        lines.append(
-            f"output = {read_csv}(path, delimiter={_delimiter(config)!r}, "
-            f"{options}, encoding={_encoding(config)!r}, dtype=str)"
-        )
+        reader = compiler.linker.function(read_csv_text_table) if compiler is not None else "read_csv_text_table"
+        options.update(delimiter=_delimiter(config), encoding=_encoding(config), field_length=csv_field_length(config))
     else:
-        selection = excel_selection_options(selector, dict(skiprows=skiprows, nrows=limit, header=0 if header else None))
-        excel_options = ', '.join(f'{key}={value!r}' for key, value in selection.items())
-        read_excel = compiler.linker.function(read_excel_data) if compiler is not None else 'read_excel_data'
-        lines.append(f"output = {read_excel}(path, {excel_options})")
-        if not header:
-            lines.append('output.columns = [f"F{index}" for index in range(1, len(output.columns) + 1)]')
-    if csv:
-        format_fields = compiler.linker.function(csv_text_fields) if compiler else "csv_text_fields"
-        lines.append(f"output = {format_fields}(output, {csv_field_length(config)!r})")
-    return lines + ["return output"]
+        reader = compiler.linker.function(read_excel_table) if compiler is not None else "read_excel_table"
+        options = excel_selection_options(selector, options)
+    reader_options = ", ".join(f"{key}={value!r}" for key, value in options.items())
+    return lines + [f"return {read_files}(path, {reader}, {arguments}, {reader_options})"]
 
 
 def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) -> list[str]:
@@ -276,19 +264,21 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
     header, delimiter, ending, encoding, quote_mode = delimited_output_options(config)
     limit = _max_records(config)
     writer = compiler.linker.function(write_delimited_table)
+    prepare = compiler.linker.function(prepare_output_frame)
     lines = [
-        f"output = {frame}.head({limit!r})" if limit is not None else f"output = {frame}",
-        f"path = {destination}",
+        f"output = {prepare}({frame}, {limit!r}, {suppress_blank_output(config)!r})",
+        "if output is not None:",
     ]
-    if config.get("_file_parameter"):
+    if config.get("_file_parameter") and not output_parameter:
         parameter = config["_file_parameter"]
-        lines[1:2] = [
-            f'if Path({parameter}).suffix.lower() != {path.suffix.lower()!r}:',
-            '    raise ValueError("File output parameter changes configured format")',
-            f'path = {resolve_output}({parameter}, output_dir, input_dir, use_workflow_output_paths)',
+        lines += [
+            f'    if Path({parameter}).suffix.lower() != {path.suffix.lower()!r}:',
+            '        raise ValueError("File output parameter changes configured format")',
         ]
+        destination = f"{resolve_output}({parameter}, output_dir, input_dir, use_workflow_output_paths)"
     return lines + [
-        f"{writer}(path, output, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, "
+        f"    path = {destination}",
+        f"    {writer}(path, output, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, "
         f"encoding={encoding!r}, quote_mode={quote_mode!r})",
         "return None",
     ]
@@ -300,13 +290,15 @@ def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[
         return None
     try:
         if kind == "BlobOutput":
-            from alteryx2python.tools.bloboutput import blob_output_options, write_blob_rows
+            from alteryx2python.tools.bloboutput import blob_output_destination, blob_output_options, write_blob_rows
 
             function = compiler.linker.function(write_blob_rows)
+            destination = compiler.linker.function(blob_output_destination)
             config_args = ", ".join(repr(value) for value in blob_output_options(config))
             return [
+                f"root, preserve_subdirs = {destination}(output_dir, use_workflow_output_paths)",
                 f"{function}({frame}, input_dir, {config_args}, "
-                "output_root=None if use_workflow_output_paths else output_dir)",
+                "output_root=root, preserve_subdirs=preserve_subdirs)",
                 "return None",
             ]
         if kind == "BlobInput":
