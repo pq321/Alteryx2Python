@@ -1046,10 +1046,29 @@ def render_io_utils_py(
                         target_dtype = dtypes.get(col, "object")
                         series = df[col]
                         if target_dtype in {"int64", "Int64", "Int32", "Int16", "UInt8"}:
-                            num = pd.to_numeric(series.replace("", pd.NA), errors="coerce")
-                            result[col] = num.astype("int64" if target_dtype == "int64" and not num.isna().any() else (
+                            parsed = []
+                            has_null = False
+                            for v in series:
+                                if v is None or v == "" or pd.isna(v):
+                                    parsed.append(pd.NA)
+                                    has_null = True
+                                else:
+                                    s = str(v).strip()
+                                    try:
+                                        parsed.append(int(s))
+                                    except ValueError:
+                                        try:
+                                            f = float(s)
+                                            parsed.append(int(f) if f.is_integer() else pd.NA)
+                                            if not f.is_integer():
+                                                has_null = True
+                                        except ValueError:
+                                            parsed.append(pd.NA)
+                                            has_null = True
+                            use_dtype = "int64" if target_dtype == "int64" and not has_null else (
                                 "Int64" if target_dtype == "int64" else target_dtype
-                            ))
+                            )
+                            result[col] = pd.Series(parsed, index=series.index, dtype=use_dtype)
                         elif target_dtype in {"float64", "Float64"}:
                             result[col] = pd.to_numeric(series.replace("", pd.NA), errors="coerce").astype("float64")
                         elif target_dtype in {"bool", "boolean"}:

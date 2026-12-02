@@ -520,7 +520,20 @@ class ReadablePythonGenerator:
             computed = f'computed if computed is None or pd.isna(computed) else {conversion}(computed)' if conversion else 'computed'
             loop += ['    try:', f'        computed = {expression}', '    except TypeError:', '        computed = None',
                      f'    record[{target!r}] = {computed}']
-            return lines + ['    ' + line for line in loop] + ['return pd.DataFrame(rows)']
+            tail = [
+                f'output = {frame}.copy()',
+                f'output[{target!r}] = pd.Series([row[{target!r}] for row in rows], index=output.index, dtype=object)',
+            ]
+            if not config.get('update_field') and dtype and (config.get('create_field_size') or dtype != 'FixedDecimal'):
+                from alteryx2python.generator.native_fields import coerce, declaration
+                from alteryx2python.tools.field_contracts import STRING_TYPES
+
+                contract_size = config.get('create_field_size') if dtype in STRING_TYPES | {'FixedDecimal'} else None
+                tail += [
+                    f'output[{target!r}] = {coerce(self, f"output[{target!r}]", dtype, contract_size)}',
+                    declaration(self, 'output', target, dtype, contract_size),
+                ]
+            return lines + ['    ' + line for line in loop] + tail + ['return output']
         if kind == 'Formula':
             lines = [f'output = {frame}.copy()']
             for index, field in enumerate(config.get('formula_fields', [])):

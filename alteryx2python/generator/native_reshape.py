@@ -45,13 +45,26 @@ def lower_reshape(compiler, kind, config, frame):
         function = compiler.linker.function(_auto_convert)
         fields = [str(field) for field in config.get('fields', [])]
         explicit = [field for field in fields if field != '*Unknown']
-        lines = [f'output = {frame}.copy()', f'fields = [field for field in {explicit!r} if field in output.columns]']
+        lines = [
+            f'output = {frame}.copy()',
+            "schema = {item['name']: dict(item) for item in output.attrs.get('alteryx_schema', [])}",
+            f'fields = [field for field in {explicit!r} if field in output.columns]',
+        ]
         if '*Unknown' in fields:
             lines += ['fields.extend(column for column in output.columns if column not in fields)']
-        return lines + ['for field in fields or list(output.columns):',
-                        '    values = output[field]',
-                        '    if not values.astype("string").str.fullmatch(r"[+-]?0[0-9]+").any():',
-                        f'        output[field] = {function}(values)', 'return output']
+        return lines + [
+            'for field in fields or list(output.columns):',
+            '    values = output[field]',
+            '    if not values.astype("string").str.fullmatch(r"[+-]?0[0-9]+").any():',
+            f'        converted = {function}(values)',
+            '        output[field] = converted',
+            "        if contract := converted.attrs.get('autofield_contract'):",
+            "            schema[field] = {**schema.get(field, {}), 'name': field, **contract}",
+            "            schema[field].pop('scale', None)",
+            'if schema:',
+            "    output.attrs['alteryx_schema'] = [schema[field] for field in output if field in schema]",
+            'return output',
+        ]
     if kind == 'DateTime':
         from alteryx2python.expressions.functions import _datetime_format
         from alteryx2python.expressions.verified_functions import datetime_parse

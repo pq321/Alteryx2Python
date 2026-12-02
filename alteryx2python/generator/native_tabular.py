@@ -203,6 +203,7 @@ def lower_tabular(compiler, kind, config, frame):
         from alteryx2python.tools.summarize import SUMMARY_ACTIONS, summarize_frame
 
         fields = config.get('summarize_fields', [])
+        sort_groups = config.get('sort_groups', True)
         if not fields:
             raise UnsupportedLowering('Summarize requires fields')
         if config.get('_ordered_count_fallback'):
@@ -212,7 +213,39 @@ def lower_tabular(compiler, kind, config, frame):
             if field['action'] not in SUMMARY_ACTIONS:
                 raise UnsupportedLowering(f'Unsupported Summarize action: {field["action"]}')
         summarize = compiler.linker.function(summarize_frame)
-        return [f'return {summarize}({frame}, {fields!r}, {config.get("sort_groups", True)!r})']
+        group_fields = [field for field in fields if field['action'] == 'GroupBy']
+        measures = [field for field in fields if field['action'] != 'GroupBy']
+        groups = [field['field'] for field in group_fields]
+        columns = [field.get('rename') or field['field'] for field in [*group_fields, *measures]]
+        ordinary_keys = groups and columns[:len(groups)] == groups and len(set(columns)) == len(columns)
+        reserved = {'self', 'func', 'engine', 'engine_kwargs'}
+        if (ordinary_keys and measures and reserved.isdisjoint(columns[len(groups):])
+                and all(field['action'] in {'Sum', 'Count'} for field in measures)):
+            keys = config.get('_shared_group_keys') or repr(groups)
+            aggregations = {
+                field.get('rename') or field['field']: (
+                    groups[0] if field['action'] == 'Count' else field['field'],
+                    {'Sum': 'sum', 'Count': 'size'}[field['action']],
+                )
+                for field in measures
+            }
+            sums = [field['field'] for field in measures if field['action'] == 'Sum']
+            compatible = (
+                f'all(str({frame}[key].dtype) in ("str", "string", "int64") for key in group_keys)'
+                f' and {frame}[group_keys].notna().all().all()'
+            )
+            if sums:
+                compatible += f' and all(str({frame}[column].dtype) in ("int64", "Int64") for column in {sums!r})'
+            return [
+                f'group_keys = {keys}',
+                f'aggregations = {aggregations!r}',
+                f'if {compatible}:',
+                f'    grouped = {frame}.groupby(group_keys, sort={sort_groups}, dropna=False)',
+                '    summary = grouped.agg(**aggregations).reset_index()',
+                '    return pd.DataFrame(summary.to_dict("records"), columns=[*group_keys, *aggregations])',
+                f'return {summarize}({frame}, {fields!r}, {sort_groups!r})',
+            ]
+        return [f'return {summarize}({frame}, {fields!r}, {sort_groups!r})']
     if kind == 'TextToColumns':
         from alteryx2python.tools.texttocolumns import _delimiter_pattern, imported_split_options, split_imported_field
 

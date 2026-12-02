@@ -92,7 +92,14 @@ def _ensure_bool_mask(expr: LoweredExpr, *, na_default: bool = False) -> tuple[s
             code = f"({code})"
         if expr.kind == "string":
             return f'{code}.astype("string").str.casefold().eq("true").fillna({na_default!r})', set(expr.imports)
-        return f"{code}.fillna({na_default!r}).astype(bool)", set(expr.imports)
+        if expr.kind == "numeric":
+            return f"{code}.ne(0).fillna({na_default!r}).astype(bool)", set(expr.imports)
+        if expr.kind == "bool":
+            return f"{code}.astype('boolean').fillna({na_default!r}).astype(bool)", set(expr.imports)
+        return (
+            f"{code}.astype(object).map(lambda v: {na_default!r} if pd.isna(v) "
+            f"else (v.casefold() == 'true' if isinstance(v, str) else bool(v))).astype(bool)"
+        ), set(expr.imports)
     return expr.code, set(expr.imports)
 
 
@@ -229,6 +236,8 @@ def try_lower_vectorized(
 
                     value = add_nullable(node.left.value, node.right.value)
                     return LoweredExpr(expression_literal(value), False, "numeric", imps)
+                if {left.kind, right.kind} == {"string", "numeric"}:
+                    return None
                 is_str_concat = left.kind == "string" or right.kind == "string"
                 if is_str_concat:
                     def as_str_part(part: LoweredExpr) -> str:
@@ -285,6 +294,8 @@ def try_lower_vectorized(
                         )
                     return LoweredExpr(f"({left.code} {py_cmp} {right.code})", is_series=False, kind="bool", imports=imps)
 
+                if {left.kind, right.kind} == {"string", "numeric"}:
+                    return None
                 na_val = py_cmp == "!="
                 # Prefer idiomatic Series methods (.eq / .ne / .gt / .ge / .lt / .le) when left is Series & right is scalar
                 method_map = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
@@ -493,6 +504,15 @@ def try_lower_vectorized(
             if fn == "SUBSTRING" and len(args) == 3 and not args[1].is_series and not args[2].is_series:
                 if any(arg.code == "None" for arg in args[1:]):
                     return None
+                if not (
+                    isinstance(node.args[1], LiteralExpression)
+                    and isinstance(node.args[2], LiteralExpression)
+                    and isinstance(node.args[1].value, (int, float))
+                    and isinstance(node.args[2].value, (int, float))
+                    and int(node.args[1].value) >= 0
+                    and int(node.args[2].value) >= 0
+                ):
+                    return None
                 a0, start_arg, len_arg = args
                 if a0.is_series:
                     base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
@@ -517,12 +537,12 @@ def try_lower_vectorized(
                 if a0.is_series:
                     base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
                     return LoweredExpr(
-                        f"{base}.str.replace({pat_arg.code}, {rep_arg.code}, regex=False)",
+                        f'{base}.fillna("").str.replace({pat_arg.code}, {rep_arg.code}, regex=False)',
                         is_series=True,
                         kind="string",
                         imports=imps,
                     )
-                return LoweredExpr(f"str({a0.code}).replace({pat_arg.code}, {rep_arg.code})", is_series=False, kind="string", imports=imps)
+                return LoweredExpr(f'(("" if pd.isna({a0.code}) else str({a0.code})).replace({pat_arg.code}, {rep_arg.code}))', is_series=False, kind="string", imports=imps)
 
             if fn == "CONTAINS" and len(args) in {2, 3} and not args[1].is_series:
                 a0, sub_arg = args[0], args[1]
@@ -591,7 +611,7 @@ def try_lower_vectorized(
                 else:
                     return None
                 return LoweredExpr(
-                    f'{text}.fillna("").str.replace({pattern_code}, {replacement_code}, regex=True)',
+                    f'{text}.fillna("").str.replace({pattern_code}, {replacement_code}, case=False, regex=True)',
                     is_series=True, kind="string", imports=imps,
                 )
 

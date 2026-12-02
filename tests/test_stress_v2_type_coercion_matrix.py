@@ -467,3 +467,89 @@ def test_compiled_modern_select_uses_native_text_and_preserves_legacy_overflow(t
     assert actual["price"].tolist() == MONEY_TEXT
     assert actual["label"].tolist() == ["é€中tail"] * len(MONEY)
     assert actual["count"].tolist() == [-1, 256, 12, 1, 9223372036854775808]
+
+
+@pytest.mark.parametrize("level", [0, 2])
+def test_compiled_strict_select_double_text_and_large_int_textinput_and_autofield_schema(tmp_path, level):
+    """Verify strict modular Select Double->Text ('3'), '1,234'->Double (1.0), AutoField schema, and TextInput Int64 > 2^53."""
+    from alteryx2python.parser.tool_parsers.summarize_parser import parse_summarize_config
+
+    wf = tmp_path / "strict_compiler_gaps.yxmd"
+    wf.write_text(
+        """<?xml version="1.0"?>
+<AlteryxDocument yxmdVer="2025.1">
+  <Nodes>
+    <Node ToolID="1">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.TextInput.TextInput" />
+      <Properties><Configuration>
+        <Fields>
+          <Field name="big_id" />
+          <Field name="num_str" />
+          <Field name="dbl" />
+        </Fields>
+        <Data>
+          <r><c>9007199254740993</c><c>1,234</c><c>3.0</c></r>
+          <r><c></c><c>42</c><c>12.5</c></r>
+        </Data>
+      </Configuration></Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxTextInput" />
+    </Node>
+    <Node ToolID="2">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.AutoField.AutoField" />
+      <Properties><Configuration><Fields><Field field="*Unknown" selected="True" /></Fields></Configuration></Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxAutoField" />
+    </Node>
+    <Node ToolID="3">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.AlteryxSelect.AlteryxSelect" />
+      <Properties><Configuration>
+        <OrderChanged value="False" />
+        <SelectFields>
+          <SelectField field="big_id" selected="True" type="Int64" size="8" />
+          <SelectField field="num_str" selected="True" type="Double" size="8" />
+          <SelectField field="dbl" selected="True" type="V_WString" size="20" />
+          <SelectField field="*Unknown" selected="True" />
+        </SelectFields>
+      </Configuration></Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxSelect" />
+    </Node>
+    <Node ToolID="4">
+      <GuiSettings Plugin="AlteryxBasePluginsGui.DbFileOutput.DbFileOutput" />
+      <Properties><Configuration><File FileFormat="0">out.csv</File><FormatSpecificOptions><CodePage>65001</CodePage></FormatSpecificOptions></Configuration></Properties>
+      <EngineSettings EngineDll="AlteryxBasePluginsEngine.dll" EngineDllEntryPoint="AlteryxDbFileOutput" />
+    </Node>
+  </Nodes>
+  <Connections>
+    <Connection><Origin ToolID="1" Connection="Output" /><Destination ToolID="2" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="2" Connection="Output" /><Destination ToolID="3" Connection="Input" /></Connection>
+    <Connection><Origin ToolID="3" Connection="Output" /><Destination ToolID="4" Connection="Input" /></Connection>
+  </Connections>
+</AlteryxDocument>
+""",
+        encoding="utf-8",
+    )
+    workflow = XmlWorkflowParser().parse(wf)
+    pkg = tmp_path / f"pkg_o{level}"
+    out = tmp_path / f"out_o{level}"
+    ModularPackageGenerator().generate(workflow, optimization_level=level).write(pkg)
+    proc = subprocess.run(
+        [sys.executable, "-I", str(pkg / "cli.py"), "--input-dir", str(tmp_path), "--output-dir", str(out)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = (out / "out.csv").read_text(encoding="utf-8-sig").strip().splitlines()
+    assert lines == ["big_id,num_str,dbl", "9007199254740993,1,3", ",42,12.5"]
+
+    parsed_sum = parse_summarize_config(
+        {
+            "SummarizeFields": {
+                "SummarizeField": [
+                    {"attributes": {"field": "x", "action": "Percentile", "rename": "p90"}, "Percentile": {"attributes": {"value": "90"}}},
+                    {"attributes": {"field": "y", "action": "First", "rename": "f_y"}, "IgnoreNulls": {"attributes": {"value": "True"}}},
+                ]
+            }
+        }
+    ).normalized_config["summarize_fields"]
+    assert parsed_sum[0]["percentile"] == 90.0
+    assert parsed_sum[1]["ignore_nulls"] is True

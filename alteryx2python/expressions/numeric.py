@@ -30,21 +30,17 @@ def arithmetic_operand(value):
     if pd.isna(value):
         return float('nan')
     if isinstance(value, str):
-        return _numeric_text(value)
+        text = value.strip()
+        if not text:
+            return float('nan')
+        try:
+            number = Decimal(text)
+        except InvalidOperation as exc:
+            raise TypeError(f"Cannot use {value!r} as a numeric expression operand") from exc
+        if number.is_finite() and number.as_tuple().exponent == 0 and -(1 << 63) <= number < (1 << 63):
+            return int(number)
+        return float(number)
     return as_formula_value(value)
-
-
-def _numeric_text(value):
-    text = value.strip()
-    if not text:
-        return float('nan')
-    try:
-        number = Decimal(text)
-    except InvalidOperation as exc:
-        raise TypeError(f"Cannot use {value!r} as a numeric expression operand") from exc
-    if number.is_finite() and number.as_tuple().exponent == 0 and -(1 << 63) <= number < (1 << 63):
-        return int(number)
-    return float(number)
 
 
 def formula_truth(value):

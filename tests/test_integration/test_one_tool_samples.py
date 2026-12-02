@@ -721,7 +721,7 @@ def test_autofield_sample_config_executes_against_small_frame():
         WorkflowContext(),
     )["Output"]
 
-    assert str(output["State"].dtype) == "Int64"
+    assert str(output["State"].dtype) == "UInt8"
 
 
 def test_datacleansepro_sample_config_executes_against_small_frame():

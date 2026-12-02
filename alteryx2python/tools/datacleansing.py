@@ -90,7 +90,7 @@ def _is_empty(value: Any) -> bool:
     return pd.isna(value) or value == ""
 
 
-def _clean_series(series: pd.Series, config: dict[str, Any], *, classic=False, field_type=None) -> pd.Series:
+def _clean_series(series: pd.Series, options: dict[str, Any], *, classic=False, field_type=None) -> pd.Series:
     cleaned = series.copy()
     numeric = pd.api.types.is_numeric_dtype(series)
     textual = isinstance(series.dtype, pd.StringDtype) or pd.api.types.infer_dtype(series, skipna=True) in {"string", "empty"}
@@ -104,21 +104,21 @@ def _clean_series(series: pd.Series, config: dict[str, Any], *, classic=False, f
                 "integer", "floating", "mixed-integer-float", "decimal",
             }
             textual = textual and not numeric
-    if config.get("replace_string_nulls") and textual:
+    if options.get("replace_string_nulls") and textual:
         cleaned = cleaned.fillna("")
-    if config.get("replace_numeric_nulls") and numeric:
+    if options.get("replace_numeric_nulls") and numeric:
         cleaned = cleaned.fillna(Decimal(0) if field_type == "FixedDecimal" else 0)
 
     # Native DataCleansing text options (whitespace, case, strip letters or
     # digits) only apply to string fields; numeric columns pass through.
-    if _uses_text_operations(config) and textual:
-        cleaned = cleaned.map(lambda value: _clean_text_value(value, config, classic=classic))
+    if _uses_text_operations(options) and textual:
+        cleaned = cleaned.map(lambda value: _clean_text_value(value, options, classic=classic))
     return cleaned
 
 
-def _uses_text_operations(config: dict[str, Any]) -> bool:
+def _uses_text_operations(options: dict[str, Any]) -> bool:
     return any(
-        config.get(option)
+        options.get(option)
         for option in (
             "remove_leading_trailing_whitespace",
             "remove_tabs_line_breaks_duplicate_whitespace",
@@ -131,26 +131,26 @@ def _uses_text_operations(config: dict[str, Any]) -> bool:
     )
 
 
-def _clean_text_value(value: Any, config: dict[str, Any], *, classic=False) -> Any:
+def _clean_text_value(value: Any, options: dict[str, Any], *, classic=False) -> Any:
     if pd.isna(value):
         return value
     text = str(value)
-    if config.get("remove_tabs_line_breaks_duplicate_whitespace"):
+    if options.get("remove_tabs_line_breaks_duplicate_whitespace"):
         text = re.sub(r"\s+", " ", text)
-    if config.get("remove_all_whitespace"):
+    if options.get("remove_all_whitespace"):
         text = re.sub(r"\s+", "", text)
-    if config.get("remove_letters"):
+    if options.get("remove_letters"):
         text = "".join(char for char in text if not char.isalpha())
-    if config.get("remove_numbers"):
+    if options.get("remove_numbers"):
         text = re.sub(r"[0-9０-９]", "", text)
-    if config.get("remove_punctuation"):
+    if options.get("remove_punctuation"):
         text = text.translate(PUNCTUATION_TRANSLATION)
         if classic:
             text = "".join(char for char in text if not _is_classic_punctuation(char))
-    if config.get("remove_leading_trailing_whitespace"):
+    if options.get("remove_leading_trailing_whitespace"):
         text = text.strip(" \t\n\r\u00a0")
-    if config.get("modify_case"):
-        text = _modify_case(text, str(config.get("case_mode", "")), classic=classic)
+    if options.get("modify_case"):
+        text = _modify_case(text, str(options.get("case_mode", "")), classic=classic)
     return text
 
 

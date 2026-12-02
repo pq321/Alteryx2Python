@@ -313,11 +313,11 @@ class _SubgraphEmitter:
             return series_code, "any"
 
         if dtype in STRING_TYPES:
+            from alteryx2python.generator.native_fields import coerce
             if self.semantics == "modern":
-                from alteryx2python.generator.native_fields import coerce
                 return coerce(self, series_code, dtype, size), "string"
-            code = f'{series_code}.astype("string")'
             contract = field_contract(dtype, size)
+            code = coerce(self, series_code, dtype, size)
             if contract and contract.get("size"):
                 code = f"{code}.str.slice(0, {contract['size']!r})"
             return code, "string"
@@ -335,8 +335,8 @@ class _SubgraphEmitter:
             return f'pd.to_numeric({series_code}, errors="coerce").astype({target!r})', "numeric"
 
         if dtype in {"Float", "Double", "float64"}:
-            target = "float32" if dtype == "Float" else "float64"
-            return f'pd.to_numeric({series_code}, errors="coerce").astype({target!r})', "numeric"
+            from alteryx2python.generator.native_fields import coerce
+            return coerce(self, series_code, dtype, size), "numeric"
 
         if dtype == "FixedDecimal":
             contract = field_contract(dtype, size)
@@ -1378,6 +1378,8 @@ class _SubgraphEmitter:
             )
             comp = f"val if val is None or pd.isna(val) else {conv}(val)" if conv else "val"
             if dtype.lower() == "fixeddecimal":
+                from alteryx2python.tools.multirowformula import _coerce_value
+
                 converter = self.linker.function(_coerce_value)
                 comp = f"{converter}(val, {dtype!r}, {cfg.get('create_field_size', '')!r})"
             loop.extend([
@@ -1391,7 +1393,8 @@ class _SubgraphEmitter:
                 "for positions in pos_by_group.values():",
                 "    for pos, idx in enumerate(positions):",
                 *["    " + line for line in loop],
-                "return pd.DataFrame(rows)",
+                f"out_cols = list(ordered.columns) + ([] if {target!r} in ordered.columns else [{target!r}])",
+                "return pd.DataFrame(rows, columns=out_cols)",
             ]
             return lines, imps, params_used, [], False, {}
 

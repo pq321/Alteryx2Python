@@ -11,7 +11,7 @@ from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import set_field_contract
+from alteryx2python.tools.field_contracts import STRING_TYPES, set_field_contract
 
 
 def _matching_fields(columns, configured):
@@ -73,7 +73,7 @@ def multifieldformula_tool(
         output_type = config.get("output_field_type", {})
         dtype = output_type.get("type") if config.get("change_field_type") else None
         if dtype:
-            size = output_type.get("size")
+            size = output_type.get("size") if dtype in STRING_TYPES | {"FixedDecimal"} else None
             if dtype == "FixedDecimal" and size and output_type.get("scale") is not None:
                 size = f'{size}.{output_type["scale"]}'
             output[output_field] = pd.Series(values, index=output.index, dtype=object)

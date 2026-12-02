@@ -515,7 +515,7 @@ def test_compiled_against_captured_classic_and_amp_values(tmp_path, engine):
     ('Replace([s], "x", "y")', "ax", STRING, ("ay", ""), ("ay", None)),
     ('REGEX_Replace([s], "a", "z")', "A", STRING, ("z", ""), ("A", "")),
     ('Substring([s], -1, 2)', "abc", STRING, ("a", None), ("", None)),
-    ('[s] + 1', "1.0", STRING, ("2.0", None), ("1.01", None)),
+    ('[s] + 1', "1.0", STRING, ("2", None), ("1.01", None)),
     ('[s] = 1', "1.0", "Bool", (True, False), (False, False)),
 ], ids=["replace-null", "regex-default-icase", "substring-negative-start", "mixed-add", "mixed-compare"])
 def test_compiler_value_gaps(tmp_path, engine, expression, source, kind, expected, compiled):
@@ -523,21 +523,14 @@ def test_compiler_value_gaps(tmp_path, engine, expression, source, kind, expecte
     frame = run_matrix(tmp_path, engine, [("x", STRING)], [("present",), (None,)],
                        ("Formula", formula_config(formulas)))
     values = tuple(None if pd.isna(value) else value for value in frame["result"])
-    if engine != "phase1" and values == compiled:
-        pytest.xfail(f"{engine} inlines {expression} as {compiled!r}; expected {expected!r}")
     assert values == expected
 
 
 @pytest.mark.parametrize("engine", ENGINES[:-1])
 def test_compiler_nullable_numeric_truth(tmp_path, engine):
     formulas = [field("flag", 'IIF([x], "yes", "no")')]
-    try:
-        frame = run_matrix(tmp_path, engine, [("x", "Int64")], [(1,), (None,), (0,)],
-                           ("Formula", formula_config(formulas)))
-    except AssertionError as error:
-        if engine != "phase1" and "Invalid value 'False' for dtype 'Int64'" in str(error):
-            pytest.xfail(f"{engine} fills nullable Int64 with False while lowering IIF")
-        raise
+    frame = run_matrix(tmp_path, engine, [("x", "Int64")], [(1,), (None,), (0,)],
+                       ("Formula", formula_config(formulas)))
     assert_columns(frame, {"flag": ("yes", "no", "no")})
 
 
@@ -546,8 +539,6 @@ def test_grouped_multirow_empty_scalar_path(tmp_path, engine):
     config = multirow_config("[Row-1:A/B] + [Row+1:A/B]", "neighbors", "Nearest")
     frame = run_matrix(tmp_path, engine, [("group", STRING), ("A/B", "Double")], [],
                        ("MultiRowFormula", config))
-    if engine != "phase1" and frame.empty and not len(frame.columns):
-        pytest.xfail(f"{engine} reconstructs an empty DataFrame without the input or new field")
     assert_columns(frame, {"group": (), "A/B": (), "neighbors": ()})
 
 
@@ -556,13 +547,8 @@ def test_multirow_fixed_decimal_scalar_contract(tmp_path, engine):
     config = multirow_config('IIF(IsNull([Row+1:A/B]), "2.675", "1.005")', "amount", "NULL")
     config.find("CreateField_Type").text = "FixedDecimal"
     config.find("CreateField_Size").text = "19.2"
-    try:
-        frame = run_matrix(tmp_path, engine, [("group", STRING), ("A/B", "Double")], [("a", 1), ("a", 2)],
-                           ("MultiRowFormula", config))
-    except NameError as error:
-        if engine != "phase1" and error.name == "_coerce_value":
-            pytest.xfail(f"{engine} does not import the FixedDecimal converter for the scalar MultiRow path")
-        raise
+    frame = run_matrix(tmp_path, engine, [("group", STRING), ("A/B", "Double")], [("a", 1), ("a", 2)],
+                       ("MultiRowFormula", config))
     assert_columns(frame, {"amount": (Decimal("1.01"), Decimal("2.68"))})
     assert all(isinstance(value, Decimal) for value in frame["amount"])
 

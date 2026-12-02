@@ -10,7 +10,7 @@ from alteryx2python.expressions.standard_functions import frame_field_types, pre
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import coerce_field, set_field_contract
+from alteryx2python.tools.field_contracts import STRING_TYPES, coerce_field, set_field_contract
 
 
 OTHER_ROWS_MODES = ("Empty", "NULL", "Nearest")
@@ -159,7 +159,8 @@ def multirowformula_tool(
     output = input_frame.copy()
     output[target_field] = pd.Series([row[target_field] for row in rows], index=output.index, dtype=object)
     if not config.get("update_field") and create_type and (create_size or create_type != "FixedDecimal"):
-        set_field_contract(output, target_field, create_type, create_size or None)
+        contract_size = create_size if create_type in STRING_TYPES | {"FixedDecimal"} else None
+        set_field_contract(output, target_field, create_type, contract_size)
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

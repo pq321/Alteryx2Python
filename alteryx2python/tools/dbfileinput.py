@@ -233,7 +233,10 @@ def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
     with Path(path).open("rb") as stream:
         workbook = load_workbook(stream, read_only=True, data_only=True)
         try:
-            sheet = workbook.worksheets[sheet_name] if isinstance(sheet_name, int) else workbook[sheet_name]
+            try:
+                sheet = workbook.worksheets[sheet_name] if isinstance(sheet_name, int) else workbook[sheet_name]
+            except (KeyError, IndexError) as exc:
+                raise ValueError(f"Worksheet named {sheet_name!r} not found") from exc
             uses_mac_epoch = workbook.epoch == MAC_EPOCH
             rows = []
             error_columns = set()
@@ -299,7 +302,7 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
         start = column_index_from_string(first) - 1
         stop = column_index_from_string(last)
     try:
-        if (Path(path).suffix.lower() in {".xlsx", ".xlsm"} and header in {0, None}
+        if (Path(path).is_file() and Path(path).suffix.lower() in {".xlsx", ".xlsm"} and header in {0, None}
                 and isinstance(sheet_name, (int, str)) and isinstance(skiprows, int)
                 and options.keys() <= {"nrows", "dtype"} and options.get("dtype", object) is object):
             frame, error_columns = _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, options.get("nrows"))
