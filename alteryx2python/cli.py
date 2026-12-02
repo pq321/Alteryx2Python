@@ -41,11 +41,15 @@ def main(argv: list[str] | None = None) -> int:
     display = _format_inspect_summary if args.command == "inspect" and args.summary else None
     if args.command == "demo":
         display = lambda result: result.get("display") or f'Demo error: {result["error"]["message"]}'
+    if args.command == "onboard" and not args.json:
+        display = _format_onboard_summary
     _emit_report(report, getattr(args, "log", None), display=display)
     return exit_code
 
 
 def _build_parser() -> argparse.ArgumentParser:
+    from alteryx2python.platform_onboard import FILES_ROOT, PLATFORMS, TABLES_ROOT, VOLUME_ROOT
+
     parser = argparse.ArgumentParser(prog="alteryx2python")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -130,9 +134,26 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--macro-root", type=Path, action="append", default=[],
                        help="Additional directory for local shared macros (.yxmc files are embedded into calling workflows)")
     batch.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent workflow conversions (default: 4)")
+    batch.add_argument("--platform", choices=PLATFORMS, help="Onboard the generated packages to this platform")
     batch.add_argument("-v", "--verbose", action="store_true", help="Print live per-workflow conversion progress")
     batch.add_argument("--log")
     batch.set_defaults(func=_batch_convert_command)
+
+    onboard = subparsers.add_parser("onboard", help="Deploy existing Python packages as platform notebooks and wheels")
+    onboard.add_argument("source", type=Path, help="Generated Python package or a folder of generated packages")
+    onboard.add_argument("--platform", choices=PLATFORMS, required=True)
+    onboard.add_argument("--output-dir", type=Path, required=True)
+    onboard.add_argument("--workspace", default="")
+    onboard.add_argument("--lakehouse", default="")
+    onboard.add_argument("--files-root", default=FILES_ROOT)
+    onboard.add_argument("--tables-root", default=TABLES_ROOT)
+    onboard.add_argument("--catalog", default="main")
+    onboard.add_argument("--schema", default="default")
+    onboard.add_argument("--volume-root", default=VOLUME_ROOT)
+    onboard.add_argument("--storage-mode", choices=["files", "volumes", "delta"])
+    onboard.add_argument("--no-wheel", dest="build_wheel", action="store_false")
+    onboard.add_argument("--json", action="store_true", help="Print the deployment report as JSON")
+    onboard.set_defaults(func=_onboard_command)
 
     generate_parser = subparsers.add_parser("generate", help="Generate a Python script for one workflow")
     generate_parser.add_argument("workflow")
@@ -1267,8 +1288,37 @@ def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], in
         macro_roots=tuple(args.macro_root),
         jobs=args.jobs,
         verbose=args.verbose,
+        platform=args.platform,
     )
-    return report, 0 if report["summary"]["blocked"] == 0 else 1
+    return report, 0 if report["status"] == "completed" else 1
+
+
+def _onboard_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from alteryx2python.platform_onboard import is_generated_package, onboard_batch, onboard_package
+
+    options = {
+        key: getattr(args, key)
+        for key in ("platform", "workspace", "lakehouse", "files_root", "tables_root", "catalog",
+                    "schema", "volume_root", "storage_mode", "build_wheel")
+    }
+    if is_generated_package(args.source):
+        report = onboard_package(args.source, args.output_dir, **options)
+        return {**report, "output_dir": str(args.output_dir.resolve())}, 0
+    report = onboard_batch(args.source, args.output_dir, **options)
+    return report, 0 if report["status"] == "completed" else 1
+
+
+def _format_onboard_summary(report: dict[str, Any]) -> str:
+    if "error" in report:
+        return f"Onboarding failed. {report['error']['message']}"
+    output_dir = Path(report["output_dir"])
+    if "summary" not in report:
+        return f"Onboarded {report['workflow_name']} to {report['platform']}. {output_dir / 'deployment.json'}"
+    summary = report["summary"]
+    return (
+        f"Onboarded {summary['onboarded']} workflow(s) to {report['platform']} "
+        f"({summary['skipped']} skipped, {summary['failed']} failed). {output_dir / report['manifest']}"
+    )
 
 
 def _readable_command(args):

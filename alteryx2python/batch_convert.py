@@ -228,8 +228,14 @@ def batch_convert(
     macro_roots: tuple[Path, ...] = (),
     jobs: int = 4,
     verbose: bool = False,
+    platform: str | None = None,
 ) -> dict[str, Any]:
-    """Convert one or more workflows, archives, or folders into standalone Python packages."""
+    """Convert workflows into standalone packages and optionally onboard those packages."""
+    if platform is not None:
+        from .platform_onboard import PLATFORMS
+
+        if platform not in PLATFORMS:
+            raise ValueError("platform must be 'fabric' or 'databricks'")
     if optimization_level == "both":
         levels = (0, 2)
     elif optimization_level in {"0", "2"}:
@@ -363,6 +369,16 @@ def batch_convert(
         },
         "workflows": results,
     }
+    if platform is not None:
+        from .platform_onboard import onboard_batch
+
+        deployment = onboard_batch(packages_root, output_dir / f"deploy_{platform}", platform=platform)
+        report["platform_deployment"] = deployment
+        if deployment["status"] != "completed":
+            report["status"] = "completed_with_blockers"
+        manifest_path = output_dir / "batch-manifest.json"
+        report["batch_manifest"] = str(manifest_path)
+        manifest_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     report_json = output_dir / "batch-report.json"
     report_md = output_dir / "batch-report.md"
     report_json.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
