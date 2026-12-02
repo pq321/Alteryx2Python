@@ -1,0 +1,35 @@
+{
+  "broker_profiled.csv": {
+    "columns": ["AccountID","Lots","BookedDate"],
+    "rows": [["00123","12","2025-01-03"],["00124","16","2025-02-07"],["00007","900","2025-04-02"]]
+  },
+  "broker_numeric.csv": {
+    "header": ["Lots","ExposureCHF"],
+    "columns": ["Lots","ExposureCHF"],
+    "rows": [["12","112.25"],["16","170.75"],["900","28.125"]]
+  },
+  "broker_chf_projection.csv": {
+    "header": ["AccountID","Lots","ExposureCHF"],
+    "columns": ["AccountID"],
+    "rows": [["00123"],["00124"],["00007"]]
+  },
+  "settlement_day_spine.csv": {
+    "columns": ["Book","Day"],
+    "rows": [["Rates","2025-01-30"],["Rates","2025-01-31"],["Rates","2025-02-01"],["Rates","2025-02-02"],["FX","2025-02-01"]]
+  },
+  "desk_risk_statistics.csv": {
+    "columns": ["Desk","Count","CountNonNull","CountNull","CountDistinctNonNull","Instruments"],
+    "rows": [["Macro","4","3","1","2","IRS; FX; Cash; Unallocated"],["","2","0","2","0","Pending"],["","2","2","0","2","Bond; Equity"],["Credit","3","2","1","2","Bond; Unallocated; Cash"]],
+    "unordered": true
+  },
+  "no_desk_exposures.csv": {
+    "header": ["Desk","Sum","Count","CountNonNull","CountNull","CountDistinct","CountDistinctNonNull","Min","Max","Avg","Median","StdDev","First","Last","Instruments"],
+    "columns": ["Desk"],
+    "rows": []
+  },
+  "allocation_headings.csv": {
+    "header": ["AccountID","AllocationCHF"],
+    "columns": ["AccountID","AllocationCHF"],
+    "rows": [["AC-01","115.75"],["AC-03","250.5"]]
+  }
+}

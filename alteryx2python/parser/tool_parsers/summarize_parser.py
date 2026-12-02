@@ -26,4 +26,4 @@ def _concat_text(node: Any) -> str:
     value = text(node, "")
     if value == "{}":
         return ""
-    return value.replace("\\r", "\r").replace("\\n", "\n")
+    return value.replace("\\r", "\r").replace("\\n", "\n").replace("\\t", "\t").replace("\\s", " ")

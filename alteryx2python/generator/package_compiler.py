@@ -652,26 +652,12 @@ class _SubgraphEmitter:
             return lines, imps, params_used, [], False, dict(in_kinds)
 
         if kind == "RecordID":
-            from alteryx2python.tools.recordid import TYPE_MAP
+            from alteryx2python.generator.native_tabular import lower_tabular
 
-            f_name = cfg.get("field_name", "RecordID")
-            start = int(cfg.get("start_value", 1))
-            pos = int(cfg.get("position", 0))
-            dtype = cfg.get("field_type", "Int32")
-            groups = cfg.get("group_fields", [])
-            if dtype not in TYPE_MAP or pos not in (0, 1):
-                raise UnsupportedLowering("Unsupported RecordID type/position")
-            lines = [f"out = {frame}.copy()"]
-            if groups:
-                lines.append(f'out = out.sort_values({groups!r}, kind="stable", na_position="first").reset_index(drop=True)')
-                lines.append(f"out[{f_name!r}] = (out.groupby({groups!r}, sort=False, dropna=False).cumcount() + {start}).astype({dtype!r})")
-            else:
-                lines.append(f"out[{f_name!r}] = pd.Series(range({start}, {start} + len(out)), index=out.index, dtype={dtype!r})")
-            if pos == 0:
-                lines.append(f"out = out[[{f_name!r}] + [c for c in out.columns if c != {f_name!r}]]")
-            lines.append("return out")
-            out_k = {**in_kinds, f_name: "numeric"}
-            return lines, imps, params_used, [], True, out_k
+            field = cfg.get("field_name", "RecordID")
+            type_kind = "string" if cfg.get("field_type") == "String" else "numeric"
+            lines = lower_tabular(self, kind, cfg, frame)
+            return lines, imps, params_used, [], True, {**in_kinds, field: type_kind}
 
         if kind == "Sample":
             from alteryx2python.generator.native_tabular import lower_tabular
@@ -732,34 +718,17 @@ class _SubgraphEmitter:
             return lines, imps, params_used, [], False, {}
 
         if kind == "Join":
-            from alteryx2python.generator.native_relational import resolve_join_output_names
+            from alteryx2python.generator.native_relational import lower_relational
             from alteryx2python.parser.tool_parsers.common import as_list, attributes, child
-            from alteryx2python.tools.join import join_frames, join_keys
-
-            left_arg, right_arg = arg_names["Left"], arg_names["Right"]
-            by_pos = bool(cfg.get("join_by_record_pos", False))
-            l_keys = [] if by_pos else join_keys(cfg, "Left")
-            r_keys = [] if by_pos else join_keys(cfg, "Right")
-            if not by_pos and (not l_keys or len(l_keys) != len(r_keys)):
-                raise UnsupportedLowering("Join requires equally many Left and Right fields")
-
-            sel_fields = cfg.get("select_fields", [])
-            h_join = self.linker.function(join_frames)
             saved_select = child(child(node.config.get("raw", {}), "SelectConfiguration"), "Configuration")
-            lines = []
-            selection_arg = repr(sel_fields)
-            if saved_select and sel_fields:
+            explicit_renames = None
+            if saved_select:
                 saved_fields = as_list(child(saved_select, "SelectFields").get("SelectField"))
                 explicit_renames = tuple(attributes(field)["field"] for field in saved_fields
                                          if {"field", "rename"} <= attributes(field).keys())
-                resolve = self.linker.function(resolve_join_output_names)
-                lines.append(f"selections = {resolve}({left_arg}.columns, {right_arg}.columns, {sel_fields!r}, {explicit_renames!r})")
-                selection_arg = "selections"
-            lines.append(
-                f"joined_out, left_out, right_out = {h_join}({left_arg}, {right_arg}, {l_keys!r}, {r_keys!r}, {selection_arg}, {cfg.get('order_changed', True)!r}, {by_pos!r})"
+            lines = lower_relational(
+                self, kind, cfg, arg_names, join_anchors=outputs, explicit_renames=explicit_renames,
             )
-            result_by_anchor = {"Join": "joined_out", "Left": "left_out", "Right": "right_out"}
-            lines.append("return " + ", ".join(result_by_anchor[anchor] for anchor in outputs))
             return lines, imps, params_used, [], False, {}
 
         if kind == "AppendFields":
@@ -1245,6 +1214,13 @@ class _SubgraphEmitter:
                     f"        values.append({expr_c})",
                     f"    out[{target}] = values",
                 ])
+            if cfg.get("change_field_type"):
+                output_type = cfg.get("output_field_type", {})
+                dtype, size = output_type.get("type"), output_type.get("size")
+                if dtype == "FixedDecimal" and size and output_type.get("scale") is not None:
+                    size = f'{size}.{output_type["scale"]}'
+                cast, _ = self._native_cast_expr(f"out[{target}]", dtype, size)
+                lines.append(f"    out[{target}] = {cast}")
             lines.append("return out")
             return lines, imps, params_used, [], False, {}
 
@@ -1261,7 +1237,7 @@ class _SubgraphEmitter:
 
             def collect_refs(v) -> None:
                 if isinstance(v, FieldReference):
-                    m = re.fullmatch(r"Row(-?\d+):(.+)", v.name)
+                    m = re.fullmatch(r"Row([+-]?\d+):(.+)", v.name)
                     if m and 0 < abs(int(m[1])) <= int(cfg.get("num_rows", 1)):
                         refs[v.name] = (int(m[1]), m[2])
                 elif is_dataclass(v):

@@ -30,11 +30,7 @@ def parse_tile_config(raw_config: dict[str, Any]) -> ToolParserResult:
     elif method == "Manual":
         config = child(raw_config, "Manual")
         normalized["field"] = text(config.get("Field"))
-        normalized["cutoffs"] = [
-            float(line.strip())
-            for line in text(config.get("Cutoffs")).splitlines()
-            if line.strip()
-        ]
+        normalized["cutoffs"] = [float(cutoff) for cutoff in text(config.get("Cutoffs")).split()]
     elif method == "UniqueValue":
         config = child(raw_config, "UniqueValue")
         normalized["unique_fields"] = [

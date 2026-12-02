@@ -70,7 +70,7 @@ def lower_appendfields_limit(config, source, imports):
     return [f'if len({source}) > {CARTESIAN_SOURCE_LIMIT}:', f'    {emit}']
 
 
-def lower_relational(compiler, kind, config, arguments):
+def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, explicit_renames=None):
     if kind == 'FindReplace':
         from alteryx2python.tools.findreplace import findreplace_frames, findreplace_modes
 
@@ -139,9 +139,29 @@ def lower_relational(compiler, kind, config, arguments):
         right_keys = [] if by_position else join_keys(config, 'Right')
         if not by_position and (not left_keys or len(left_keys) != len(right_keys)):
             raise UnsupportedLowering('Join requires equally many Left and Right fields')
+        fields = config.get("select_fields", [])
+        lines = []
+        if fields and explicit_renames is not None:
+            resolve = compiler.linker.function(resolve_join_output_names)
+            lines.append(f'selections = {resolve}({left}.columns, {right}.columns, {fields!r}, {explicit_renames!r})')
+        else:
+            lines.append(f'selections = {fields!r}')
         function = compiler.linker.function(join_frames)
-        return [f'return {function}({left}, {right}, {left_keys!r}, {right_keys!r}, '
-                f'{config.get("select_fields", [])!r}, {config.get("order_changed", True)!r}, {by_position!r})']
+        lines.append(f'joined_out, left_out, right_out = {function}({left}, {right}, {left_keys!r}, {right_keys!r}, '
+                     f'selections, {config.get("order_changed", True)!r}, {by_position!r})')
+        casts = [field for field in fields if field.get("dtype") and field.get("selected", True)
+                 and field["source"].startswith(("Left_", "Right_"))]
+        if casts:
+            lines.append('names = {field["source"]: field["rename"] for field in selections if "rename" in field}')
+        for field in casts:
+            side, name = field["source"].split("_", 1)
+            frame = arguments[side]
+            cast = coerce(compiler, 'joined_out[output_name]', field["dtype"], field.get("size"))
+            lines.extend([f'if {name!r} in {frame}.columns:',
+                          f'    output_name = names[{field["source"]!r}]',
+                          f'    joined_out[output_name] = {cast}'])
+        result = {"Join": "joined_out", "Left": "left_out", "Right": "right_out"}
+        return lines + ['return ' + ', '.join(result[anchor] for anchor in (join_anchors or result))]
     if kind == 'AppendFields':
         from alteryx2python.tools.appendfields import append_rows
 

@@ -34,6 +34,10 @@ def parse_join_config(raw_config: dict[str, Any]) -> ToolParserResult:
                 ),
                 "input": attributes(select_field).get("input", ""),
                 "selected": str(attributes(select_field).get("selected", "True")).lower() == "true",
+                **({
+                    "dtype": attributes(select_field)["type"],
+                    "size": attributes(select_field).get("size"),
+                } if "type" in attributes(select_field) else {}),
             }
             for select_field in as_list(child(child(select_config_node, "Configuration"), "SelectFields").get("SelectField", []))
         ],

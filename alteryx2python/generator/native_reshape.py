@@ -45,12 +45,13 @@ def lower_reshape(compiler, kind, config, frame):
         function = compiler.linker.function(_auto_convert)
         fields = [str(field) for field in config.get('fields', [])]
         explicit = [field for field in fields if field != '*Unknown']
-        if not fields:
-            return [f'output = {frame}.copy()', 'for field in output.columns:', f'    output[field] = {function}(output[field])', 'return output']
         lines = [f'output = {frame}.copy()', f'fields = [field for field in {explicit!r} if field in output.columns]']
         if '*Unknown' in fields:
             lines += ['fields.extend(column for column in output.columns if column not in fields)']
-        return lines + ['for field in fields or list(output.columns):', f'    output[field] = {function}(output[field])', 'return output']
+        return lines + ['for field in fields or list(output.columns):',
+                        '    values = output[field]',
+                        '    if not values.astype("string").str.fullmatch(r"[+-]?0[0-9]+").any():',
+                        f'        output[field] = {function}(values)', 'return output']
     if kind == 'DateTime':
         from alteryx2python.expressions.functions import _datetime_format
         from alteryx2python.expressions.verified_functions import datetime_parse

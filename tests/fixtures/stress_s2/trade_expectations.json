@@ -1,0 +1,41 @@
+{
+  "matched_fills.csv": {
+    "columns": ["Fill","Right_Fill"],
+    "rows": [["1","21"],["1","22"],["1","23"],["2","21"],["2","22"],["2","23"],["4","25"],["5","26"]],
+    "unordered": true
+  },
+  "strict_matches.csv": {
+    "columns": ["Fill","Right_Fill"],
+    "rows": [["1","21"],["1","22"],["1","23"],["2","21"],["2","22"],["2","23"],["4","25"]],
+    "unordered": true
+  },
+  "left_breaks.csv": {
+    "columns": ["TradeID","Fill"],
+    "rows": [["","3"],["TRD-WS ","6"],["TRD-SIDE","7"],["","8"],["TRD-SIDE","9"]],
+    "unordered": true
+  },
+  "broker_breaks.csv": {
+    "columns": ["TradeID","Fill"],
+    "rows": [["","24"],["TRD-WS","27"],["TRD-CLR","28"]],
+    "unordered": true
+  },
+  "three_way_breaks.csv": {
+    "columns": ["TradeID","TradeID#2","TradeID#3","Notional#3"],
+    "rows": [["TRD-881","TRD-881","TRD-881","150"],["TRD-881","TRD-881","TRD-881","50"],["TRD-222","TRD-222","TRD-222","215"],["TRD-MISS","","",""],["","","TRD-CLR","43"]],
+    "unordered": true
+  },
+  "sequence_audit.csv": {
+    "columns": ["TradeID","TradeID#2","TradeID#3"],
+    "rows": [["TRD-881","TRD-881","TRD-881"],["TRD-MISS","TRD-222","TRD-881"],["TRD-222","","TRD-222"],["","","TRD-CLR"]]
+  },
+  "ordered_close_queue.csv": {
+    "header": ["BatchName","Rows"],
+    "columns": ["BatchName","Rows"],
+    "rows": [["Priority","2"],["Primary","9"],["Broker","8"]]
+  },
+  "shock_grid_empty.csv": {
+    "header": ["TradeID","Desk","Notional","Shock","RateBps"],
+    "columns": ["TradeID"],
+    "rows": []
+  }
+}
