@@ -2,6 +2,8 @@
 
 This repository is being structured as a constitution-driven Alteryx-to-Python migration pipeline and support runtime.
 
+- **Start here (Operational Guide)**: [Operations Runbook](docs/operations_runbook.md) — command-by-command guide for direct single-workflow conversion, batch conversion, portfolio scanning (`scan-portfolio`), 4-step Designer parity verification (`demo`), standalone execution, Microsoft Fabric / Databricks onboarding, and Git operations.
+
 Current priorities:
 
 1. preserve Alteryx semantics before optimization

@@ -1,0 +1,669 @@
+# Alteryx2Python Operations Runbook
+
+This runbook is a practical, command-by-command operational guide for converting, auditing, verifying, running, and deploying Alteryx workflows (`.yxmd`), Analytic Apps (`.yxwz`), and packaged archives (`.yxzp` / `.zip`) with `alteryx2python`.
+
+---
+
+## Table of Contents
+
+1. [Quick Decision Matrix — Which Command Do I Need?](#1-quick-decision-matrix--which-command-do-i-need)
+2. [Environment Setup & Git Operations](#2-environment-setup--git-operations)
+3. [Scenario 1: Convert a Single Workflow Directly to Python (No Inputs, Skip Designer Comparison)](#3-scenario-1-convert-a-single-workflow-directly-to-python-no-inputs-skip-designer-comparison)
+4. [Scenario 2: Batch Convert Multiple Workflows, Folders, or YXZP Archives](#4-scenario-2-batch-convert-multiple-workflows-folders-or-yxzp-archives)
+5. [Scenario 3: Portfolio Discovery & Readiness Analysis (`scan-portfolio`)](#5-scenario-3-portfolio-discovery--readiness-analysis-scan-portfolio)
+6. [Scenario 4: Full 4-Step End-to-End Designer Parity Verification (`demo`)](#6-scenario-4-full-4-step-end-to-end-designer-parity-verification-demo)
+7. [Scenario 5: Running a Generated Standalone Python Package (No Alteryx, No Repo Required)](#7-scenario-5-running-a-generated-standalone-python-package-no-alteryx-no-repo-required)
+8. [Scenario 6: Onboarding & Deploying to Microsoft Fabric (Step-by-Step)](#8-scenario-6-onboarding--deploying-to-microsoft-fabric-step-by-step)
+9. [Scenario 7: Onboarding to Databricks (Optional)](#9-scenario-7-onboarding-to-databricks-optional)
+10. [Troubleshooting & FAQ](#10-troubleshooting--faq)
+
+---
+
+## 1. Quick Decision Matrix — Which Command Do I Need?
+
+| Goal | Requires Alteryx Designer? | Requires Sample Input Files? | Primary Command |
+| --- | :---: | :---: | --- |
+| **Convert 1 workflow directly to standalone Python** (skip comparison) | No | No | `python -m alteryx2python readable <workflow> --output <dir>` |
+| **Batch convert a folder / multiple files / `.yxzp` archives** | No | No | `python -m alteryx2python batch-convert <sources...> --output-dir <dir>` |
+| **Analyze & triage a portfolio of workflows** (Wave 1/2/3 + gap ranking) | No | No | `python -m alteryx2python scan-portfolio <sources...> --output-dir <dir>` |
+| **Preflight-inspect a single workflow** (tools, questions, dependencies) | No | No | `python -m alteryx2python inspect --summary <workflow>` |
+| **Full 4-step Designer parity verification & delivery pack** | Yes | Yes | `.\scripts\presentation.ps1 inspect` → `designer` → `compare` → `deliver` |
+| **Run a generated Python package in production / locally** | No | Yes | `python -I -X utf8 '<package_dir>' ...` (or `'<package_dir>\cli.py'`) |
+| **Package for Microsoft Fabric (or Databricks)** | No | No | `python -m alteryx2python onboard <package_or_dir> --platform fabric --output-dir <dir>` |
+
+> **Verification boundary**: Direct conversion (`readable` / `batch-convert`) produces runnable standalone Python packages marked `native_equivalence: "unverified"`. Use the 4-step `demo` workflow (Scenario 4) whenever you need attested Designer-vs-Python parity evidence.
+
+---
+
+## 2. Environment Setup & Git Operations
+
+All commands below assume Windows PowerShell opened at the repository root (for example, `C:\Users\<user>\OneDrive - UBS\Automation_Project\Alteryx2Python-git`).
+
+### 2.1 Activate Python Environment
+
+If you use the repository virtual environment:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+If you use a Conda environment (e.g., `alteryx-migration-python`):
+
+```powershell
+conda activate alteryx-migration-python
+```
+
+Verify the active interpreter and CLI:
+
+```powershell
+python --version
+python -m alteryx2python --help
+```
+
+> **Note for `scripts/presentation.ps1`**: The helper script uses `$env:ALTERYX2PYTHON_PYTHON` if set, otherwise `.\.venv\Scripts\python.exe` if present, otherwise `python` from `PATH`. To force a specific Python binary:
+> ```powershell
+> $env:ALTERYX2PYTHON_PYTHON = (Get-Command python).Source
+> ```
+
+### 2.2 Daily Git Commands
+
+Check current branch, commit hash, and local modifications:
+
+```powershell
+git branch --show-current
+git rev-parse --short HEAD
+git status -s
+git log -n 5 --oneline
+```
+
+Fetch and fast-forward pull the latest changes from `origin/main`:
+
+```powershell
+git fetch origin
+git pull --ff-only origin main
+git rev-parse --short HEAD
+```
+
+If you have temporary local edits that block `git pull --ff-only`:
+
+```powershell
+git stash push -m "local-wip"
+git pull --ff-only origin main
+git stash pop
+```
+
+If `git switch main` reports `fatal: 'main' is already used by worktree '...'`:
+- Another Git worktree has `main` checked out. You can still pull directly on your current branch if it tracks `main`, or inspect and prune stale worktrees:
+
+```powershell
+git worktree list
+# Pull directly when already on main:
+git pull --ff-only origin main
+# Or inspect commits on origin/main without switching branches:
+git fetch origin
+git checkout --detach origin/main
+```
+
+### 2.3 Run Targeted Tests (Optional Sanity Check)
+
+Always pass `--no-cov` when running targeted test files (the repository default enables an 80% global coverage threshold meant only for full CI runs):
+
+```powershell
+python -m pytest --no-cov tests/test_presentation_naming.py -q
+python -m pytest --no-cov tests/test_parity_behavior/test_target_delivery.py -q
+```
+
+---
+
+## 3. Scenario 1: Convert a Single Workflow Directly to Python (No Inputs, Skip Designer Comparison)
+
+Use `readable` when you want to compile a single `.yxmd` or `.yxwz` directly into a standalone Python package **without needing input data or Alteryx Designer**.
+
+### 3.1 Recommended: Generate a Standalone Python Package (`-O2`)
+
+```powershell
+python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
+  --output "C:\path\to\output\MyWorkflow_pkg" `
+  --format package `
+  --optimization-level 2 `
+  -v
+```
+
+> **Important**: `--output` must point to a **new (non-existent)** directory. The compiler refuses to overwrite an existing output directory to protect manual edits.
+
+### 3.2 Common Options for Direct Single-Workflow Conversion
+
+| Option | Values | When to Use |
+| --- | --- | --- |
+| `--format` | `auto` (default), `package`, `single-file` | Use `package` for production delivery and Fabric/Databricks onboarding (outputs `pipeline.py`, `transforms.py`, `io_utils.py`, `runner.py`, `cli.py`, `__main__.py`, `config.toml`, `config.yaml`, `manifest.json`). Use `single-file` only for a quick single `.py` file (`--output my_script.py`). |
+| `--optimization-level`, `-O` | `2` (default), `0` | `2` = optimized delivery package (fused stages, cleaner code). `0` = unoptimized node-traceable debug package preserving every tool boundary. |
+| `--semantics` | `strict` (default), `modern` | `strict` enforces Alteryx fixed string widths/ANSI behavior. `modern` preserves full Unicode width and logs warnings instead of truncating. |
+| `--delivery-profile` | `xlsx-table-v1`, `html-draft-v1`, `html-smtp-v1` | **Required** if the workflow uses `PortfolioComposerRender` (`xlsx-table-v1`) or `Email` (`html-draft-v1` for local `.eml` drafts, `html-smtp-v1` for live SMTP). |
+| `--log-event ID` | Repeatable (e.g. `--log-event 0`) | Migrates an Alteryx After Run command event (e.g. `AlteryxLogTest.bat`) to structured local JSONL logging instead of shell execution. |
+| `--answers FILE.json` | JSON file | Optionally supply default Analytic App answers (`.yxwz`) at compile time. |
+| `--constants FILE.json` | JSON file | Optionally override workflow User/Engine constants. |
+| `--bind-input NODE_ID=PATH` | Repeatable | Override a specific `DbFileInput` tool's configured path at compile time. |
+
+### 3.3 Examples for Special Workflow Types
+
+**Workflow with `PortfolioComposerRender` (Excel report output) + After Run logging event `0`:**
+
+```powershell
+python -m alteryx2python readable "C:\path\to\Topday_vs_ISTAR_Rec-PROD.yxwz" `
+  --output "C:\path\to\output\Topday_vs_ISTAR_pkg" `
+  --format package `
+  --optimization-level 2 `
+  --delivery-profile xlsx-table-v1 `
+  --log-event 0 `
+  -v
+```
+
+**Single-workflow conversion using `batch-convert` (useful if the workflow calls local `.yxmc` macros in another folder or if you want `-O0` + `-O2` + Fabric onboarding in one command):**
+
+```powershell
+python -m alteryx2python batch-convert "C:\path\to\MyWorkflow.yxmd" `
+  --output-dir "C:\path\to\output\MyWorkflow_batch" `
+  --macro-root "C:\path\to\shared_macros" `
+  --optimization-level both `
+  --platform fabric `
+  -v
+```
+
+**Inspect an Analytic App's questions before converting or running:**
+
+```powershell
+python -m alteryx2python questions "C:\path\to\MyApp.yxwz"
+```
+
+### 3.4 What Files Are Generated Inside the Package?
+
+```text
+MyWorkflow_pkg/
+├── __init__.py        # Exposes transform() and run_pipeline()
+├── __main__.py        # Delegates `python <package_dir>` to cli.py:main()
+├── cli.py             # Standalone CLI entrypoint (argparse + --interactive + --config)
+├── pipeline.py        # High-level workflow orchestration (dataflow stages)
+├── transforms.py      # Per-stage pandas/Python transformation functions
+├── io_utils.py        # Self-contained CSV/Excel/YXDB/Blob/event I/O helpers
+├── runner.py          # Runtime wiring connecting config, I/O, and pipeline
+├── audit_utils.py     # Stdlib structured execution logger
+├── config.toml        # Human-editable runtime paths & App parameters
+├── config.yaml        # JSON-compatible YAML config used by Fabric/Databricks notebooks
+├── manifest.json      # Node map, parameters, compiler/semantic hashes
+└── references/        # Embedded TextInput reference tables (if any)
+```
+
+---
+
+## 4. Scenario 2: Batch Convert Multiple Workflows, Folders, or YXZP Archives
+
+Use `batch-convert` to convert an entire directory tree, multiple selected files, or `.yxzp`/`.zip` Alteryx packages directly into standalone Python packages **in parallel, without Alteryx Designer and without input data**.
+
+### 4.1 Basic Batch Conversion
+
+```powershell
+python -m alteryx2python batch-convert "C:\path\to\workflows_folder" `
+  --output-dir "C:\path\to\batch_output" `
+  -v
+```
+
+### 4.2 Full-Featured Batch Conversion (Macros + Parallel Workers + Platform Onboarding)
+
+```powershell
+python -m alteryx2python batch-convert `
+  "C:\path\to\folder_a" `
+  "C:\path\to\package_b.yxzp" `
+  "C:\path\to\single_c.yxwz" `
+  --output-dir "C:\path\to\batch_output_20261203" `
+  --macro-root "C:\path\to\shared_macros" `
+  --optimization-level 2 `
+  --semantics strict `
+  --jobs 4 `
+  --platform fabric `
+  -v
+```
+
+### 4.3 Key `batch-convert` Options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `sources...` | *(required)* | One or more workflow files (`.yxmd`, `.yxwz`), archives (`.yxzp`, `.zip`), or folders (recursively scanned). |
+| `--output-dir PATH` | *(required)* | Fresh output directory (must be empty or non-existent). |
+| `--optimization-level`, `-O` | `2` | `0`, `2`, or `both` (emits `o0/` and `o2/` subfolders per workflow). |
+| `--semantics` | `strict` | `strict` (Alteryx parity) or `modern` (no width truncation, warn instead). |
+| `--delivery-profile` | *(none)* | `xlsx-table-v1`, `html-draft-v1`, or `html-smtp-v1` (applies to workflows using Render/Email). |
+| `--macro-root PATH` | *(auto-discovered)* | Repeatable extra directory to resolve shared `.yxmc` macros. Local `.yxmc` files are never emitted as top-level targets—they are automatically embedded into the calling workflow's Python package. |
+| `--jobs` / `--workers` | `4` | Number of concurrent workflow conversions. |
+| `--platform` | *(none)* | Optional `fabric` or `databricks`. Automatically runs `onboard` on all converted packages into `<output-dir>\deploy_<platform>\`. |
+| `-v`, `--verbose` | off | Streams live `[index/total] OK / BLOCKED` progress to stderr. |
+
+### 4.4 Output Layout & Reports
+
+```text
+batch_output/
+├── batch-report.md          # Human-readable summary table (converted vs blocked, embedded macros, error reasons)
+├── batch-report.json        # Machine-readable per-workflow conversion results
+├── batch-manifest.json      # Written when --platform is specified (links packages + platform deployment)
+├── packages/
+│   ├── Workflow_A/          # Standalone Python package (or Workflow_A/o0 + Workflow_A/o2 if -O both)
+│   └── Workflow_B/
+└── deploy_fabric/           # Written when --platform fabric is specified
+    ├── deployment_manifest.json
+    ├── ayx_workflow_a/
+    └── ayx_workflow_b/
+```
+
+---
+
+## 5. Scenario 3: Portfolio Discovery & Readiness Analysis (`scan-portfolio`)
+
+Use `scan-portfolio` **before** migrating a large estate of Alteryx workflows. It performs a static, read-only audit across folders, `.yxmd`, `.yxwz`, `.yxzp`, and `.zip` archives **without executing any workflows, running commands, or touching live data**.
+
+### 5.1 Run a Portfolio Scan
+
+```powershell
+python -m alteryx2python scan-portfolio "C:\path\to\alteryx_estate" `
+  --output-dir "C:\path\to\portfolio_report_20261203" `
+  --jobs 4
+```
+
+With multiple input roots and shared macro libraries:
+
+```powershell
+python -m alteryx2python scan-portfolio `
+  "C:\path\to\desk_a_workflows" `
+  "C:\path\to\desk_b_archives" `
+  --macro-root "C:\path\to\corporate_macros" `
+  --output-dir "C:\path\to\portfolio_report_20261203" `
+  --jobs 8
+```
+
+> **Note**: `--output-dir` must not already exist (`scan-portfolio` creates a fresh report folder). `--jobs` accepts `1` to `64`.
+
+### 5.2 Understanding the Generated Portfolio Reports
+
+| File | Audience | What It Contains |
+| --- | --- | --- |
+| `portfolio-aggregate-summary.md` | Engineering & leadership | Total workflows, scan errors, **Wave 1 / 2 / 3** counts, and the **prioritized unlock curve** (which single gap fix unlocks the most additional workflows). |
+| `portfolio-aggregate-summary.json` | Tooling / dashboards | Same aggregate counts, `workflows_by_tool`, `affected_by_gap`, and `unlock_curve`. |
+| `shareable-summary.json` | External / cross-team sharing | Same privacy-safe aggregate metrics (zero workflow filenames, paths, or business data). |
+| `portfolio-scan.md` | Migration engineers | Per-workflow Markdown table listing source file, archive member, Wave number, and finding codes. |
+| `workflows.csv` | Excel / triage trackers | Flat CSV (`source`, `members`, `source_kind`, `wave`, `kind`, `findings`) ready to filter and assign owners. |
+| `portfolio-scan.json` / `local-details.json` | Deep diagnostics | Complete per-workflow JSON including exact tool IDs, finding details, and macro dependency fingerprints. |
+
+### 5.3 How to Read Waves & Unlock Curves
+
+- **Wave 1**: Ready-to-migrate candidates — compiles cleanly with no active delivery/tool blockers. Start `batch-convert` or `demo` validation here first.
+- **Wave 2**: Near-ready workflows with reviewable delivery/contract items (e.g., side-effect delivery like `Email`/`RunCommand`/`PortfolioComposerRender`, database connection bindings, or unverified configuration paths).
+- **Wave 3**: Blocked workflows (unsupported tools, unresolved macros, invalid XML, or compiler blockers). Use the `unlock_curve` table in `portfolio-aggregate-summary.md` to prioritize engineering work by highest workflow unlock ROI.
+
+### 5.4 Single-Workflow Deep Audit (Alternative to Full Portfolio Scan)
+
+For inspecting or auditing just one workflow without starting a `demo` case:
+
+```powershell
+# Preflight summary (writes inspect.json + audit.json):
+python -m alteryx2python inspect --summary "C:\path\to\MyWorkflow.yxmd" --output-dir "C:\path\to\inspect_out"
+
+# Detailed JSON audit (optional --run executes independent branches locally):
+python -m alteryx2python audit "C:\path\to\MyWorkflow.yxmd" --parameter-mode dynamic
+```
+
+---
+
+## 6. Scenario 4: Full 4-Step End-to-End Designer Parity Verification (`demo`)
+
+Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which wraps `python -m alteryx2python demo`) when you have **Alteryx Designer installed locally** and want attested Designer-vs-Python output comparison (`-O0` and `-O2`) plus a generated `delivery-summary.md`.
+
+### 6.1 Step-by-Step Commands
+
+#### Step 1 — Inspect (Preflight & Case Folder Setup)
+
+```powershell
+.\scripts\presentation.ps1 inspect "C:\path\to\MyWorkflow.yxmd"
+```
+
+- Default output folder on Windows: `C:\Users\<user>\Downloads\Alteryx2Python\demo-inspect\<workflow-slug>\`
+- Saves `inspect.json`, `audit.json`, `profile.json`, and updates `demo\latest.json` so Steps 2–4 automatically know which workflow is active.
+- Optional flags:
+  - `--output-dir "C:\path\to\parent"` — store inspection and case under a custom parent directory.
+  - `--archive` — create a timestamped folder instead of refreshing the workflow folder in place.
+
+#### Step 2 — Run in Alteryx Designer (Stage Inputs & Capture Native Outputs)
+
+```powershell
+.\scripts\presentation.ps1 designer --timeout 900
+```
+
+- Automatically migrates detected `After Run` command events (e.g. `AlteryxLogTest.bat`) to local JSONL logging without prompting.
+- For `.yxwz` Analytic Apps: prompts once for App answers and saves them to `profile.json` so subsequent runs reuse them automatically.
+- Stages input snapshots, handles `DynamicInput` preflight (including `.yxwz` answers and `ToolContainer`s), launches/reuses Alteryx Designer, runs the instrumented copy, and records `case\designer-run.json` and `case\native\`.
+- Default timeout is **600 seconds** (10 minutes); pass `--timeout 900` (up to `3600`) for large 300k+ row Excel workbooks.
+- Useful flags:
+  - `--reprompt` — re-enter Analytic App answers or logging event selection instead of reusing `profile.json`.
+  - `--answers "C:\path\to\answers.json"` — pass App answers non-interactively from JSON.
+  - `--log-event 0` — explicitly specify which After Run event IDs to migrate to logging.
+  - `--prepare-only` — stage the case and generate `phase-two-candidate` without clicking Run in Designer.
+  - `--case "C:\path\to\...\case"` — re-run Designer on an already prepared case (e.g. after fixing a timeout).
+  - `--archive` — create a timestamped `case-<timestamp>` folder instead of overwriting `case\`.
+  - `--designer-pid <PID>` — target a specific open Designer process.
+
+#### Step 3 — Compare Designer Outputs vs Standalone `-O0` and `-O2` Python Packages
+
+```powershell
+.\scripts\presentation.ps1 compare --verbose --timeout 900
+```
+
+- Validates Designer's recorded native sinks (`DbFileOutput`, `BlobOutput`, and `PortfolioComposerRender` workbooks).
+- Compiles and executes both `-O0` and `-O2` standalone Python packages in isolated subprocesses (`python -I -X utf8`).
+- Compares logical workbook/CSV/YXDB content against Designer:
+  - **`match`**: Exact logical equality.
+  - **`coarse_match`**: Identical logical data with only floating-point precision roundoff (`1e-6` abs / `1e-9` rel) and/or AMP unordered row-order differences (multiset-equal rows).
+  - **`mismatch`**: Real value, schema, or row-count differences (detailed per-sheet and per-column diagnostics in `comparison-summary.md`).
+  - **`incomplete`**: Blocked before or during execution (exact `blocker_details` printed to terminal, `acceptance.json`, and `comparison-summary.md`).
+- Writes `case\compare\acceptance.json` and `case\compare\comparison-summary.md`.
+- Useful flags:
+  - `--case "C:\path\to\...\case"` — compare a specific case folder instead of `latest.json`.
+  - `--outcome success` — manually attest Designer outcome when running Designer manually rather than via UI automation.
+  - `--timeout 900` — timeout per standalone target run (`-O0` and `-O2`).
+
+#### Step 4 — Deliver (Generate Summary Markdown & Verify Receipt Integrity)
+
+```powershell
+.\scripts\presentation.ps1 deliver
+```
+
+- Re-verifies tamper-evident hashes on Designer outputs, `-O0`/`-O2` packages, and comparison receipts.
+- Writes **`case\compare\delivery-summary.md`**, consolidating:
+  - Alteryx Designer vs Python `-O2` / `-O0` output file paths
+  - `-O2` and `-O0` standalone package paths (`cli.py`, `pipeline.py`, `config.toml`)
+  - Copy-pasteable **Run Standalone Python** commands (including `--interactive` and `--help` for `.yxwz` Analytic Apps)
+  - Copy-pasteable **Replay This Recorded Case** command
+  - Copy-pasteable **Onboard to Microsoft Fabric** and **Databricks** commands
+- Pass `--paths-only` to print paths and generate `delivery-summary.md` without automatically opening an output file in Excel/Explorer.
+
+---
+
+## 7. Scenario 5: Running a Generated Standalone Python Package (No Alteryx, No Repo Required)
+
+Every generated package directory (whether from `readable`, `batch-convert`, or `demo compare` → `case\compare\o2\package`) is **100% self-contained**:
+- Zero dependency on Alteryx Designer
+- Zero dependency on the `alteryx2python` repository
+- Requires only Python 3.11+ with standard data libraries (`pandas`, `openpyxl`, `numpy`, etc.)
+
+### 7.1 Entrypoints: Package Directory vs `cli.py`
+
+Both commands below are **100% equivalent**:
+
+```powershell
+# Style A: Run the package directory (Python automatically runs __main__.py -> cli.py:main())
+python -I -X utf8 "C:\path\to\o2\package" --help
+
+# Style B: Run cli.py directly
+python -I -X utf8 "C:\path\to\o2\package\cli.py" --help
+```
+
+> Why `-I -X utf8`?
+> - `-I` runs Python in **isolated mode** (ignores `PYTHONPATH` and user site-packages, proving zero hidden dependency on the `alteryx2python` repo).
+> - `-X utf8` ensures consistent UTF-8 I/O on Windows consoles.
+
+### 7.2 Production / Standalone Execution Modes
+
+**1. Run using the workflow's original configured paths (e.g., UNC share drive or local paths stored in the `.yxmd`):**
+
+```powershell
+python -I -X utf8 "C:\path\to\o2\package" --use-workflow-output-paths
+```
+
+> **Path faithfulness guarantee**: Generated packages faithfully preserve whatever input/output paths were configured in the workflow without silent fallbacks. If a share drive file is missing or lacks permissions, Python raises the real `FileNotFoundError` or `PermissionError`.
+
+**2. Run with redirected local input/output directories (for testing without touching production shares):**
+
+```powershell
+python -I -X utf8 "C:\path\to\o2\package" `
+  --input-dir "C:\local\test_inputs" `
+  --output-dir "C:\local\test_outputs"
+```
+
+**3. Run an Analytic App (`.yxwz`) package interactively (prompts for all App questions):**
+
+```powershell
+python -I -X utf8 "C:\path\to\o2\package" --interactive --use-workflow-output-paths
+```
+
+**4. Run an Analytic App (`.yxwz`) package non-interactively (for scheduled tasks / scripts):**
+
+First inspect the exact parameter flag names:
+
+```powershell
+python -I -X utf8 "C:\path\to\o2\package" --help
+```
+
+Then pass parameter flags directly, via `--set KEY=VALUE`, or via a custom `--config` file:
+
+```powershell
+# Option A: Pass parameter flags directly (example flag names from --help)
+python -I -X utf8 "C:\path\to\o2\package" `
+  --date-121 "2026-10-13" `
+  --text-box-94 "Trade1013.csv" `
+  --use-workflow-output-paths
+
+# Option B: Pass a JSON/TOML/YAML override config file
+python -I -X utf8 "C:\path\to\o2\package" --config "C:\path\to\prod_overrides.json" --use-workflow-output-paths
+```
+
+**5. Enable audit logging and migrated workflow logging:**
+
+```powershell
+python -I -X utf8 "C:\path\to\o2\package" `
+  --use-workflow-output-paths `
+  --workflow-log "C:\logs\workflow.jsonl" `
+  --audit-log "C:\logs\step_audit.jsonl" `
+  --log-level INFO
+```
+
+### 7.3 Standalone Run vs Case Replay
+
+- **Run Standalone Python** (`--use-workflow-output-paths` or `--input-dir` / `--output-dir`): Runs against **live inputs and current wall-clock time**. Use this for daily/production runs.
+- **Replay This Recorded Case** (`--config ...\case_config.json --input-dir ...\case --as-of 'YYYY-MM-DD HH:MM:SS'`): Replays the **frozen validation snapshot** and frozen `DateTimeNow()` timestamp captured during Step 2 `designer` to reproduce the exact parity verification run.
+
+---
+
+## 8. Scenario 6: Onboarding & Deploying to Microsoft Fabric (Step-by-Step)
+
+`onboard` packages one generated Python package (or an entire `batch-convert` folder) into ready-to-upload **Microsoft Fabric Python Notebook** artifacts (`.ipynb` + pure-Python `.whl` + `config.fabric.yaml`).
+
+### 8.1 Step 1 — Generate the Fabric Deployment Bundle Locally
+
+**For a single verified package (e.g., from `demo compare` or `readable`):**
+
+```powershell
+python -m alteryx2python onboard `
+  "C:\Users\<user>\Downloads\Alteryx2Python\demo-inspect\<workflow-slug>\case\compare\o2\package" `
+  --platform fabric `
+  --output-dir "C:\Users\<user>\Downloads\Alteryx2Python\demo-inspect\<workflow-slug>\fabric-<workflow-slug>"
+```
+
+Optional flags to pre-fill Workspace/Lakehouse metadata or Delta storage mode:
+
+```powershell
+python -m alteryx2python onboard "C:\path\to\o2\package" `
+  --platform fabric `
+  --output-dir "C:\path\to\fabric_deploy" `
+  --workspace "Group_Operations_DEV" `
+  --lakehouse "MyLakehouse" `
+  --storage-mode files
+```
+*(Use `--storage-mode delta` if writing to Lakehouse Delta Tables under `/lakehouse/default/Tables` instead of files under `/lakehouse/default/Files`.)*
+
+**For a batch of packages (from `batch-convert`):**
+
+```powershell
+python -m alteryx2python onboard "C:\path\to\batch_output" `
+  --platform fabric `
+  --output-dir "C:\path\to\batch_fabric_deploy"
+```
+*(When given a `batch-convert` output directory containing both `o0/` and `o2/`, `onboard` automatically picks `-O2` and writes a top-level `deployment_manifest.json`.)*
+
+### 8.2 What `onboard --platform fabric` Produces
+
+```text
+fabric-<workflow-slug>/
+├── notebooks/
+│   └── ayx_<workflow_slug>.ipynb              # Thin 4-cell Fabric Python Notebook
+├── wheels/
+│   └── ayx_<workflow_slug>-0.1.0-py3-none-any.whl  # Pure-Python wheel (contains code + embedded references)
+├── packages/
+│   └── ayx_<workflow_slug>/                   # Unpacked package mirror (alternative to wheel)
+├── configs/
+│   └── config.fabric.yaml                     # Fabric-adapted config (profile.adapter = "fabric_onelake")
+└── deployment.json                            # Manifest of inputs, outputs, parameters, and artifact paths
+```
+
+### 8.3 Step 2 — Upload & Configure in Microsoft Fabric Portal
+
+> **Why Python Notebook (not PySpark)?**  
+> The generated pipeline uses pure Python (`pandas` / `openpyxl` / stdlib). Using Fabric's **Python** kernel starts in seconds on a lightweight single-node Python runtime without spinning up a Spark cluster, while still mounting OneLake at `/lakehouse/default/Files` and `/lakehouse/default/Tables`.
+
+Follow these steps inside your Fabric Workspace (e.g., `Group_Operations_DEV`):
+
+#### 1. Ensure You Have a Lakehouse in the Workspace
+- If the workspace already has a Lakehouse, reuse it.
+- Otherwise click **+ New item** → **Lakehouse**, give it a name (for example, `Alteryx_Migration_LH`), and create it.
+
+#### 2. Upload the Wheel, Input Files, and Config to Lakehouse `Files/`
+Open the Lakehouse → **Explorer** → **Files** (click the `...` menu to create folders and upload files):
+
+```text
+Files/
+├── packages/
+│   └── ayx_<workflow_slug>-0.1.0-py3-none-any.whl   # Required: notebook auto-discovers this wheel!
+└── <workflow-slug>/
+    ├── config.fabric.yaml                            # Updated config with Fabric/relative paths
+    ├── input/                                        # Upload workflow input CSV/XLSX/XLSM/YXDB files here
+    └── output/                                       # Output files will be written here
+```
+
+> **Critical — Update Windows/UNC Paths in `configs/config.fabric.yaml` before uploading**:
+> Open `configs/config.fabric.yaml` locally in VS Code and inspect `inputs`, `outputs`, and `operations`:
+> - Any Windows drive or UNC path (such as `\\Ubsprod.msad.ubs.net\groupshares\...` or `C:\Users\...`) will **not** exist on Fabric's Linux container.
+> - Replace input/output paths with either **relative filenames** (resolved against `FILES_ROOT / INPUT_SUBDIR` and `FILES_ROOT / OUTPUT_SUBDIR`) or full OneLake paths under `/lakehouse/default/Files/...`.
+> - For workflows using `DynamicInput` or `BlobInput` reading a config CSV (like `file_path_config.csv`), ensure the paths inside that CSV also point to `/lakehouse/default/Files/...` paths.
+
+#### 3. Import the Generated Notebook into Your Fabric Workspace
+- In your Fabric Workspace, click **Import** → **Notebook** → **From this computer**.
+- Select `notebooks\ayx_<workflow_slug>.ipynb`.
+
+#### 4. Switch the Notebook Kernel to **Python**
+- Open the imported notebook.
+- On the top toolbar, click the language dropdown (it defaults to **PySpark (Python)**) and select **Python** (under the **Python** section, **not** PySpark).
+
+#### 5. Attach Your Default Lakehouse
+- In the left **Explorer** pane → **Data items** → click **Add data items** → **Existing data sources** (or **Lakehouse**).
+- Select your Lakehouse and ensure it is marked as the **Default Lakehouse** (pin icon). This automatically mounts `/lakehouse/default/Files` and `/lakehouse/default/Tables`.
+
+#### 6. Configure the `Parameters` Cell
+Edit Cell 2 (tagged `parameters`) in the notebook:
+
+```python
+FILES_ROOT = "/lakehouse/default/Files"
+TABLES_ROOT = "/lakehouse/default/Tables"
+INPUT_SUBDIR = "<workflow-slug>/input"
+OUTPUT_SUBDIR = "<workflow-slug>/output"
+STORAGE_MODE = "files"       # "files" for Lakehouse Files or "delta" for Delta Tables
+ADAPTER_OVERRIDE = ""        # Leave empty for fabric_onelake (use "local_fs" only for local testing)
+PACKAGE_SEARCH_DIR = "/lakehouse/default/Files/packages"
+CONFIG_PATH = "/lakehouse/default/Files/<workflow-slug>/config.fabric.yaml"
+RUN_PARAMS_JSON = "{}"       # For .yxwz Analytic Apps, pass JSON parameters here
+AS_OF = ""                   # Optional fixed timestamp "YYYY-MM-DD HH:MM:SS"
+```
+
+**Passing Analytic App (`.yxwz`) answers in Fabric:**
+Set `RUN_PARAMS_JSON` using the Python parameter names from `config.fabric.yaml` → `parameters`:
+
+```python
+RUN_PARAMS_JSON = '{"date_121": "2026-10-13", "text_box_94": "Trade1013.csv"}'
+```
+
+> **Note on third-party Python packages (e.g., `openpyxl`)**:  
+> Fabric's built-in Python runtime includes `pandas` and `numpy`. If your workflow writes Excel files (`openpyxl`) and `openpyxl` is not pre-installed in your workspace's default Environment, either:
+> - Add `openpyxl` to a Fabric **Environment** (Workspace → **+ New item** → **Environment** → Public libraries → Save & Publish, then select that Environment in the notebook's **Environment** dropdown), **or**
+> - Add `%pip install openpyxl` in a cell above the Load cell for quick dev testing (if outbound PyPI / internal mirror access is enabled).
+
+#### 7. Run & Verify Outputs
+- Click **Run all** on the top toolbar.
+- The Execute cell prints a JSON summary: `{"stages": <N>, "outputs": {...}}`.
+- Refresh Lakehouse **Explorer → Files → `<workflow-slug>/output/`** to inspect or download the generated Excel/CSV outputs.
+
+#### 8. Schedule via Fabric Data Pipeline (Production Automation)
+- Because Cell 2 carries the standard `parameters` tag and Cell 4 calls `notebookutils.notebook.exit(summary_json)` when `isForPipeline` is true:
+  1. Create a **Data Pipeline** in your Fabric Workspace.
+  2. Add a **Notebook** activity pointing to `ayx_<workflow_slug>`.
+  3. Under **Settings → Base parameters**, pass dynamic values such as `INPUT_SUBDIR`, `OUTPUT_SUBDIR`, or `RUN_PARAMS_JSON` (for example, using pipeline expressions for today's date).
+  4. Add a **Copy data** activity (via On-Premises Data Gateway, if needed) before/after the Notebook activity to sync files between corporate network shares and OneLake `Files/`.
+  5. Attach a **Schedule** trigger to run daily/weekly automatically.
+
+---
+
+## 9. Scenario 7: Onboarding to Databricks (Optional)
+
+```powershell
+python -m alteryx2python onboard "C:\path\to\o2\package" `
+  --platform databricks `
+  --output-dir "C:\path\to\databricks_deploy" `
+  --catalog "main" `
+  --schema "default" `
+  --volume-root "/Volumes/main/default/files" `
+  --storage-mode volumes
+```
+
+This generates:
+- `notebooks/ayx_<slug>.ipynb` and `notebooks/ayx_<slug>.py` (Databricks source format with `dbutils.widgets` integration)
+- `wheels/ayx_<slug>-0.1.0-py3-none-any.whl`
+- `configs/config.databricks.yaml`
+- `deployment.json`
+
+Upload the wheel to your Unity Catalog Volume (`PACKAGE_SEARCH_DIR`, default `/Volumes/main/default/files/packages`) or attach it as a Job library, import the notebook, and pass parameters via Databricks Job widgets.
+
+---
+
+## 10. Troubleshooting & FAQ
+
+### 1. Step 2 `designer` times out on large workbooks (`Designer automation timed out during 'wait for ... outputs'`)
+- Large 300k+ row Excel workbooks (especially with `RunCommand` delays) can take 4–8 minutes in Alteryx Designer.
+- Re-run on the existing prepared case with a higher `--timeout` (up to `3600` seconds):
+  ```powershell
+  .\scripts\presentation.ps1 designer --case "<CASE_PATH>" --timeout 900
+  ```
+- Before retrying, verify any leftover timed-out workflow tab in Designer has finished or been closed.
+
+### 2. Step 1 `inspect` prints `Node X: unverified_configuration_path (Configuration/...)`
+- This is **not** a file-path error and **not** a compiler blocker (check `Phase 2 blockers: 0` and `Phase 2 compile: compiled`).
+- It means the workflow XML contains a tool configuration tag path (shown in parentheses) that has not yet been formally added to the versioned Designer contract JSON under `docs/coverage/schemas/`. You can proceed normally with Steps 2–4 or direct conversion.
+
+### 3. Step 3 `compare` reports `coarse_match`
+- `coarse_match` means all logical data matches Alteryx Designer within strict tolerances:
+  - Floating-point precision roundoff (`1e-6` absolute or `1e-9` relative), and/or
+  - Row order differs on unordered AMP streams while the exact row multiset (including duplicate multiplicities) is identical.
+- Open `case\compare\comparison-summary.md` to review the exact sample cells and confirm business sign-off.
+
+### 4. `PermissionError` or `FileNotFoundError` when running `compare` or standalone Python
+- Generated packages faithfully preserve the workflow's own configured paths without silent fallbacks.
+- If a file on a corporate UNC share is locked by another user/job or you do not have read/write permission to a production share:
+  - For local testing, point the test workflow's output path to a local folder (or run standalone Python with `--output-dir <local_dir>`).
+  - For production deployment, ensure the service account / Fabric gateway has read/write permission on the target paths.
+
+### 5. Stale Designer vs Python mismatch on live-updating files
+- If Step 2 `designer` ran hours before Step 3 `compare`, a live file on a shared drive read dynamically (e.g., via `BlobInput` or `DynamicInput`) may have been updated in between.
+- Re-run Step 2 `designer` and Step 3 `compare` back-to-back so both execute against the same input state.
+
+### 6. Re-entering Analytic App answers or changing After Run logging events
+- Step 2 saves App answers and auto-migrated After Run logging event IDs in `profile.json` so retries don't keep prompting.
+- To change them later, pass `--reprompt` (or `--answers <file.json>` / `--log-event <id>`):
+  ```powershell
+  .\scripts\presentation.ps1 designer --reprompt
+  ```
+
+### 7. Preserving previous runs instead of overwriting in place
+- By default, `demo inspect`, `designer`, and `compare` reuse clean workflow-named folders (`demo-inspect\<workflow-slug>\case\compare\`).
+- Pass `--archive` on any step to preserve the previous run and create a new timestamped folder.
