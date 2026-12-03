@@ -431,3 +431,20 @@ def test_deliver_summary_lists_cli_py_and_interactive_flag_for_app_parameters(tm
     assert str(o2_pkg / "cli.py") in md
     assert "--interactive --use-workflow-output-paths" in md
     assert "--help" in md
+
+
+def test_refresh_directory_permission_error_gives_actionable_hint(tmp_path, monkeypatch):
+    target = tmp_path / "case"
+    target.mkdir()
+    orig_rename = Path.rename
+
+    def locked_rename(self, dest):
+        if self == target:
+            raise PermissionError(13, "Access is denied", str(self), 5, str(dest))
+        return orig_rename(self, dest)
+
+    monkeypatch.setattr(Path, "rename", locked_rename)
+    with pytest.raises(PermissionError, match=r"open in another program.*--archive"):
+        with presentation._refresh_directory(target):
+            pass
+    assert not (tmp_path / ".case-refresh").exists()

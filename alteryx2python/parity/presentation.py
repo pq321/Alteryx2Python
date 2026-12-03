@@ -147,7 +147,14 @@ def _refresh_directory(path):
             reparse_point = getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             if reparse_point or not stat.S_ISDIR(metadata.st_mode):
                 raise ValueError(f"Cannot replace this directory: {path}")
-            path.rename(backup)
+            try:
+                path.rename(backup)
+            except PermissionError as error:
+                raise PermissionError(
+                    f"Cannot refresh {path} because a file or folder inside it is open in another program "
+                    f"(e.g. Alteryx Designer, Excel, VS Code, or File Explorer). "
+                    f"Close open files under {path} and retry, or pass --archive to write a new timestamped folder."
+                ) from error
         try:
             yield refreshing
         except BaseException:
