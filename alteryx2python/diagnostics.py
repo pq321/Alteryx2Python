@@ -1,15 +1,339 @@
 from __future__ import annotations
 
 from difflib import get_close_matches
+from pathlib import Path, PureWindowsPath
 import re
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
 from alteryx2python.runtime.trace import AnchorTrace
+from alteryx2python.ir.models import NodeIR
 
 if TYPE_CHECKING:
-    from alteryx2python.ir.models import EdgeIR, NodeIR, WorkflowIR
+    from alteryx2python.ir.models import EdgeIR, WorkflowIR
+
+
+_PACKAGE_ROOT = Path(__file__).resolve().parent
+_STAGE_MODULES = {
+    "generator/macro_sources.py": "macro_resolve",
+    "generator/parameters.py": "app_prepare",
+    "runtime/app_config.py": "app_prepare",
+    "input_bindings.py": "config_extract",
+    "generator/ir_optimizer.py": "ir_optimize",
+    "generator/config_extractor.py": "config_extract",
+    "generator/source_linker.py": "emit",
+    "generator/package_templates.py": "emit",
+}
+_COMPILER_STAGES = {
+    "_emit_package": "emit",
+    "write": "emit",
+    "compile_pipeline": "lower",
+    "_render_reusable_macro_module": "lower",
+    "_render_loop_macro_module": "lower",
+}
+_STATIC_CATEGORIES = {
+    "external_path_binding": ("config_extract", "external_path_binding"),
+    "app_configuration_failed": ("app_prepare", "app_action_or_question"),
+    "unsupported_action_mode": ("app_prepare", "app_action_or_question"),
+    "unresolved_macro": ("macro_resolve", "missing_macro"),
+    "unreadable_macro": ("macro_resolve", "macro_lowering"),
+    "recursive_macro": ("ir_optimize", "macro_lowering"),
+    "macro_workflow_event": ("ir_optimize", "macro_lowering"),
+    "delivery_profile_required": ("config_extract", "delivery_policy"),
+    "database_connection_binding": ("config_extract", "io_format_or_connector"),
+    "dynamic_input_configuration": ("config_extract", "io_format_or_connector"),
+    "unsupported_file_format": ("config_extract", "io_format_or_connector"),
+    "unsupported_format_option_value": ("config_extract", "io_format_or_connector"),
+    "unimplemented_format_option": ("config_extract", "io_format_or_connector"),
+    "expression_contract_boundary": ("lower", "expression_or_formula"),
+    "expression_needs_review": ("lower", "expression_or_formula"),
+    "unregistered_expression_functions": ("lower", "expression_or_formula"),
+    "python_tool": ("lower", "python_tool"),
+    "missing_file_configuration": ("config_extract", "source_workflow_issue"),
+    "unsupported_tool": ("lower", "unsupported_tool"),
+    "unsupported_workflow_event": ("config_extract", "source_workflow_issue"),
+    "unsupported_runtime_setting": ("config_extract", "source_workflow_issue"),
+    "unsupported_engine_configuration": ("config_extract", "source_workflow_issue"),
+    "unsupported_configuration_value": ("config_extract", "source_workflow_issue"),
+    "target_contract_boundary": ("config_extract", "io_format_or_connector"),
+}
+
+
+def _blocker_category(error, message, stage, tool_type, *, recursive):
+    if isinstance(error, (KeyError, AttributeError, IndexError, TypeError, AssertionError)):
+        return "internal_compiler_error"
+    if stage == "archive_extract" or "workflow definition limit" in message:
+        return "archive_limit_or_asset"
+    if stage in {"discover", "parse", "validate_ir"}:
+        return "source_workflow_issue"
+    if "portable binding" in message or "drive-relative input" in message:
+        return "external_path_binding"
+    if "unresolved or recursive macro" in message:
+        return "macro_lowering" if recursive else "missing_macro"
+    if "macro" in message and any(term in message for term in ("unresolved", "not found", "missing macro", "file is unavailable")):
+        return "missing_macro"
+    if stage == "macro_resolve" or "batch output mode" in message or (
+        "macro" in message and any(term in message for term in (
+            "macro has", "macro needs", "macro mode", "macro-local", "macro recursion", "macro input",
+            "macro output", "macro requires", "reusable macro", "batch macro", "macro binding", "sink-only",
+        ))
+    ):
+        return "macro_lowering"
+    if "profile" in message and any(term in message for term in ("--delivery-profile", "requires", "require an explicit")):
+        return "delivery_policy"
+    if any(term in message for term in ("jupytercode", "python tool", "alteryx.", "from ayx import")) or tool_type == "JupyterCode":
+        return "python_tool"
+    if any(term in message for term in (
+        "requires file", "requires a filename", "textinput", "cycle", "workflow constant",
+        "workflow variable", "user constant", "requires an input connection",
+    )):
+        return "source_workflow_issue"
+    if stage == "app_prepare" or any(term in message for term in (
+        "question", "structural parameter", "file parameters", "parameterized excel",
+    )):
+        return "app_action_or_question"
+    if stage == "config_extract" and tool_type in {"DbFileInput", "DbFileOutput", "DynamicInput"}:
+        return "io_format_or_connector"
+    if any(term in message for term in (
+        "fileformat", "file format", "suffix", "xlsx", "excel", "sheet", "odbc", "oledb",
+        "access database", "sharepoint", "connector", "dynamicinput", "dynamic input", "readstructured",
+        "codepage", "xml ignoreerrors",
+    )):
+        return "io_format_or_connector"
+    from alteryx2python.expressions.errors import ExpressionError
+
+    if isinstance(error, ExpressionError) or any(term in message for term in (
+        "expression", "formula", "field type", "filter operator",
+    )):
+        return "expression_or_formula"
+    if any(term in message for term in (
+        "unsupported tool", "unknown tool", "unhandled stateful tool", "no executable native template",
+        "not an executable template", "no deterministic template",
+    )):
+        return "unsupported_tool"
+    return "source_workflow_issue" if isinstance(error, (ValueError, NotImplementedError, OSError)) else "internal_compiler_error"
+
+
+def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
+    """Capture the failing checkpoint and the deepest package frame while the exception is live."""
+    issue = issue or {}
+    message = " ".join((issue.get("reason") or str(error) or type(error).__name__).split())
+    node_id = issue.get("node_id")
+    tool_type = issue.get("tool_type")
+    location = None
+    node = None
+    question_id = None
+    macro_stack = ()
+    visited_macros = []
+    macro_reference = None
+    recursive = False
+    traceback = error.__traceback__
+    while traceback is not None:
+        frame = traceback.tb_frame
+        filename = Path(frame.f_code.co_filename)
+        if filename.is_relative_to(_PACKAGE_ROOT):
+            module = filename.relative_to(_PACKAGE_ROOT).as_posix()
+            name = frame.f_code.co_name
+            location = f"alteryx2python/{module}:{traceback.tb_lineno}"
+            context = frame.f_locals
+            stage = _STAGE_MODULES.get(module, stage)
+            if module == "generator/package_compiler.py":
+                stage = _COMPILER_STAGES.get(name, stage)
+            # Generator entry points can still hold the last node of an earlier loop.
+            if name not in {"generate", "_emit_package"} or module == "generator/readable.py":
+                candidate = context.get("parent") if name in {"_classify_and_process_macros", "_expand_macros"} else None
+                if not isinstance(candidate, NodeIR):
+                    candidate = context.get("node")
+                if isinstance(candidate, NodeIR):
+                    node = candidate
+            if module in {"runtime/app_config.py", "generator/parameters.py"}:
+                question_id = context.get("action_id") or getattr(context.get("question"), "node_id", None) or question_id
+            if module == "generator/macro_sources.py" and name == "visit" and context.get("raw"):
+                visited_macros.append(str(context["raw"]))
+            if name in {"_render_reusable_macro_module", "_render_loop_macro_module"}:
+                spec = context.get("spec")
+                if getattr(spec, "macro_path", None):
+                    visited_macros.append(PureWindowsPath(spec.macro_path).name)
+            if name in {"_classify_and_process_macros", "_expand_macros"}:
+                stack = getattr(context.get("self"), "_macro_stack", ()) or context.get("stack", ())
+                if stack:
+                    macro_stack = stack
+                stage = "ir_optimize"
+                if "unresolved or recursive macro" in message.casefold():
+                    stage = "macro_resolve"
+                    macro_reference = context.get("raw")
+                    resolved = context.get("path")
+                    recursive = resolved is not None
+        traceback = traceback.tb_next
+
+    match = re.search(r"\b(?:node|tool)(?:[_ ]id)?[: ]+\s*#?['\"]?(\d+)\b|#(\d+)\b", message, re.I)
+    reported_id = (match[1] or match[2]) if match else None
+    if node and (reported_id is None or reported_id in (node.node_id, node.source_tool_id)) and (
+        node_id is None or node_id == node.node_id
+    ):
+        node_id, tool_type = node.node_id, tool_type or node.tool_type
+    else:
+        node = None
+        node_id = node_id or reported_id or question_id
+        if node_id is not None and workflow is not None:
+            node = next((item for item in workflow.nodes if item.node_id == node_id), None)
+            if node:
+                tool_type = tool_type or node.tool_type
+
+    chain = visited_macros or [PureWindowsPath(path).name for path in macro_stack]
+    if node:
+        if node.metadata.get("macro_source"):
+            name = PureWindowsPath(node.metadata["macro_source"]).name
+            if not chain or chain[-1] != name:
+                chain.append(name)
+        macro_reference = macro_reference or node.config.get("normalized", node.config).get("macro_path")
+    if macro_reference and (not visited_macros or macro_reference not in visited_macros):
+        chain.append(str(macro_reference))
+    return {
+        "stage": stage,
+        "category": category or _blocker_category(error, message.casefold(), stage, tool_type, recursive=recursive),
+        "error_type": type(error).__name__,
+        "message": message,
+        "node_id": node_id,
+        "tool_type": tool_type,
+        "macro_chain": chain,
+        "location": location,
+    }
+
+
+def inventory_finding(item):
+    """Keep the original audit evidence and add the shared report fields."""
+    code = item["code"]
+    stage, category = _STATIC_CATEGORIES.get(code, (None, None))
+    detail = item.get("detail") or item.get("message")
+    if not detail:
+        subject = (item.get("reference") or ", ".join(item.get("functions", ()))
+                   or item.get("field") or item.get("mode") or item.get("tool_type"))
+        detail = code.replace("_", " ").capitalize()
+        if subject:
+            detail = f"{detail}: {subject}"
+    return {
+        "stage": stage, "category": category, "error_type": None, "location": None,
+        "node_id": None, "tool_type": None, "macro_chain": [],
+        **item, "message": str(detail), "detail": detail,
+    }
+
+
+def missing_macro_references(findings):
+    return sorted({item["reference"].replace("\\", "/") for item in findings
+                   if item["code"] == "unresolved_macro" and item.get("reference")}, key=lambda name: (name.casefold(), name))
+
+
+def additional_blockers(primary, findings):
+    """Omit the static equivalent of a compiler failure when it identifies the same node."""
+    def matches(item):
+        if primary.get("node_id") is None or any(
+            item.get(key) != primary.get(key) for key in ("category", "node_id", "tool_type")
+        ):
+            return False
+        if [PureWindowsPath(path).name for path in item["macro_chain"]] != [
+            PureWindowsPath(path).name for path in primary["macro_chain"]
+        ]:
+            return False
+        return item["message"].casefold() in primary["message"].casefold() or item["code"] in {
+            "unresolved_macro", "recursive_macro", "delivery_profile_required", "unsupported_tool", "python_tool",
+        }
+
+    candidates = [item for item in findings if item["category"] is not None]
+    duplicates = [index for index, item in enumerate(candidates) if matches(item)]
+    if len(duplicates) == 1:
+        candidates.pop(duplicates[0])
+    return candidates
+
+
+def _normalized_reason(blocker):
+    if blocker.get("error_type") is None:
+        reason = blocker["code"].replace("_", " ")
+        subject = (blocker.get("rule") or ", ".join(blocker.get("functions", ()))
+                   or blocker.get("mode") or blocker.get("field"))
+        if blocker["code"] in {"unsupported_tool", "delivery_profile_required"}:
+            subject = blocker["tool_type"]
+        if subject:
+            reason += f" ({subject})"
+        return reason
+    if blocker["category"] == "internal_compiler_error":
+        return blocker["error_type"]
+    message = blocker["message"]
+    message = re.sub(r"(['\"])(?:(?!\1).)*\1", "<value>", message)
+    message = re.sub(r"\b(?:[A-Z]:[\\/]|\\\\|/)[^\s,;]+", "<path>", message, flags=re.I)
+    message = re.sub(r"\b[^\s:]+\.yx(?:mc|md|wz|zp)\b", "<definition>", message, flags=re.I)
+    if blocker["category"] in {"app_action_or_question", "external_path_binding"}:
+        message = re.sub(r": .+$", ": <value>", message)
+    message = re.sub(r"#\d+|\b\d+(?:,\d{3})+(?=\b)|\b\d+\b", "<n>", message)
+    return message.casefold()
+
+
+def blocker_summary(entries):
+    """Rank by distinct workflow rows and count individual pieces of blocker evidence."""
+    categories = {}
+    signatures = {}
+
+    def record(groups, key, index, name, primary):
+        group = groups.setdefault(key, {"workflows": set(), "primary": set(), "occurrences": 0, "examples": []})
+        group["workflows"].add(index)
+        group["occurrences"] += 1
+        if primary:
+            group["primary"].add(index)
+        if name not in group["examples"] and len(group["examples"]) < 3:
+            group["examples"].append(name)
+
+    for index, entry in enumerate(entries):
+        names = entry["members"] or [entry["source"]]
+        name = PureWindowsPath(names[-1]).name
+        for blocker in entry.get("blockers", ()):
+            category = blocker["category"]
+            if category is None:
+                continue
+            primary = blocker.get("primary", False)
+            signature = (category, _normalized_reason(blocker), blocker["stage"], blocker["location"])
+            record(categories, (category,), index, name, primary)
+            record(signatures, signature, index, name, primary)
+
+    def ranked(groups, keys):
+        rows = [
+            {**dict(zip(keys, key)), "workflow_count": len(group["workflows"]),
+             "primary_workflow_count": len(group["primary"]), "occurrences": group["occurrences"],
+             "examples": group["examples"]}
+            for key, group in groups.items()
+        ]
+        return sorted(rows, key=lambda row: (
+            -row["workflow_count"], -row["occurrences"], *(row[key] or "" for key in keys)
+        ))
+
+    return {
+        "categories": ranked(categories, ("category",)),
+        "signatures": ranked(signatures, ("category", "reason", "stage", "location")),
+    }
+
+
+def markdown_cell(value):
+    return " ".join(str(value).splitlines()).replace("|", r"\|")
+
+
+def blocker_summary_markdown(summary):
+    if not summary["categories"]:
+        return ["No blockers detected."]
+    lines = ["| Category | Workflows | Primary workflows | Occurrences | Examples |",
+             "| --- | ---: | ---: | ---: | --- |"]
+    for row in summary["categories"]:
+        lines.append("| " + " | ".join(map(markdown_cell, (
+            row["category"], row["workflow_count"], row["primary_workflow_count"], row["occurrences"],
+            ", ".join(row["examples"]),
+        ))) + " |")
+    lines.extend(["", "| Category | Normalized reason | Stage | Compiler location | Workflows | Primary workflows | Occurrences | Examples |",
+                  "| --- | --- | --- | --- | ---: | ---: | ---: | --- |"])
+    for row in summary["signatures"]:
+        lines.append("| " + " | ".join(map(markdown_cell, (
+            row["category"], row["reason"], row["stage"], row["location"] or "—",
+            row["workflow_count"], row["primary_workflow_count"], row["occurrences"], ", ".join(row["examples"]),
+        ))) + " |")
+    return lines
 
 
 def build_node_failure_diagnostic(

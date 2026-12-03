@@ -114,7 +114,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
     portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")
-    portfolio.add_argument("--output-dir", type=Path, required=True, help="New directory for portfolio reports")
+    portfolio.add_argument("--output-dir", type=Path, required=True, help="New directory for portfolio reports and blocker summary")
     portfolio.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent source scans (default: 4)")
     portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
                            help="Additional directory for local shared macros")
@@ -699,7 +699,7 @@ def _audit_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 
 def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-    from alteryx2python.portfolio import scan_portfolio, write_portfolio
+    from alteryx2python.portfolio import scan_portfolio, shareable_summary, write_portfolio
 
     if not 1 <= args.jobs <= 64:
         raise ValueError("--jobs must be between 1 and 64")
@@ -708,7 +708,8 @@ def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], i
     rows, summary = scan_portfolio(args.sources, jobs=args.jobs, macro_roots=args.macro_root)
     write_portfolio(args.output_dir, rows, summary)
     incomplete = summary["scan_errors"] or not summary["workflow_count"]
-    return {"command": "scan-portfolio", "status": "incomplete" if incomplete else "completed", **summary}, (
+    counts = shareable_summary(summary)
+    return {"command": "scan-portfolio", "status": "incomplete" if incomplete else "completed", **counts}, (
         1 if incomplete else 0
     )
 
