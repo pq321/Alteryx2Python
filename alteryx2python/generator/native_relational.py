@@ -141,12 +141,23 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         if not by_position and (not left_keys or len(left_keys) != len(right_keys)):
             raise UnsupportedLowering('Join requires equally many Left and Right fields')
         fields = config.get("select_fields", [])
+        compact_fields = [
+            {k: v for k, v in field.items() if k != "input"}
+            for field in fields
+        ]
         lines = []
+        if len(compact_fields) > 1:
+            lines.append("join_fields = [")
+            lines.extend(f"    {field!r}," for field in compact_fields)
+            lines.append("]")
+            fields_expr = "join_fields"
+        else:
+            fields_expr = repr(compact_fields)
         if fields and explicit_renames is not None:
             resolve = compiler.linker.function(resolve_join_output_names)
-            lines.append(f'selections = {resolve}({left}.columns, {right}.columns, {fields!r}, {explicit_renames!r})')
+            lines.append(f'selections = {resolve}({left}.columns, {right}.columns, {fields_expr}, {explicit_renames!r})')
         else:
-            lines.append(f'selections = {fields!r}')
+            lines.append(f'selections = {fields_expr}')
         function = compiler.linker.function(join_frames)
         lines.append(f'joined_out, left_out, right_out = {function}({left}, {right}, {left_keys!r}, {right_keys!r}, '
                      f'selections, {config.get("order_changed", True)!r}, {by_position!r})')

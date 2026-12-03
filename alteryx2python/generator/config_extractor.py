@@ -175,6 +175,7 @@ def _render_config_toml(spec: ConfigSpec) -> str:
     blocks: list[str] = [
         "# Workflow runtime configuration (inputs, outputs, parameters, references, events).",
         "# Edit paths or parameter values here or supply an override file via --config.",
+        '# To remap renamed upstream feed headers without editing Python, add column_aliases = { "Upstream_Col" = "Internal_Col" } under [inputs.<name>].',
     ]
 
     blocks.append("\n[parameters]")

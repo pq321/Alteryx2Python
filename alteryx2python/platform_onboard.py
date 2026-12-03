@@ -11,9 +11,9 @@ import os
 import re
 import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from textwrap import dedent
 from typing import Any
+from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
@@ -94,8 +94,8 @@ def _write_wheel(package_dir: Path, wheel_dir: Path, import_name: str, version: 
     dist_info = f"{dist_version}.dist-info"
     wheel_dir.mkdir(parents=True, exist_ok=True)
     wheel_path = wheel_dir / f"{dist_version}-py3-none-any.whl"
-    with TemporaryDirectory(dir=wheel_dir) as temporary:
-        pending = Path(temporary) / wheel_path.name
+    pending = wheel_dir / f".{wheel_path.stem}.{uuid4().hex}.tmp.whl"
+    try:
         with ZipFile(pending, "w", compression=ZIP_DEFLATED) as archive:
             record = io.StringIO(newline="")
             rows = csv.writer(record, lineterminator="\n")
@@ -122,6 +122,8 @@ def _write_wheel(package_dir: Path, wheel_dir: Path, import_name: str, version: 
             rows.writerow((record_name, "", ""))
             archive.writestr(record_name, record.getvalue().encode("utf-8"))
         pending.replace(wheel_path)
+    finally:
+        pending.unlink(missing_ok=True)
     return wheel_path
 
 
@@ -368,8 +370,10 @@ def onboard_package(
 
     _require_fresh_output(output_dir)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output_dir.parent) as temporary:
-        staging = Path(temporary) / "deployment"
+    # Create sibling staging directory directly in output_dir.parent so Windows preserves folder ACL inheritance.
+    staging = output_dir.parent / f".{output_dir.name}.{uuid4().hex}.tmp"
+    staging.mkdir()
+    try:
         shutil.copytree(package_dir, staging / package, ignore=_nested_packages)
         init_path = staging / package / "__init__.py"
         if not init_path.is_file():
@@ -398,6 +402,9 @@ def onboard_package(
         if output_dir.is_dir():
             output_dir.rmdir()  # Remove an empty pre-created target before publishing on Windows.
         staging.rename(output_dir)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
     return deployment
 
 

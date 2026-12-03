@@ -88,6 +88,19 @@ def _projection_order(input_columns, selected_fields, output_columns):
 
 def project_select(input_frame, select_fields, order_changed=None, saved_columns=(), *, semantics="strict"):
     """Apply the saved Select projection and carry declarations with the output."""
+    select_fields = [
+        {"source": field, "rename": field, "dtype": None, "selected": True, "size": None, "forced": False}
+        if isinstance(field, str)
+        else {
+            "source": field["source"],
+            "rename": field.get("rename", field["source"]),
+            "dtype": field.get("dtype"),
+            "selected": field.get("selected", True),
+            "size": field.get("size"),
+            "forced": field.get("forced", False),
+        }
+        for field in select_fields
+    ]
     explicit_sources = {field["source"] for field in select_fields if field["source"] != "*Unknown"}
     selected_explicit_fields = [
         field

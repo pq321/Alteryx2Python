@@ -149,7 +149,7 @@ def _amp_record(values, fields):
 
 def write_yxdb_table(path, frame, *, amp=False, compatible=False, save_source=True, text_input=False):
     from struct import pack, pack_into
-    from tempfile import TemporaryDirectory
+    from uuid import uuid4
 
     fields = _output_fields(frame, amp, text_input)
     if not save_source:
@@ -161,8 +161,9 @@ def write_yxdb_table(path, frame, *, amp=False, compatible=False, save_source=Tr
     native_amp = amp and not compatible
     metadata = _record_xml(fields, classic=not native_amp)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as temporary:
-        scratch = Path(temporary) / path.name
+    # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
+    scratch = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
+    try:
         with scratch.open("wb") as stream:
             if native_amp:
                 stream.write(b"Alteryx e2 Database file".ljust(64, b" "))
@@ -226,3 +227,5 @@ def write_yxdb_table(path, frame, *, amp=False, compatible=False, save_source=Tr
                 stream.seek(96)
                 stream.write(pack("<QQI", index_offset, len(frame), len(offsets)))
         scratch.replace(path)
+    finally:
+        scratch.unlink(missing_ok=True)

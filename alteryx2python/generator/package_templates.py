@@ -992,9 +992,9 @@ def render_io_utils_py(
             ) -> dict:
                 if use_workflow_output_paths and output_dir is not None:
                     raise ValueError("Choose workflow output paths or an isolated output directory")
-                defaults = PACKAGE_DIR / "config.yaml"
+                defaults = PACKAGE_DIR / "config.toml"
                 if not defaults.is_file():
-                    defaults = PACKAGE_DIR / "config.toml"
+                    defaults = PACKAGE_DIR / "config.yaml"
                 config = _parse_config_file(defaults) if defaults.is_file() else {
                     "inputs": {}, "outputs": {}, "parameters": {},
                 }
@@ -1221,6 +1221,41 @@ def render_io_utils_py(
                 return df
 
 
+            def _apply_column_aliases(df: pd.DataFrame, aliases: dict, key: str) -> pd.DataFrame:
+                if not aliases:
+                    return df
+                if not isinstance(aliases, dict):
+                    raise ValueError(f"Input {key!r} column_aliases must be a mapping")
+                columns = list(df.columns)
+                col_set = set(columns)
+                active_renames: dict[str, str] = {}
+                for raw_src, raw_dst in aliases.items():
+                    src, dst = str(raw_src), str(raw_dst)
+                    if src == dst:
+                        continue
+                    if src in col_set:
+                        active_renames[src] = dst
+                    elif dst not in col_set:
+                        raise ValueError(f"Input {key!r} column alias source {src!r} not found (target {dst!r} also absent)")
+                if not active_renames:
+                    return df
+                for src, dst in active_renames.items():
+                    if dst in col_set and dst not in active_renames:
+                        raise ValueError(f"Input {key!r} column alias collision: both {src!r} and {dst!r} exist")
+                renamed_columns = [active_renames.get(col, col) for col in columns]
+                if len(set(renamed_columns)) != len(renamed_columns):
+                    seen: set[str] = set()
+                    dups = [col for col in renamed_columns if col in seen or seen.add(col)]
+                    raise ValueError(f"Input {key!r} column alias collision: duplicate target {dups[0]!r}")
+                out = df.rename(columns=active_renames)
+                if "alteryx_schema" in df.attrs:
+                    out.attrs["alteryx_schema"] = [
+                        {**field, "name": active_renames.get(field["name"], field["name"])}
+                        for field in df.attrs["alteryx_schema"]
+                    ]
+                return out
+
+
             def read_input_table(config: dict, key: str, *, audit=None, tool_label: str = "") -> pd.DataFrame:
                 t0 = time.perf_counter()
                 entry = config["inputs"][key]
@@ -1231,6 +1266,8 @@ def render_io_utils_py(
                     recursive=entry.get("search_subdirs", False),
                     directory_order=entry.get("directory_order", False),
                 )
+                if aliases := entry.get("column_aliases"):
+                    df = _apply_column_aliases(df, aliases, key)
                 if audit is not None:
                     audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)
                 return df

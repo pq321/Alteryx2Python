@@ -96,6 +96,120 @@ def _annotation_name(node: NodeIR) -> str:
     return str(ann or "").strip()
 
 
+_GUARANTEED_BOOL_FUNCTIONS = frozenset({
+    "ISNULL",
+    "ISEMPTY",
+    "CONTAINS",
+    "STARTSWITH",
+    "REGEX_MATCH",
+})
+
+
+def _is_guaranteed_bool_expr(node) -> bool:
+    from alteryx2python.expressions.ast import (
+        BinaryExpression,
+        FunctionExpression,
+        LiteralExpression,
+        UnaryExpression,
+    )
+
+    if isinstance(node, LiteralExpression):
+        return isinstance(node.value, bool)
+    if isinstance(node, UnaryExpression):
+        return node.operator == "!"
+    if isinstance(node, BinaryExpression):
+        return node.operator in {"=", "==", "!=", ">", ">=", "<", "<=", "AND", "OR"}
+    if isinstance(node, FunctionExpression):
+        return node.name.upper() in _GUARANTEED_BOOL_FUNCTIONS
+    return False
+
+
+def _flatten_logical_chain(node, operator: str) -> list:
+    from alteryx2python.expressions.ast import BinaryExpression
+
+    if isinstance(node, BinaryExpression) and node.operator == operator:
+        return [*_flatten_logical_chain(node.left, operator), *_flatten_logical_chain(node.right, operator)]
+    return [node]
+
+
+def _conditional_branch_count(node) -> int:
+    from alteryx2python.expressions.ast import ConditionalExpression
+
+    if not isinstance(node, ConditionalExpression):
+        return 0
+    return 1 + _conditional_branch_count(node.true_value) + _conditional_branch_count(node.false_value)
+
+
+def _compact_select_field(field: dict[str, Any]) -> str | dict[str, Any]:
+    source = field["source"]
+    rename = field.get("rename", source)
+    dtype = field.get("dtype")
+    selected = bool(field.get("selected", True))
+    size = field.get("size")
+    forced = bool(field.get("forced", False))
+    if rename == source and dtype is None and selected and size is None and not forced:
+        return source
+    compact: dict[str, Any] = {"source": source}
+    if rename != source:
+        compact["rename"] = rename
+    if dtype is not None:
+        compact["dtype"] = dtype
+    if not selected:
+        compact["selected"] = False
+    if size is not None:
+        compact["size"] = size
+    if forced:
+        compact["forced"] = True
+    return compact
+
+
+def _compact_summarize_field(field: dict[str, Any]) -> dict[str, Any]:
+    action = field["action"]
+    compact: dict[str, Any] = {"field": field["field"], "action": action}
+    rename = field.get("rename")
+    if rename and rename != field["field"]:
+        compact["rename"] = rename
+    is_concat = action in {"Concat", "ConcatDistinct"}
+    for key, value in field.items():
+        if key in {"field", "action", "rename"}:
+            continue
+        if key in {"concat_start", "separator", "concat_end"}:
+            if is_concat and value != "":
+                compact[key] = value
+        elif value not in (None, "", False):
+            compact[key] = value
+    return compact
+
+
+def _format_list_assignment(var_name: str, items: list[Any], *, single_line_limit: int = 88) -> list[str]:
+    one_line = f"{var_name} = {items!r}"
+    if len(items) <= 1 and len(one_line) <= single_line_limit:
+        return [one_line]
+    return [f"{var_name} = [", *(f"    {item!r}," for item in items), "]"]
+
+
+def _format_import_statement(stmt: ast.stmt, indent: str = "") -> str:
+    if isinstance(stmt, ast.ImportFrom) and len(stmt.names) > 1:
+        unparsed = ast.unparse(stmt)
+        if len(indent) + len(unparsed) > 88:
+            dots = "." * stmt.level
+            module = stmt.module or ""
+            names = [
+                f"{alias.name} as {alias.asname}" if alias.asname else alias.name
+                for alias in stmt.names
+            ]
+            inner = "\n".join(f"{indent}    {name}," for name in names)
+            return f"{indent}from {dots}{module} import (\n{inner}\n{indent})"
+    if isinstance(stmt, ast.If):
+        parts = [f"{indent}if {ast.unparse(stmt.test)}:"]
+        parts.extend(_format_import_statement(item, indent + "    ") for item in stmt.body)
+        if stmt.orelse:
+            parts.append(f"{indent}else:")
+            parts.extend(_format_import_statement(item, indent + "    ") for item in stmt.orelse)
+        return "\n".join(parts)
+    return indent + ast.unparse(stmt)
+
+
 @dataclass
 class PackageArtifact:
     """Self-contained generated Python package files and sidecar metadata."""
@@ -215,6 +329,12 @@ class _SubgraphEmitter:
             add_nullable, arithmetic_operand, compare_values, divide, formula_truth, modulo,
         )
 
+        def truth_expr(node) -> str:
+            rendered = render(node)
+            if _is_guaranteed_bool_expr(node):
+                return rendered
+            return f"{self.linker.function(formula_truth)}({rendered})"
+
         def render(node) -> str:
             if isinstance(node, ParameterExpression):
                 return param_names.get(node.name, node.name)
@@ -231,10 +351,9 @@ class _SubgraphEmitter:
                         return f"row.get({node.name!r}, {static_consts[clean]!r})"
                 return f"{self.linker.function(resolve_record_field)}(row, {node.name!r})"
             if isinstance(node, ConditionalExpression):
-                truth = self.linker.function(formula_truth)
-                return f"({render(node.true_value)} if {truth}({render(node.condition)}) else {render(node.false_value)})"
+                return f"({render(node.true_value)} if {truth_expr(node.condition)} else {render(node.false_value)})"
             if isinstance(node, UnaryExpression) and node.operator == "!":
-                return f"(not {self.linker.function(formula_truth)}({render(node.operand)}))"
+                return f"(not {truth_expr(node.operand)})"
             if isinstance(node, UnaryExpression) and node.operator in {"-", "+"}:
                 return f"({node.operator}{self.linker.function(arithmetic_operand)}({render(node.operand)}))"
             if isinstance(node, FunctionExpression):
@@ -254,11 +373,11 @@ class _SubgraphEmitter:
                     arguments.append("boolean_sign=-1")
                 return f"{h_name}(" + ", ".join(arguments) + ")"
             if isinstance(node, BinaryExpression):
-                left, right = render(node.left), render(node.right)
                 op = node.operator
                 if op in {"AND", "OR"}:
-                    truth = self.linker.function(formula_truth)
-                    return f"({truth}({left}) {op.lower()} {truth}({right}))"
+                    clauses = [truth_expr(part) for part in _flatten_logical_chain(node, op)]
+                    return "(" + f" {op.lower()} ".join(clauses) + ")"
+                left, right = render(node.left), render(node.right)
                 if op == "+":
                     return f"{self.linker.function(add_nullable)}({left}, {right})"
                 if op == "%":
@@ -276,6 +395,98 @@ class _SubgraphEmitter:
             raise UnsupportedLowering(f"Unsupported expression AST: {type(node).__name__}")
 
         return render(expr)
+
+    def _scalar_conditional_helper(
+        self,
+        helper_name: str,
+        expr,
+        scalar_code: str,
+        param_names: dict[str, str],
+        static_consts: dict[str, Any],
+    ) -> list[str] | None:
+        """Emit a readable multi-branch if/elif/else helper for complex conditional formulas."""
+        from alteryx2python.expressions.ast import (
+            BinaryExpression,
+            ConditionalExpression,
+            FunctionExpression,
+            LiteralExpression,
+        )
+        from alteryx2python.expressions.functions import FUNCTION_REGISTRY
+        from alteryx2python.expressions.numeric import formula_truth
+
+        wrapper_fn: tuple[str, list[str], int] | None = None
+        target_cond = None
+        if isinstance(expr, ConditionalExpression):
+            if _conditional_branch_count(expr) >= 2 or len(scalar_code) > 120:
+                target_cond = expr
+        elif isinstance(expr, FunctionExpression) and len(scalar_code) > 120:
+            fn_up = expr.name.upper()
+            if fn_up not in {"FILEEXISTS", "DATETIMENOW", "DATETIMETODAY", "DATETIMESTART", "TOSTRING"}:
+                cond_indices = [i for i, arg in enumerate(expr.args) if isinstance(arg, ConditionalExpression)]
+                if len(cond_indices) == 1 and all(
+                    i == cond_indices[0] or isinstance(arg, LiteralExpression)
+                    for i, arg in enumerate(expr.args)
+                ):
+                    fn = FUNCTION_REGISTRY.get(fn_up)
+                    if fn is not None:
+                        idx = cond_indices[0]
+                        target_cond = expr.args[idx]
+                        rendered_args = [
+                            "value" if i == idx else expression_literal(arg.value)
+                            for i, arg in enumerate(expr.args)
+                        ]
+                        wrapper_fn = (self.linker.function(fn), rendered_args, idx)
+
+        if target_cond is None:
+            return None
+
+        def truth_code(cond_node) -> str:
+            rendered = self._scalar_expression(cond_node, param_names, static_consts)
+            if _is_guaranteed_bool_expr(cond_node):
+                return rendered
+            return f"{self.linker.function(formula_truth)}({rendered})"
+
+        def emit_cond_header(keyword: str, cond_node, indent: str) -> list[str]:
+            if isinstance(cond_node, BinaryExpression) and cond_node.operator in {"AND", "OR"}:
+                clauses = [truth_code(part) for part in _flatten_logical_chain(cond_node, cond_node.operator)]
+                op_word = cond_node.operator.lower()
+                single = f" {op_word} ".join(clauses)
+                if len(indent) + len(keyword) + 2 + len(single) <= 104:
+                    return [f"{indent}{keyword} {single}:"]
+                return [
+                    f"{indent}{keyword} (",
+                    f"{indent}    {clauses[0]}",
+                    *(f"{indent}    {op_word} {clause}" for clause in clauses[1:]),
+                    f"{indent}):",
+                ]
+            return [f"{indent}{keyword} {truth_code(cond_node)}:"]
+
+        def emit_branches(node, indent: str, assign_target: str | None) -> list[str]:
+            if not isinstance(node, ConditionalExpression):
+                rendered = self._scalar_expression(node, param_names, static_consts)
+                if assign_target:
+                    return [f"{indent}{assign_target} = {rendered}"]
+                return [f"{indent}return {rendered}"]
+            out_lines: list[str] = []
+            cur = node
+            keyword = "if"
+            while isinstance(cur, ConditionalExpression):
+                out_lines.extend(emit_cond_header(keyword, cur.condition, indent))
+                out_lines.extend(emit_branches(cur.true_value, indent + "    ", assign_target))
+                cur = cur.false_value
+                keyword = "elif"
+            out_lines.append(f"{indent}else:")
+            out_lines.extend(emit_branches(cur, indent + "    ", assign_target))
+            return out_lines
+
+        lines = [f"def {helper_name}(row):"]
+        if wrapper_fn is None:
+            lines.extend(emit_branches(target_cond, "    ", None))
+        else:
+            fn_name, rendered_args, _ = wrapper_fn
+            lines.extend(emit_branches(target_cond, "    ", "value"))
+            lines.append(f"    return {fn_name}({', '.join(rendered_args)})")
+        return lines
 
     def _collect_expr_params(self, expr, param_names: dict[str, str]) -> set[str]:
         from dataclasses import fields as dc_fields, is_dataclass
@@ -417,7 +628,6 @@ class _SubgraphEmitter:
 
             fields = _normalize_select_fields(cfg)
             kernel = self.linker.function(project_select)
-            fields_arg = repr(fields)
             lines = []
             if selection := node.metadata.get("select_parameter"):
                 from alteryx2python.runtime.app_config import select_field_states
@@ -428,10 +638,15 @@ class _SubgraphEmitter:
                 parse_states = self.linker.function(select_field_states)
                 lines = [
                     f"states = {parse_states}({param}, {choices!r})",
+                    *_format_list_assignment("base_fields", fields),
                     f"fields = [{{**field, 'selected': (field['source'] == '*Unknown' or field['source'] in {frame}.columns)"
-                    f" and states.get(field['source'], field['selected'])}} for field in {fields!r}]",
+                    " and states.get(field['source'], field['selected'])} for field in base_fields]",
                 ]
                 fields_arg = "fields"
+            else:
+                compact_fields = [_compact_select_field(field) for field in fields]
+                lines.extend(_format_list_assignment("select_fields", compact_fields))
+                fields_arg = "select_fields"
             explicit = {field["source"] for field in fields}
             unknown = any(field["source"] == "*Unknown" and field["selected"] for field in fields)
             out_kinds = {name: value for name, value in in_kinds.items() if unknown and name not in explicit}
@@ -450,6 +665,7 @@ class _SubgraphEmitter:
 
             lines = [f"out = {frame}.copy()"]
             out_kinds = dict(in_kinds)
+            used_calc_names: set[str] = set()
             for idx, f_entry in enumerate(cfg.get("formula_fields", [])):
                 if not f_entry.get("enabled", True):
                     continue
@@ -474,9 +690,25 @@ class _SubgraphEmitter:
                     k_tag = lowered.kind
                 else:
                     scalar_code = self._scalar_expression(parsed, param_names, static_consts)
-                    lines.append(
-                        f"out[{target_col!r}] = pd.Series([{scalar_code} for row in out.to_dict('records')], index=out.index, dtype=object)"
+                    base_helper = f"_calc_{_field_name(target_col)}"
+                    helper_name = base_helper
+                    suffix = 1
+                    while helper_name in used_calc_names:
+                        suffix += 1
+                        helper_name = f"{base_helper}_{suffix}"
+                    helper_lines = self._scalar_conditional_helper(
+                        helper_name, parsed, scalar_code, param_names, static_consts
                     )
+                    if helper_lines is not None:
+                        used_calc_names.add(helper_name)
+                        lines.extend(helper_lines)
+                        lines.append(
+                            f"out[{target_col!r}] = pd.Series([{helper_name}(row) for row in out.to_dict('records')], index=out.index, dtype=object)"
+                        )
+                    else:
+                        lines.append(
+                            f"out[{target_col!r}] = pd.Series([{scalar_code} for row in out.to_dict('records')], index=out.index, dtype=object)"
+                        )
                     k_tag = "any"
 
                 f_type = f_entry.get("type")
@@ -561,7 +793,12 @@ class _SubgraphEmitter:
                 if field["action"] not in SUMMARY_ACTIONS:
                     raise UnsupportedLowering(f"Unsupported Summarize action: {field['action']}")
             summarize = self.linker.function(summarize_frame)
-            return [f"return {summarize}({frame}, {fields!r}, {not self.amp_engine!r})"], imps, params_used, [], False, {}
+            compact_fields = [_compact_summarize_field(field) for field in fields]
+            lines = [
+                *_format_list_assignment("summarize_fields", compact_fields),
+                f"return {summarize}({frame}, summarize_fields, {not self.amp_engine!r})",
+            ]
+            return lines, imps, params_used, [], False, {}
 
         if kind == "Unique":
             u_fields = cfg.get("unique_fields")
@@ -1293,7 +1530,7 @@ class _SubgraphEmitter:
             return label, "Filter rows"
 
         if kind == "Summarize":
-            fields = cfg.get("fields", [])
+            fields = cfg.get("summarize_fields") or cfg.get("fields", [])
             groups = [str(f["field"]) for f in fields if f.get("action") == "GroupBy"]
             aggs = [f"{f.get('action')}({f.get('field')})" for f in fields if f.get("action") != "GroupBy"]
             grp_part = f" by [{', '.join(groups[:4])}]" if groups else ""
@@ -1313,7 +1550,11 @@ class _SubgraphEmitter:
             return label, f"Union streams ({cfg.get('mode', 'ByName')})"
 
         if kind == "Sort":
-            keys = [f"{f.get('field')} {str(f.get('order', 'Asc'))[:4]}" for f in cfg.get("fields", [])]
+            sort_specs = cfg.get("sort_fields") or cfg.get("fields", [])
+            keys = [
+                f"{f.get('field')} {'Desc' if str(f.get('order', 'Asc')).lower().startswith('desc') else 'Asc'}"
+                for f in sort_specs
+            ]
             return label, f"Sort by [{', '.join(keys[:4])}]"
 
         if kind == "Unique":
@@ -1819,7 +2060,7 @@ class _SubgraphEmitter:
                         continue
                 elif not statement.names:
                     continue
-                headers.append(ast.unparse(statement))
+                headers.append(_format_import_statement(statement))
         return "\n\n".join(headers) + ("\n\n\n" + body if body else "") + "\n"
 
     def _link_operations(self) -> dict[str, str]:
@@ -2048,7 +2289,12 @@ class _SubgraphEmitter:
             sig_parts.extend(kw_args)
         ret_ann = "pd.DataFrame" if len(op.output_vars) == 1 else ("tuple[" + ", ".join("pd.DataFrame" for _ in op.output_vars) + "]" if op.output_vars else "None")
         header = f"def {op.func_name}({', '.join(sig_parts)}) -> {ret_ann}:"
-        body = textwrap.indent("\n".join(op.body_lines), "    ")
+        doc_lines: list[str] = []
+        if op.audit_summary:
+            clean_doc = " ".join(op.audit_summary.splitlines()).replace("\\", "\\\\").replace('"""', "'''").strip()
+            if clean_doc:
+                doc_lines.append(f'"""{clean_doc}."""')
+        body = textwrap.indent("\n".join([*doc_lines, *op.body_lines]), "    ")
         return f"{header}\n{body}"
 
     def _render_fused_stage(self, group: list[_CompiledOp]) -> tuple[str, str, _CompiledOp]:
@@ -2063,6 +2309,26 @@ class _SubgraphEmitter:
         for step_idx, g in enumerate(group):
             step_arg = next(iter(g.arg_names.values()))
             lines = list(g.body_lines)
+            is_last = step_idx == len(group) - 1
+            preserved = False
+            if step_arg == current_var and lines:
+                if is_last:
+                    body_lines.extend(lines)
+                    preserved = True
+                elif lines[-1].startswith("return "):
+                    tail_ret = lines[-1][len("return "):].strip()
+                    try:
+                        tail_mod = ast.parse(f"def _t():\n    return {tail_ret}\n")
+                        if len(tail_mod.body[0].body) == 1 and isinstance(tail_mod.body[0].body[0], ast.Return):
+                            body_lines.extend(lines[:-1])
+                            if tail_ret != "df":
+                                body_lines.append(f"df = {tail_ret}")
+                            current_var = "df"
+                            preserved = True
+                    except SyntaxError:
+                        preserved = False
+            if preserved:
+                continue
             # Rename step's input variable to current_var cleanly via AST
             step_mod = ast.parse("def _tmp():\n" + textwrap.indent("\n".join(lines), "    "))
             fn_ast = step_mod.body[0]
@@ -2075,7 +2341,6 @@ class _SubgraphEmitter:
 
             fn_ast = _Rebind().visit(fn_ast)
             stmts = fn_ast.body
-            is_last = step_idx == len(group) - 1
             if not is_last:
                 # Replace trailing `return expr` with `df = expr`
                 ret_stmt = stmts[-1]
@@ -2097,10 +2362,15 @@ class _SubgraphEmitter:
             sig_parts.append("*")
             sig_parts.extend(kw_args)
         header = f"def {fn_name}({', '.join(sig_parts)}) -> pd.DataFrame:"
-        code = f"{header}\n" + textwrap.indent("\n".join(body_lines), "    ")
         fused_tools = "->".join(g.tool_type for g in group)
         fused_ids = ",".join(str(g.source_tool_id or g.node_id) for g in group)
         fused_summary = " -> ".join(g.audit_summary for g in group if g.audit_summary)
+        doc_lines: list[str] = []
+        if fused_summary:
+            clean_doc = " ".join(fused_summary.splitlines()).replace("\\", "\\\\").replace('"""', "'''").strip()
+            if clean_doc:
+                doc_lines.append(f'"""{clean_doc}."""')
+        code = f"{header}\n" + textwrap.indent("\n".join([*doc_lines, *body_lines]), "    ")
         combined = _CompiledOp(
             node_id=last.node_id,
             source_tool_id=last.source_tool_id,
@@ -2130,10 +2400,19 @@ class _SubgraphEmitter:
             call_expr = f"run_stage({op.func_name}{arg_tail})"
         lhs = ", ".join(op.output_vars)
         stmt = f"{lhs} = {call_expr}" if lhs else call_expr
+        indent = "        " if op.guards else "    "
+        if len(op.output_vars) > 1 and len(indent) + len(stmt) > 110:
+            call_lines = [
+                f"{indent}(",
+                *(f"{indent}    {var}," for var in op.output_vars),
+                f"{indent}) = {call_expr}",
+            ]
+        else:
+            call_lines = [f"{indent}{stmt}"]
         traces = self._trace_lines(op.node_id, op.output_anchors, op.output_vars)
         if not op.guards:
-            return [f"    {stmt}", *traces]
-        lines = [f"    if {' and '.join(op.guards)}:", f"        {stmt}"]
+            return [*call_lines, *traces]
+        lines = [f"    if {' and '.join(op.guards)}:", *call_lines]
         lines.extend("    " + line for line in traces)
         if op.output_vars or not self.is_macro:
             lines.append("    else:")
@@ -2380,7 +2659,7 @@ class ModularPackageGenerator:
             "artifact_kind": "package",
             "entrypoint": "pipeline.py",
             "cli_entrypoint": "cli.py",
-            "config_file": "config.yaml",
+            "config_file": "config.toml",
             "transforms_file": "transforms.py",
             "workflow_id": original.workflow_id,
             "source_sha256": original.source_hash,

@@ -94,16 +94,19 @@ def read_structured_file(path, kind, limit):
 
 
 def write_structured_file(path, frame, kind):
-    from tempfile import TemporaryDirectory
+    from uuid import uuid4
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as temporary:
-        scratch = path.__class__(temporary) / path.name
+    # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
+    scratch = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
+    try:
         if kind == "json":
             _write_json_records(scratch, frame)
         else:
             frame.to_parquet(scratch, engine="pyarrow", index=False)
         scratch.replace(path)
+    finally:
+        scratch.unlink(missing_ok=True)
 
 
 def _write_json_records(path, frame):

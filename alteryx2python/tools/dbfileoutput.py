@@ -206,7 +206,7 @@ def _convert_excel_temporal_columns(frame):
 def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
     """Write a new workbook, returning false when it needs the general serializer."""
     from datetime import date, datetime, time, timedelta
-    from tempfile import TemporaryDirectory
+    from uuid import uuid4
     from xml.sax.saxutils import quoteattr
     from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -319,38 +319,40 @@ def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
                 chunk.extend((prefix, number, cell_xml(value)))
         chunk.append("</row>")
 
+    # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
+    scratch = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
     try:
-        with TemporaryDirectory(dir=path.parent) as temporary:
-            scratch = Path(temporary) / path.name
-            with ZipFile(scratch, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
-                for name, xml in parts.items():
-                    # Stable ZIP timestamps let compare share a digest between identical target files.
-                    archive.writestr(ZipInfo(name), xml, compress_type=ZIP_DEFLATED, compresslevel=1)
-                with archive.open("xl/worksheets/sheet1.xml", "w") as stream:
-                    chunk = [f'<worksheet xmlns="{main}"><sheetData>']
-                    if header and prefixes:
-                        append_row(frame.columns, 1)
-                    columns = [
-                        series.astype(object).where(series.notna(), None).tolist()
-                        for _, series in frame.items()
-                    ]
-                    for index, row in enumerate(zip(*columns), 1 + int(header)):
-                        append_row(row, index)
-                        if len(chunk) >= 24_000:
-                            stream.write("".join(chunk).encode("utf-8"))
-                            chunk.clear()
-                    chunk.append("</sheetData></worksheet>")
-                    stream.write("".join(chunk).encode("utf-8"))
-            scratch.replace(path)
+        with ZipFile(scratch, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+            for name, xml in parts.items():
+                # Stable ZIP timestamps let compare share a digest between identical target files.
+                archive.writestr(ZipInfo(name), xml, compress_type=ZIP_DEFLATED, compresslevel=1)
+            with archive.open("xl/worksheets/sheet1.xml", "w") as stream:
+                chunk = [f'<worksheet xmlns="{main}"><sheetData>']
+                if header and prefixes:
+                    append_row(frame.columns, 1)
+                columns = [
+                    series.astype(object).where(series.notna(), None).tolist()
+                    for _, series in frame.items()
+                ]
+                for index, row in enumerate(zip(*columns), 1 + int(header)):
+                    append_row(row, index)
+                    if len(chunk) >= 24_000:
+                        stream.write("".join(chunk).encode("utf-8"))
+                        chunk.clear()
+                chunk.append("</sheetData></worksheet>")
+                stream.write("".join(chunk).encode("utf-8"))
+        scratch.replace(path)
     except _BulkExcelUnsupported:
         return False
+    finally:
+        scratch.unlink(missing_ok=True)
     return True
 
 
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
                mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
                native_integer_style=False):
-    from tempfile import TemporaryDirectory
+    from uuid import uuid4
     from zipfile import ZipFile
 
     from openpyxl import Workbook, load_workbook
@@ -464,11 +466,14 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                         cell.data_type = cell_type
                     if native_integer_style and type(value) is int and cell.number_format == "General":
                         cell.number_format = "0"
-        with TemporaryDirectory(dir=path.parent) as temporary:
-            scratch = path.__class__(temporary) / path.name
+        # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
+        token = uuid4().hex
+        scratch = path.with_name(f".{path.stem}.{token}.tmp{path.suffix}")
+        converted = None
+        try:
             book.save(scratch)
             if macro_enabled and not keep_vba:
-                converted = scratch.with_name("enabled.xlsm")
+                converted = path.with_name(f".{path.stem}.{token}.enabled.xlsm")
                 with ZipFile(scratch) as original, ZipFile(converted, "w") as archive:
                     for member in original.infolist():
                         content = original.read(member)
@@ -478,8 +483,13 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                                 b"application/vnd.ms-excel.sheet.macroEnabled.main+xml",
                             )
                         archive.writestr(member, content)
+                scratch.unlink(missing_ok=True)
                 scratch = converted
             scratch.replace(path)
+        finally:
+            scratch.unlink(missing_ok=True)
+            if converted is not None and converted != scratch:
+                converted.unlink(missing_ok=True)
     finally:
         book.close()
         if keep_vba:
