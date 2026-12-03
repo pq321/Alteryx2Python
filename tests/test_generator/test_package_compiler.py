@@ -621,11 +621,12 @@ def test_generated_batch_uses_declared_output_mode(tmp_path, monkeypatch, mode):
     module = importlib.import_module(f"{package.name}.macros.{macro_file.stem}")
     run = next(value for name, value in vars(module).items() if name.startswith("run_") and name.endswith("_batch"))
 
+    empty = run(pd.DataFrame({"control": []}), pd.DataFrame({"x": [2]}))
+    assert list(empty) == ["x", "y"] and empty.empty
+
     # Vary the schema returned by different batch invocations.
     batches = iter([{"Output": pd.DataFrame({"left": [1]})}, {"Output": pd.DataFrame({"right": [2]})}])
     monkeypatch.setattr(module, "_run_macro_body", lambda *args: next(batches))
-    with pytest.raises(ValueError, match="declared output schema"):
-        run(pd.DataFrame({"control": []}), pd.DataFrame())
     controls = pd.DataFrame({"control": [1, 2]})
     if mode == "AllSame":
         with pytest.raises(ValueError, match="different field layouts"):

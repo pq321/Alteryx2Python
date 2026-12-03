@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -103,7 +104,7 @@ def execute_static_macro(
         )
     runs = []
 
-    def once(bound_inputs, answers):
+    def once(bound_inputs, answers, *, schema_probe=False):
         macro = prepare_workflow(
             XmlWorkflowParser().parse_xml(embedded[str(path)], path)
             if str(path) in embedded
@@ -140,22 +141,26 @@ def execute_static_macro(
         ]
         child_runtime = dict(context.runtime_config or {})
         child_runtime.pop('constants', None)
+        if schema_probe:
+            child_runtime.update(_workflow_audit=True)
+            child_runtime.pop("capture_output_dir", None)
+            child_runtime.pop("delivery_profile", None)
         if child_runtime.get('_workflow_audit'):
             child_runtime['_audit_messages_exposed'] = config.get('_audit_messages_exposed', False)
-        child = context.macro_context(
-            {
-                **child_runtime,
-                "macro_stack": [*stack, str(path)],
-            },
-            str(config.get("node_id", "unknown")),
-            len(runs) + 1,
+        child_runtime["macro_stack"] = [*stack, str(path)]
+        child = (
+            WorkflowContext(runtime_config=child_runtime) if schema_probe
+            else context.macro_context(child_runtime, str(config.get("node_id", "unknown")), len(runs) + 1)
         )
         try:
-            result = run_workflow_graph(macro, child, initial_inputs=initial)
+            result = run_workflow_graph(
+                macro, child, initial_inputs=initial, target_node_ids=set(outputs) if schema_probe else None
+            )
         finally:
-            context.warnings.extend(child.warnings)
-            context.errors.extend(child.errors)
-            if child_runtime.get('_workflow_audit'):
+            if not schema_probe:
+                context.warnings.extend(child.warnings)
+                context.errors.extend(child.errors)
+            if not schema_probe and child_runtime.get('_workflow_audit'):
                 call = str(config.get('node_id', 'unknown'))
                 context.diagnostics.extend({**entry, 'macro_call_path': [call, *entry.get('macro_call_path', ())]}
                                            for entry in child.diagnostics if entry.get('kind') == 'audit_gap')
@@ -163,7 +168,8 @@ def execute_static_macro(
                                             'node_id': trace.node_id, 'tool_type': trace.tool_type,
                                             'status': trace.status, 'message': trace.config.get('error_message', trace.config.get('reason'))}
                                            for trace in child.traces if trace.status in {'failed', 'blocked'})
-        runs.append(result.execution_order)
+        if not schema_probe:
+            runs.append(result.execution_order)
         if child_runtime.get('_workflow_audit') and any(node_id not in result.node_results for node_id in outputs):
             raise ToolUnavailableError(f'Macro output depends on an incomplete branch: {path.name}')
         mapped = {
@@ -201,38 +207,41 @@ def execute_static_macro(
                 field = config.get("control_field", field)
                 if field is None and len(control_frame.columns) == 1:
                     field = control_frame.columns[0]
-            if field not in control_frame:
+            if len(control_frame) and field not in control_frame:
                 raise ValueError(f"Batch macro requires a valid control field for {control.name}")
             control_fields[control.name] = field
         data = {key: value for key, value in inputs.items() if key != control_anchor}
         collected = {}
-        selected = control_frame[list(control_fields.values())]
+        selected = control_frame[list(control_fields.values())] if len(control_frame) else control_frame
         for row in selected.itertuples(index=False, name=None):
             result = once(data, {**values, **dict(zip(control_fields, row))})
             for name, frame in result.items():
                 collected.setdefault(name, []).append(frame)
-        if not collected:
+        mode = normalize_batch_output_mode(batch.findtext("OutputMode", "AllSame"))
+        if mode not in {"AllSame", "AutoByName", "AutoByPosition"}:
+            raise ToolUnavailableError(f"Unsupported batch output mode: {mode}")
+        if collected:
+            mapped = {name: concat_batch_frames(frames, mode) for name, frames in collected.items()}
+        else:
+            schemas = {}
             for element in root.iter("Node"):
                 gui = element.find("GuiSettings")
                 if gui is None or "MacroOutput" not in gui.get("Plugin", ""):
                     continue
                 fields = element.findall("Properties/MetaInfo/RecordInfo/Field")
-                if not fields:
-                    raise ToolUnavailableError(
-                        "Empty batch control needs an independently declared output schema"
-                    )
-                name = element.findtext("Properties/Configuration/Name", "Output")
-                frame = pd.DataFrame(columns=[field.get("name") for field in fields])
-                frame.attrs["alteryx_schema"] = [dict(field.attrib) for field in fields]
-                collected[name] = [frame]
-            if not collected:
+                name = element.findtext("Properties/Configuration/Name") or "Output"
+                schemas[name] = [dict(field.attrib) for field in fields if field.get("name")]
+            if not schemas:
                 raise ToolUnavailableError(
                     "Empty batch has no declared output boundaries"
                 )
-        mode = normalize_batch_output_mode(batch.findtext("OutputMode", "AllSame"))
-        if mode not in {"AllSame", "AutoByName", "AutoByPosition"}:
-            raise ToolUnavailableError(f"Unsupported batch output mode: {mode}")
-        mapped = {name: concat_batch_frames(frames, mode) for name, frames in collected.items()}
+            mapped = empty_batch_outputs(
+                {name: [field["name"] for field in fields] for name, fields in schemas.items()},
+                lambda: once({name: frame.iloc[:0].copy() for name, frame in data.items()}, values, schema_probe=True),
+            )
+            for name, fields in schemas.items():
+                if fields:
+                    mapped[name].attrs["alteryx_schema"] = fields
     elif iterative is not None:
         input_name, output_name = (
             iterative.findtext("Input"),
@@ -297,3 +306,18 @@ def concat_batch_frames(frames, mode):
             raise ValueError("Batch position outputs have different column counts")
         frames = [frame.set_axis(columns, axis=1) for frame in frames]
     return pd.concat(frames, ignore_index=True, sort=False)
+
+
+def empty_batch_outputs(output_columns, probe):
+    """Use saved columns and probe undeclared outputs once with empty inputs."""
+    inferred = {}
+    if any(not columns for columns in output_columns.values()):
+        try:
+            inferred = probe()
+        except Exception:
+            logging.getLogger(__name__).debug("Batch output schema probe failed", exc_info=True)
+    return {
+        name: inferred[name].iloc[:0].copy()
+        if not columns and name in inferred else pd.DataFrame(columns=columns)
+        for name, columns in output_columns.items()
+    }

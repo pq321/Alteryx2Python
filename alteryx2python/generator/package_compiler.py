@@ -303,7 +303,6 @@ class _SubgraphEmitter:
         self.pipeline_imports: set[str] = {"from __future__ import annotations", "import pandas as pd"}
         self.stage_defs: list[tuple[str, list[str], str]] = []  # (func_name, source_node_ids, code)
         self.stage_audit: dict[str, tuple[str, str]] = {}
-        self.has_messages = False
         self.needs_commands = False
         self.needs_render_html = False
         self.needs_render_xlsx = False
@@ -657,7 +656,10 @@ class _SubgraphEmitter:
                     out_kinds[field["rename"]] = _declared_field_kind(dtype) if dtype else in_kinds.get(source, "any")
             order_changed = cfg.get("order_changed")
             expected = _expected_output_columns(cfg.get("expected_output_schema"))
-            lines.append(f"return {kernel}({frame}, {fields_arg}, {order_changed!r}, {expected!r}, semantics={self.semantics!r})")
+            lines.append(
+                f"return {kernel}({frame}, {fields_arg}, order_changed={order_changed!r}, "
+                f"saved_columns={expected!r}, semantics={self.semantics!r})"
+            )
             return lines, imps, params_used, [], not selection, out_kinds
 
         if kind == "Formula":
@@ -1287,7 +1289,6 @@ class _SubgraphEmitter:
             return [f"return {h_log}({node.node_id!r}, {active})"], imps, params_used, [], False, {}
 
         if kind == "Message":
-            self.has_messages = True
             when = (cfg.get("when") or "First").lower()
             severity = (cfg.get("type") or "Message").lower()
             if frame is None or when not in {"first", "last", "filter", "all"} or severity not in {"message", "warning", "error", "errorstop"}:
@@ -1583,7 +1584,7 @@ class _SubgraphEmitter:
                 f"{f.get('field')} {'Desc' if str(f.get('order', 'Asc')).lower().startswith('desc') else 'Asc'}"
                 for f in sort_specs
             ]
-            return label, f"Sort by [{', '.join(keys[:4])}]"
+            return label, f"Sort by [{', '.join(keys[:6])}]"
 
         if kind == "Unique":
             return label, f"Deduplicate on {cfg.get('unique_fields', [])}"
@@ -2643,7 +2644,7 @@ class ModularPackageGenerator:
             "transforms.py": emitter.transforms_source,
             "canonical.ir.json": json.dumps(emitter.canonical_plan.to_dict(), indent=2, ensure_ascii=False) + "\n",
             "runner.py": emitter.runner_source,
-            "cli.py": render_cli_py(config_spec, has_messages=emitter.has_messages),
+            "cli.py": render_cli_py(config_spec),
             "io_utils.py": render_io_utils_py(
                 config_spec,
                 needs_excel_in=emitter.needs_excel_in,
@@ -2806,9 +2807,10 @@ class ModularPackageGenerator:
             semantics=semantics,
         )
         if spec.kind == "batch":
-            from alteryx2python.tools.macro_engine import concat_batch_frames
+            from alteryx2python.tools.macro_engine import concat_batch_frames, empty_batch_outputs
 
             concat_batch = helper_linker.function(concat_batch_frames)
+            empty_batch = helper_linker.function(empty_batch_outputs)
         body_py, _ = sub_emitter.compile_pipeline()
         all_outs = list(spec.output_anchors)
         if spec.kind == "iterative" and spec.iteration_output and spec.iteration_output not in all_outs:
@@ -2817,11 +2819,28 @@ class ModularPackageGenerator:
 
         in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors]
         if spec.kind == "batch":
+            from alteryx2python.tools.select import _expected_output_columns
+
             control_parameters = {name: sub_cfg.python_param_names[name] for name in spec.control_parameters}
+            output_columns = {name: spec.output_columns.get(name, []) for name in all_outs}
+            for node in spec.workflow.nodes:
+                if node.tool_type != "MacroOutput":
+                    continue
+                name = node.config.get("normalized", node.config).get("name") or "Output"
+                schema = node.expected_output_schema
+                columns = _expected_output_columns(schema) or _expected_output_columns(schema.get("Input"))
+                if name in output_columns and columns:
+                    output_columns[name] = columns
+            empty_inputs = ", ".join(f"{arg}.iloc[:0].copy()" for arg in in_args)
             loop_fn = textwrap.dedent(
                 f'''
 
                 def run_{spec.macro_key}_batch(control_df: pd.DataFrame, {", ".join(f"{a}: pd.DataFrame" for a in in_args)}, *, control_field=None, control_fields=None):
+                    if len(control_df) == 0:
+                        cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": {sub_cfg.parameters!r}, "runtime": {{}}}}
+                        empty = {empty_batch}({output_columns!r}, lambda: _run_macro_body(cfg, {empty_inputs}))
+                        results = list(empty.values())
+                        return results[0] if len(results) == 1 else tuple(results)
                     parameters = {control_parameters!r}
                     if control_fields is None:
                         if len(parameters) != 1:
@@ -2838,14 +2857,7 @@ class ModularPackageGenerator:
                         step_out = _run_macro_body(cfg, {", ".join(in_args)})
                         for name in {spec.output_anchors!r}:
                             collected[name].append(step_out[name])
-                    results = []
-                    for name, frames in collected.items():
-                        if not frames:
-                            columns = {spec.output_columns!r}.get(name)
-                            if not columns:
-                                raise ValueError("Empty batch control needs an independently declared output schema")
-                            frames = [pd.DataFrame(columns=columns)]
-                        results.append({concat_batch}(frames, {spec.output_mode!r}))
+                    results = [{concat_batch}(frames, {spec.output_mode!r}) for frames in collected.values()]
                     return results[0] if len(results) == 1 else tuple(results)
                 '''
             )

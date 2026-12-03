@@ -278,6 +278,8 @@ def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
         return f'" t="inlineStr"><is><t{space}>{escape_text(value)}</t></is></c>'
 
     def cell_xml(value):
+        if hasattr(value, "item") and not isinstance(value, (bytes, bytearray, str, dict)):
+            value = value.item()
         kind = type(value)
         if kind is str:
             return inline(value.replace("\r\n", "\n")[:32767])
@@ -367,6 +369,8 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     frame = _convert_excel_temporal_columns(frame)
 
     def prepare_cell(value):
+        if hasattr(value, "item") and not isinstance(value, (bytes, bytearray, str, dict)):
+            value = value.item()
         if isinstance(value, _ExcelError):
             return str(value), "e"
         if isinstance(value, str):
@@ -386,7 +390,7 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     def stream_row(page, row):
         for value in row:
             prepared, cell_type = prepare_cell(value)
-            integer_style = native_integer_style and type(value) is int
+            integer_style = native_integer_style and type(prepared) is int
             if cell_type or integer_style:
                 cell = WriteOnlyCell(page, value=prepared)
                 if cell_type:
@@ -464,7 +468,7 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                     cell = page.cell(row_index, col_index, prepared)
                     if cell_type:
                         cell.data_type = cell_type
-                    if native_integer_style and type(value) is int and cell.number_format == "General":
+                    if native_integer_style and type(prepared) is int and cell.number_format == "General":
                         cell.number_format = "0"
         # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
         token = uuid4().hex

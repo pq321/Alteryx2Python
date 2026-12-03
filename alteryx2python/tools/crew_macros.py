@@ -86,7 +86,13 @@ def parse_ensure_fields(raw):
             fields.append(name)
 
     for value in values:
-        payload = text(value, attributes(value).get("value", "")).strip()
+        attrs = attributes(value)
+        name = " ".join(attrs.get("name", "").split()).casefold()
+        if name not in {"", "fields", "field names", "fieldnames", "field list", "fieldlist"} and not re.fullmatch(
+            r"text\s*box(?:\s*\(\d+\))?", name
+        ):
+            continue
+        payload = text(value, attrs.get("value", "")).strip()
         if payload.startswith("<"):
             for node in ET.fromstring("<Fields>" + payload + "</Fields>").iter():
                 collect_entries(node)

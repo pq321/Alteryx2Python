@@ -589,7 +589,15 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
 
             def format(self, record: logging.LogRecord) -> str:
                 payload = getattr(record, "audit_payload", None)
-                if self.fmt_mode == "jsonl" and isinstance(payload, dict):
+                if self.fmt_mode == "jsonl":
+                    if payload is None:
+                        payload = {
+                            "kind": "log",
+                            "logger": record.name,
+                            "level": record.levelname,
+                            "message": record.getMessage(),
+                            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+                        }
                     return json.dumps(payload, ensure_ascii=False, default=str)
                 ts = datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S")
                 return f"[{ts}] {record.levelname:<5} {record.getMessage()}"
@@ -615,6 +623,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                 norm_level = str(level or "INFO").strip().upper()
                 self.enabled = bool(enabled) and norm_level != "OFF"
                 self._handlers: list[logging.Handler] = []
+                self._workflow_loggers: list[tuple[logging.Logger, int, bool]] = []
                 self._logger = logging.getLogger(f"pipeline.audit.{self.run_id}" + (f".{scope}" if scope else ""))
                 self._logger.propagate = False
                 self._logger.handlers.clear()
@@ -640,6 +649,14 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                         self._logger.addHandler(file_handler)
                         self._handlers.append(file_handler)
 
+                    for name in ("workflow.python", "workflow.message"):
+                        logger = logging.getLogger(name)
+                        self._workflow_loggers.append((logger, logger.level, logger.propagate))
+                        logger.setLevel(py_level)
+                        logger.propagate = False
+                        for handler in self._handlers:
+                            logger.addHandler(handler)
+
             def _emit(self, py_level: int, text_msg: str, payload: dict) -> None:
                 self.records.append(payload)
                 if self.enabled:
@@ -647,6 +664,12 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                     self._logger.log(py_level, prefix + text_msg, extra={"audit_payload": payload})
 
             def close(self) -> None:
+                for logger, level, propagate in self._workflow_loggers:
+                    for handler in self._handlers:
+                        logger.removeHandler(handler)
+                    logger.setLevel(level)
+                    logger.propagate = propagate
+                self._workflow_loggers.clear()
                 for handler in list(self._handlers):
                     self._logger.removeHandler(handler)
                     try:
@@ -711,14 +734,19 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                 )
 
             def run_stage(self, func, /, *args, **kwargs):
-                name = func.__name__
-                label, description = _STAGE_AUDIT[name]
+                name, label, description = self._stage_metadata(func)
                 return self.run_step(name, label, description, func, *args, **kwargs)
 
             def skip_stage(self, func):
-                name = func.__name__
-                label, description = _STAGE_AUDIT[name]
+                name, label, description = self._stage_metadata(func)
                 self.skip_step(name, label, description)
+
+            @staticmethod
+            def _stage_metadata(func):
+                name = func.__name__
+                doc = (func.__doc__ or "").strip()
+                label, description = _STAGE_AUDIT.get(name, ("CustomStage", (doc or name).splitlines()[0]))
+                return name, label, description
 
             def run_step(self, step_name: str, tool_label: str, description: str, func, /, *args, **kwargs):
                 self._step_counter += 1
@@ -1271,12 +1299,24 @@ def render_io_utils_py(
                 t0 = time.perf_counter()
                 entry = config["inputs"][key]
                 path = resolve_input_path(config, entry)
-                df = __READ_FILES__(
-                    path, _read_input_file, entry=entry,
-                    name_mode=entry.get("filename_mode", "none"),
-                    recursive=entry.get("search_subdirs", False),
-                    directory_order=entry.get("directory_order", False),
-                )
+                try:
+                    df = __READ_FILES__(
+                        path, _read_input_file, entry=entry,
+                        name_mode=entry.get("filename_mode", "none"),
+                        recursive=entry.get("search_subdirs", False),
+                        directory_order=entry.get("directory_order", False),
+                    )
+                except FileNotFoundError as exc:
+                    input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
+                    relative = Path(entry["path"])
+                    if (not relative.anchor and len(relative.parts) > 1
+                            and Path(relative.parts[0]) == Path(input_dir.name)
+                            and path == (input_dir / relative).resolve()):
+                        raise FileNotFoundError(
+                            f"{exc}. Pass {str(input_dir.parent)!r} as --input-dir "
+                            f"or update the path for {key!r} in config.toml."
+                        ) from exc
+                    raise
                 if aliases := entry.get("column_aliases"):
                     df = _apply_column_aliases(df, aliases, key)
                 if audit is not None:
@@ -1765,7 +1805,7 @@ def render_io_utils_py(
     return rendered
 
 
-def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
+def render_cli_py(spec: ConfigSpec) -> str:
     """Emit cli.py supporting both `python -m <pkg>` and `python <pkg>/cli.py`."""
     has_events = bool(spec.events)
     has_log = any(e.get("kind") == "logging" for e in spec.events)
@@ -1774,12 +1814,11 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
         "from __future__ import annotations",
         "import argparse",
         "from datetime import date",
+        "from difflib import get_close_matches",
         "import math",
         "from pathlib import Path",
         "import sys",
     ]
-    if has_messages:
-        imports.append("import logging")
 
     bootstrap = textwrap.dedent(
         '''
@@ -1822,7 +1861,8 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
             return updated
 
 
-        def validate_parameters(parameters: dict) -> dict:
+        def validate_parameters(parameters: dict, *, defaults: dict | None = None) -> dict:
+            defaults = parameters if defaults is None else defaults
             cleaned = dict(parameters)
             for key, meta in PARAMETER_SCHEMA.items():
                 val = cleaned.get(key)
@@ -1835,7 +1875,8 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
                     val = float(val)
                     if not math.isfinite(val):
                         raise ValueError(f"Invalid numeric parameter: {{key}}")
-                    val = int(val) if val.is_integer() else val
+                    if not isinstance(defaults.get(key), float) and val.is_integer():
+                        val = int(val)
                     if meta.get("minimum") is not None and val < meta["minimum"]:
                         raise ValueError(f"Parameter {{key}} below minimum {{meta['minimum']}}")
                     if meta.get("maximum") is not None and val > meta["maximum"]:
@@ -1890,25 +1931,6 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
 
     arg_lines.extend([
         "    args = parser.parse_args(argv)",
-        "    param_overrides: dict = {}",
-        "    for item in args.overrides:",
-        '        k, sep, v = item.partition("=")',
-        "        if not sep:",
-        '            raise ValueError(f"Expected KEY=VALUE for --set, got {item!r}")',
-        "        param_overrides[k.strip()] = v",
-    ])
-    for py_name in spec.parameters:
-        flag = "--" + py_name.replace("_", "-")
-        if flag in reserved_flags:
-            continue
-        arg_lines.append(f'    if hasattr(args, "param__{py_name}"):')
-        arg_lines.append(f'        param_overrides[{py_name!r}] = getattr(args, "param__{py_name}")')
-    if "__as_of__" in spec.python_param_names:
-        as_of_py = spec.python_param_names["__as_of__"]
-        arg_lines.append("    if args.as_of is not None:")
-        arg_lines.append(f"        param_overrides[{as_of_py!r}] = args.as_of")
-
-    arg_lines.extend([
         "    runtime_overrides: dict = {}",
         "    if args.allow_command:",
         '        runtime_overrides["allowed_commands"] = list(args.allow_command)',
@@ -1927,8 +1949,6 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
         "    if args.audit_log is not None:",
         '        logging_overrides["file"] = str(args.audit_log.resolve())',
         "    merged_overrides: dict = {}",
-        "    if param_overrides:",
-        '        merged_overrides["parameters"] = param_overrides',
         "    if runtime_overrides:",
         '        merged_overrides["runtime"] = runtime_overrides',
         "    if logging_overrides:",
@@ -1940,12 +1960,35 @@ def render_cli_py(spec: ConfigSpec, *, has_messages: bool = False) -> str:
         "        output_dir=args.output_dir,",
         "        use_workflow_output_paths=args.use_workflow_output_paths,",
         "    )",
-        "    if args.interactive:",
-        '        config["parameters"] = _prompt_interactive(config.get("parameters", {}))',
-        '    config["parameters"] = validate_parameters(config.get("parameters", {}))',
+        '    defaults = config.get("parameters", {})',
+        "    parameters = dict(defaults)",
+        "    for item in args.overrides:",
+        '        key, sep, value = item.partition("=")',
+        "        if not sep:",
+        '            raise ValueError(f"Expected KEY=VALUE for --set, got {item!r}")',
+        "        key = key.strip()",
+        "        if key not in defaults:",
+        "            matches = get_close_matches(key, sorted(defaults), n=1)",
+        '            valid = ", ".join(sorted(defaults)) or "(none)"',
+        '            hint = f" Did you mean {matches[0]!r}?" if matches else ""',
+        '            raise ValueError(f"Unknown --set parameter {key!r}. Valid parameters: {valid}.{hint}")',
+        "        parameters[key] = value",
     ])
-    if has_messages:
-        arg_lines.append("    logging.basicConfig(level=logging.INFO)")
+    for py_name in spec.parameters:
+        flag = "--" + py_name.replace("_", "-")
+        if flag in reserved_flags:
+            continue
+        arg_lines.append(f'    if hasattr(args, "param__{py_name}"):')
+        arg_lines.append(f'        parameters[{py_name!r}] = getattr(args, "param__{py_name}")')
+    if "__as_of__" in spec.python_param_names:
+        as_of_py = spec.python_param_names["__as_of__"]
+        arg_lines.append("    if args.as_of is not None:")
+        arg_lines.append(f"        parameters[{as_of_py!r}] = args.as_of")
+    arg_lines.extend([
+        "    if args.interactive:",
+        '        parameters = _prompt_interactive(parameters)',
+        '    config["parameters"] = validate_parameters(parameters, defaults=defaults)',
+    ])
     if has_log:
         arg_lines.append("    configure_workflow_logging(args.workflow_log, args.workflow_log_columns)")
     if has_events:

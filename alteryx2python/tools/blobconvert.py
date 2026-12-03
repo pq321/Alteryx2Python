@@ -21,11 +21,20 @@ def _input_frame(inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
 
 
 def _encoding(code_page: str) -> str:
+    code_page = code_page.strip()
     normalized = code_page.upper()
     if normalized == "UTF16":
         return "utf-16"
     if normalized in {"UTF8", "UTF-8", ""}:
         return "utf-8"
+    if code_page.isascii() and code_page.isdecimal():
+        return {
+            "65001": "utf-8",
+            "1200": "utf-16-le",
+            "1201": "utf-16-be",
+            "28591": "latin-1",
+            "20127": "ascii",
+        }.get(code_page, f"cp{code_page}")
     return code_page
 
 
