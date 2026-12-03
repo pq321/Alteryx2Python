@@ -17,6 +17,8 @@ from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.generator.source_linker import SourceLinker, UnsupportedLowering, strip_annotations, RemoveTracing, simplify_template
 from alteryx2python.generator.vectorized_lowering import expression_literal
 from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
+from alteryx2python.tools.crew_macros import BARRIER_TYPES, barrier_routes, ensure_fields, ordered_anchors
+from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
 
 
 TEMPLATE_VERSION = 'readable-python/2.2.0'
@@ -34,7 +36,7 @@ SPECIAL_TEMPLATES = frozenset({'Formula', 'Filter', 'BlockUntilDone', 'ToolConta
     'TextBox', 'HtmlBox', 'BrowseV2', 'Message', 'RunCommand', 'Email', 'PortfolioComposerText',
     'PortfolioComposerTable', 'PortfolioComposerLayout', 'PortfolioComposerRender',
     'MacroBoundaryInput', 'MacroOutput', 'MacroResult', 'ControlContainer', 'JupyterCode',
-    'WaitASecond', 'WaitSeconds', 'CReWWaitASecond'})
+    'WaitASecond', 'WaitSeconds', 'CReWWaitASecond', 'CReWEnsureFields', 'FrequencyTable'} | BARRIER_TYPES)
 
 
 def identifier(value):
@@ -359,7 +361,7 @@ class ReadablePythonGenerator:
                     attrs = value.get('attributes', value.get('@attributes', {}))
                     if attrs.get('name'):
                         answers[attrs['name']] = value.get('text', value.get('#text', ''))
-            child = prepare_workflow(XmlWorkflowParser().parse_xml(xml, path), answers)
+            child = prepare_workflow(XmlWorkflowParser().parse_xml(xml, path), answers, static=True)
             from alteryx2python.runtime.variables import bind_workflow_variables
             child = bind_workflow_variables(child)
             child.metadata['embedded_macros'] = embedded
@@ -570,6 +572,23 @@ class ReadablePythonGenerator:
             return [*lines, f'return {frame}.loc[mask].copy(), {frame}.loc[~mask].copy()']
         if kind == 'BlockUntilDone':
             return [f'return {frame}.copy(), {frame}.copy(), {frame}.copy()']
+        if kind in BARRIER_TYPES:
+            try:
+                routes = barrier_routes(arguments, outputs)
+            except ValueError as exc:
+                raise UnsupportedLowering(f'{kind} #{node.node_id}: {exc}') from exc
+            return ['return ' + ', '.join(f'{arguments[routes[anchor]]}.copy()' for anchor in outputs)]
+        if kind in {'CReWEnsureFields', 'FrequencyTable'}:
+            if kind == 'CReWEnsureFields':
+                function = self.linker.function(ensure_fields)
+                value = config.get('fields', [])
+            else:
+                from alteryx2python.tools.local_macros import _field, frequency_counts
+
+                function = self.linker.function(frequency_counts)
+                value = _field(config)
+            result = ', '.join('out.copy()' for _ in outputs) if len(outputs) > 1 else 'out'
+            return [f'out = {function}({frame}, {value!r})', f'return {result}']
         if kind in {'MacroBoundaryInput', 'MacroOutput'}:
             return [f'return {frame}.copy()']
         if kind == 'MacroResult':
@@ -682,7 +701,7 @@ class ReadablePythonGenerator:
             prepared, self.parameter_expressions, self.parameters = prepare_parameters(workflow, answers, constants)
         elif parameter_mode == 'specialized':
             from alteryx2python.runtime.app_config import prepare_workflow
-            prepared = prepare_workflow(deepcopy(workflow), answers)
+            prepared = prepare_workflow(deepcopy(workflow), answers, static=True)
         else:
             raise ValueError(f'Unknown parameter mode: {parameter_mode}')
         if parameter_mode == 'reusable':
@@ -823,6 +842,11 @@ class ReadablePythonGenerator:
                 metadata = TOOL_REGISTRY.get(node.tool_type) if node.tool_type not in {'MacroResult', 'MacroBoundaryInput'} else None
                 outputs = tuple(anchor.name for anchor in node.output_anchors) if node.tool_type in {'MacroResult', 'ControlContainer', 'DateTimeNow'} else (
                     ('Output',) if node.tool_type == 'MacroBoundaryInput' else metadata.output_anchors)
+                if node.tool_type in BARRIER_TYPES | {'CReWEnsureFields', 'FrequencyTable'}:
+                    outputs = tuple(ordered_anchors(
+                        anchor.name for anchor in node.output_anchors
+                        if node.tool_type != 'FrequencyTable' or anchor.name in FREQUENCY_OUTPUTS
+                    )) or ('Output',)
                 runtime_arguments = (['as_of'] if node.tool_type in {'DateTimeNow', 'Formula', 'Filter', 'GenerateRows', 'MultiFieldFormula', 'MultiRowFormula', 'Message'} else
                     ['input_dir'] if node.tool_type in {'DbFileInput', 'DynamicInput', 'BlobInput'} else
                     ['input_dir', 'output_dir', 'use_workflow_output_paths'] if node.tool_type == 'BlobOutput' else
@@ -935,12 +959,13 @@ class ReadablePythonGenerator:
                             if separator:
                                 expression += f' + {separator + selector!r}'
                             overrides['file'] = ast.parse(expression, mode='eval').body
-                        elif Path(path).is_absolute():
-                            try:
-                                relative = Path(path).relative_to(Path(config.get('base_dir', '.')))
-                            except ValueError as exc:
-                                raise UnsupportedLowering('External absolute input requires an explicit portable binding') from exc
-                            overrides['file'] = ast.Constant(relative.as_posix() + (separator + selector if separator else ''))
+                        else:
+                            from alteryx2python.generator.native_io import _portable_input
+
+                            configured_path = _portable_input(
+                                path, config.get('base_dir'), explicit_binding=bool(config.get('explicit_input_binding')),
+                            )
+                            overrides['file'] = ast.Constant(configured_path + separator + selector)
                     tree = RemoveTracing().visit(tree)
                     tree = _Specialize(config, arguments, overrides).visit(tree)
                     # Return ordinary dataframes/tuples rather than runtime anchor objects.

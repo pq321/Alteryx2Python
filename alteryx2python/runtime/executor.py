@@ -399,6 +399,14 @@ def _metadata_for_node(node: "NodeIR", context: "WorkflowContext") -> "ToolMetad
                             supports_certification=False, execution_profile="local-static-macro")
     try:
         metadata = TOOL_REGISTRY.get(node.tool_type)
+        from alteryx2python.tools.crew_macros import BARRIER_TYPES, ordered_anchors
+        from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
+        if node.tool_type in BARRIER_TYPES | {"CReWEnsureFields", "FrequencyTable"}:
+            from dataclasses import replace
+
+            outputs = [anchor.name for anchor in node.output_anchors
+                       if node.tool_type != "FrequencyTable" or anchor.name in FREQUENCY_OUTPUTS]
+            return replace(metadata, output_anchors=tuple(ordered_anchors(outputs)) or ("Output",))
         if node.tool_type == "DateTimeNow" and (
             "DTN" in {anchor.name for anchor in node.output_anchors}
             or _execution_config(node).get("macro_path")

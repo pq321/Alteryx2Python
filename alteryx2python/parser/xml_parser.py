@@ -216,10 +216,10 @@ def _normalize_tool_type(plugin_name: str) -> str:
 def _normalize_macro_tool_type(macro_name: str) -> str | None:
     if not macro_name:
         return None
-    from alteryx2python.tools.wait import is_crew_wait_macro
+    from alteryx2python.tools.crew_macros import crew_macro_type
 
-    if is_crew_wait_macro(macro_name):
-        return "CReWWaitASecond"
+    if crew_type := crew_macro_type(macro_name):
+        return crew_type
     if Path(macro_name).name.lower() == "cleanse.yxmc":
         return "DataCleansing"
     catalog_entry = catalog_entry_for_plugin(macro_name)
@@ -485,7 +485,7 @@ def _merged_local_parser(base, specific):
     return parse
 
 
-for _local_name in ("local_macros", "indb", "predictive", "timeseries", "local_media", "statistics_extra", "ml_extra", "text_models", "local_runtimes", "survival", "local_vision", "wait"):
+for _local_name in ("local_macros", "indb", "predictive", "timeseries", "local_media", "statistics_extra", "ml_extra", "text_models", "local_runtimes", "survival", "local_vision", "wait", "crew_macros"):
     _local_module = _import_parser_module(f"alteryx2python.tools.{_local_name}")
     for _local_type, _local_parser in _local_module.PARSERS.items():
         TOOL_PARSERS[_local_type] = _merged_local_parser(TOOL_PARSERS.get(_local_type), _local_parser)

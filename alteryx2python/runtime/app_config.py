@@ -12,9 +12,11 @@ from xml.etree import ElementTree as ET
 
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.lexer import tokenize
 from alteryx2python.tools.unavailable import ToolUnavailableError
 
 LAYOUT = {"Tab", "Label", "LabelGroup", "Link", "MacroInput", "MacroOutput"}
+FILE_QUESTIONS = {"FileBrowse", "QuestionFileBrowse", "FolderBrowse"}
 VALUE_ACTION_TYPES = {"UpdateValue", "UpdateValueReplace", "UpdateValueFormula", "UpdateRawXml"}
 MANUAL_CHOICE_SEPARATOR = "5419541n5148905f1n0941f5809"
 SUPPORTED_ACTION_TYPES = VALUE_ACTION_TYPES | {
@@ -258,7 +260,14 @@ def _select_action_answers(root, questions, answers, *, native_value_targets):
     return bound
 
 
-def bind_answers(root, answers=None, *, native_value_targets=False):
+def missing_question_defaults(questions, answers):
+    return {
+        q.name for q in questions
+        if q.name not in answers and q.node_id not in answers and not str(q.default or "").strip()
+    }
+
+
+def bind_answers(root, answers=None, *, native_value_targets=False, static=False):
     answers = answers or {}
     questions = question_manifest(root)
     names = {q.name for q in questions} | {q.node_id for q in questions if q.node_id}
@@ -266,8 +275,10 @@ def bind_answers(root, answers=None, *, native_value_targets=False):
     if unknown:
         raise ValueError(f"Unknown question answers: {sorted(unknown)}")
     select_answers = _select_action_answers(root, questions, answers, native_value_targets=native_value_targets)
+    missing = missing_question_defaults(questions, answers) if static else set()
     values = {
         q.name: select_answers[q.name] if q.name in select_answers
+        else "" if q.name in missing and (q.required or q.kind in FILE_QUESTIONS | {"NumericUpDown"})
         else _typed(q, answers.get(q.name, answers.get(q.node_id, q.default)))
         for q in questions
     }
@@ -281,6 +292,14 @@ def _expression(expression, values):
         raise ToolUnavailableError(
             f"Action expression is not supported: {expression}"
         ) from exc
+
+
+def action_uses_file_exists(action):
+    expression = _value(action, "Expression")
+    if "fileexists" not in expression.casefold():
+        return False
+    tokens = tokenize(expression.replace("{{INPUT}}", "[__action_input__]"))
+    return any(token.casefold() == "fileexists" and following == "(" for token, following in zip(tokens, tokens[1:]))
 
 
 def _destination(root, path):
@@ -375,6 +394,23 @@ def _action_answer(root, action, values):
     raise ToolUnavailableError(f"Action variable has no bound question: {variable!r}")
 
 
+def _file_action_tool(root, action, mode):
+    tool = _value(action, "InputTool" if mode == "UpdateInput" else "OutputTool")
+    if tool == "-1":
+        action_id = _value(action, "ToolId")
+        targets = [
+            destination.get("ToolID")
+            for connection in root.findall("./Connections/Connection")
+            if (origin := connection.find("Origin")) is not None
+            and (destination := connection.find("Destination")) is not None
+            and origin.get("ToolID") == action_id
+            and origin.get("Connection") == destination.get("Connection") == "Action"
+        ]
+        if len(targets) == 1:
+            return targets[0]
+    return tool
+
+
 def _apply_update_select(root, action, answer):
     select_tool = _value(action, "SelectTool")
     path = _value(action, "Destination") or f"{select_tool}/SelectFields"
@@ -451,13 +487,29 @@ def _apply_dynamic_action(root, action, values):
         targets[0].text = replacement
 
 
-def apply_actions(root, values, *, native_value_targets=False):
+def apply_actions(root, values, *, native_value_targets=False, static=False, missing=()):
     out = deepcopy(root)
     actions = out.find("./Properties/RuntimeProperties/Actions")
     if actions is None:
         return out
 
+    def skip(action):
+        if not static:
+            return False
+        if action_uses_file_exists(action):
+            return True
+        if not missing:
+            return False
+        if _value(action, "Variable") in missing or any(name in missing for _, name in _wired_questions(root, action)):
+            return True
+        # Direct question references need no interface connection. A blank
+        # value remains valid in conditions, which can decide how to handle it.
+        expression = _value(action, "Expression")
+        return action.tag == "Action" and any(f"[{name}]" in expression for name in missing)
+
     def apply(action):
+        if skip(action):
+            return
         mode = _value(action, "Type")
         if mode == "Dynamic":
             _apply_dynamic_action(out, action, values)
@@ -468,22 +520,7 @@ def apply_actions(root, values, *, native_value_targets=False):
             return
         if mode in {"UpdateInput", "UpdateOutput"}:
             variable = _value(action, "Variable") or _wired_question(root, action)
-            tool = _value(
-                action, "InputTool" if mode == "UpdateInput" else "OutputTool"
-            )
-            if tool == "-1":
-                action_id = _value(action, "ToolId")
-                targets = [
-                    connection.find("Destination").get("ToolID")
-                    for connection in root.findall("./Connections/Connection")
-                    if connection.find("Origin") is not None
-                    and connection.find("Destination") is not None
-                    and connection.find("Origin").get("ToolID") == action_id
-                    and connection.find("Origin").get("Connection") == "Action"
-                    and connection.find("Destination").get("Connection") == "Action"
-                ]
-                if len(targets) == 1:
-                    tool = targets[0]
+            tool = _file_action_tool(root, action, mode)
             if variable not in values or not tool.isdigit() or int(tool) < 1:
                 raise ToolUnavailableError(
                     "File Action requires an explicit question variable and target tool ID"
@@ -579,15 +616,17 @@ def apply_actions(root, values, *, native_value_targets=False):
             )
         if mode not in VALUE_ACTION_TYPES:
             raise ToolUnavailableError(f"unsupported Action mode: {mode}")
-        if mode in {"UpdateValueFormula", "UpdateRawXml"}:
-            value = _expression(_value(action, "Expression"), _action_values(root, action, values))
-        else:
-            value = _action_answer(root, action, _action_values(root, action, values))
         targets, attribute = _destination(out, _action_destination(root, action))
         if native_value_targets and mode in {"UpdateValue", "UpdateValueReplace", "UpdateValueFormula"}:
             targets = targets[:1]
-        replacement = _serialize(value)
+        action_values = _action_values(root, action, values)
         for target in targets:
+            old = target.get(attribute, "") if attribute else target.text or ""
+            if mode in {"UpdateValueFormula", "UpdateRawXml"}:
+                value = _expression(_value(action, "Expression"), {**action_values, "Destination": old})
+            else:
+                value = _action_answer(root, action, action_values)
+            replacement = _serialize(value)
             if mode == "UpdateRawXml":
                 if (
                     attribute
@@ -600,7 +639,6 @@ def apply_actions(root, values, *, native_value_targets=False):
                 target[:] = list(content)
                 target.text = content.text
             else:
-                old = target.get(attribute, "") if attribute else target.text or ""
                 if (
                     mode == "UpdateValueReplace"
                     or str(_value(action, "Replace", "False")).lower() == "true"
@@ -623,6 +661,8 @@ def apply_actions(root, values, *, native_value_targets=False):
                 if branch is not None:
                     walk(branch)
             elif child.tag == "Condition":
+                if static and action_uses_file_exists(child):
+                    continue
                 condition = bool(_expression(_value(child, "Expression"), _action_values(root, child, values)))
                 branch = child.find("True" if condition else "False")
                 if branch is not None:
@@ -634,10 +674,14 @@ def apply_actions(root, values, *, native_value_targets=False):
     return out
 
 
-def configure_workflow(source, answers=None, *, apply=True, native_value_targets=False):
-    bound, values = bind_answers(_root(source), answers, native_value_targets=native_value_targets)
-    configured = apply_actions(bound, values, native_value_targets=native_value_targets) if apply else bound
+def configure_workflow(source, answers=None, *, apply=True, native_value_targets=False, static=False):
+    root = _root(source)
+    bound, values = bind_answers(root, answers, native_value_targets=native_value_targets, static=static)
     questions = {question.name: question for question in question_manifest(bound)}
+    missing = missing_question_defaults(questions.values(), answers or {}) if static else set()
+    configured = apply_actions(
+        bound, values, native_value_targets=native_value_targets, static=static, missing=missing,
+    ) if apply else bound
     for q in configured.findall("./Properties/RuntimeProperties/Questions//Question"):
         name = _value(q, "Name")
         if name in values:
@@ -694,14 +738,14 @@ def compile_workflow(source, answers=None, *, native_value_targets=False):
     return configured, values
 
 
-def prepare_workflow(workflow, answers=None, *, native_value_targets=False):
+def prepare_workflow(workflow, answers=None, *, native_value_targets=False, static=False):
     """Reparse only affected tool configs; keep caller runtime overrides on others."""
     if not workflow.source_xml or workflow.metadata.get("configuration_applied"):
         return workflow
     from alteryx2python.parser.xml_parser import XmlWorkflowParser
 
     original = _root(workflow.source_xml)
-    configured, values = configure_workflow(original, answers, native_value_targets=native_value_targets)
+    configured, values = configure_workflow(original, answers, native_value_targets=native_value_targets, static=static)
     result = XmlWorkflowParser().parse_xml(
         ET.tostring(configured, encoding="unicode"), Path(workflow.source_file)
     )

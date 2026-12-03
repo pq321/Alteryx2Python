@@ -69,7 +69,7 @@ def prepare_field_batch(workflow, root, answers, controls):
         return None
 
     # The arbitrary control payload is used only as a list of field names.
-    prepared = prepare_workflow(workflow, {**answers, control: '<Field name="__field_probe__" />'})
+    prepared = prepare_workflow(workflow, {**answers, control: '<Field name="__field_probe__" />'}, static=True)
     node = next(item for item in prepared.nodes if item.node_id == formula)
     cfg = node.config.get("normalized", node.config)
     if (cfg.get("fields") != ["__field_probe__"] or cfg.get("copy_output") or cfg.get("change_field_type")
@@ -189,7 +189,7 @@ def prepare_schema_batch(workflow, root, answers, controls):
         control: '<SelectField field="__select_probe__" selected="True" />'
         for control, _ in selections.values()
     })
-    prepared = prepare_workflow(workflow, {**answers, **payloads}, native_value_targets=True)
+    prepared = prepare_workflow(workflow, {**answers, **payloads}, native_value_targets=True, static=True)
     for node in prepared.nodes:
         node_id = node.node_id
         cfg = node.config.get("normalized", node.config)

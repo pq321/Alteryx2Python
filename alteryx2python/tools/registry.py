@@ -1393,7 +1393,7 @@ def _canonical_local_call(tool_type, function):
     return execute
 
 
-for _module_name in ("local_macros", "indb", "predictive", "timeseries", "local_media", "statistics_extra", "ml_extra", "macro_engine", "text_models", "local_runtimes", "survival", "local_vision", "wait"):
+for _module_name in ("local_macros", "indb", "predictive", "timeseries", "local_media", "statistics_extra", "ml_extra", "macro_engine", "text_models", "local_runtimes", "survival", "local_vision", "wait", "crew_macros"):
     _module = _import_tool_module(f"alteryx2python.tools.{_module_name}")
     for _tool_type, _implementation in _module.IMPLEMENTATIONS.items():
         if isinstance(_implementation, type):

@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.generator.ir_optimizer import OptimizationResult
-from alteryx2python.generator.native_io import csv_field_length, target_table_format
+from alteryx2python.generator.native_io import _portable_input, csv_field_length, target_table_format
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import NodeIR, WorkflowIR
 from alteryx2python.tools.dbfileinput import (
@@ -56,23 +56,6 @@ def _slug(value: str, fallback: str = "item") -> str:
 def _pure_path(raw: str) -> PurePosixPath | PureWindowsPath:
     win = PureWindowsPath(raw)
     return win if win.drive or "\\" in raw else PurePosixPath(raw)
-
-
-def _portable_relative_path(raw: str, base_dir: str | None, *, explicit_binding: bool = False) -> str:
-    path = _pure_path(raw)
-    if explicit_binding:
-        return path.as_posix()
-    if path.is_absolute():
-        if not base_dir:
-            raise UnsupportedLowering("External absolute input requires an explicit portable binding")
-        try:
-            rel = path.relative_to(_pure_path(str(base_dir)))
-        except ValueError as exc:
-            raise UnsupportedLowering("External absolute input requires an explicit portable binding") from exc
-        return rel.as_posix()
-    if path.anchor:
-        raise UnsupportedLowering("Drive-relative input requires an explicit portable binding")
-    return path.as_posix()
 
 
 def _node_annotation(node: NodeIR) -> str:
@@ -188,6 +171,8 @@ def _render_config_toml(spec: ConfigSpec) -> str:
             comment_parts.append(str(meta["description"]))
         if meta.get("kind"):
             comment_parts.append(f"type={meta['kind']}")
+        if meta.get("required"):
+            comment_parts.append("required = true")
         if meta.get("choices"):
             comment_parts.append(f"choices={meta['choices']!r}")
         if meta.get("minimum") is not None or meta.get("maximum") is not None:
@@ -420,16 +405,8 @@ def extract_config(
             if not format_name:
                 raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_fmt or suffix}")
 
-            is_param_bound = node.node_id in file_param_by_node
-            portable = (
-                _pure_path(raw).name
-                if is_param_bound and _pure_path(raw).is_absolute()
-                else _portable_relative_path(
-                    raw,
-                    cfg.get("base_dir"),
-                    explicit_binding=bool(cfg.get("explicit_input_binding")),
-                )
-            )
+            explicit_binding = bool(cfg.get("explicit_input_binding"))
+            portable = _portable_input(raw, cfg.get("base_dir"), explicit_binding=explicit_binding)
             stem = _node_annotation(node) or f"input_{node.node_id}"
             key = _unique_key(stem, used_inputs, "source")
             spec.input_key_by_node[node.node_id] = key
@@ -443,6 +420,8 @@ def extract_config(
                 "has_header": bool(has_header),
                 "skip_rows": int(skiprows),
             }
+            if not explicit_binding and _pure_path(portable).anchor:
+                entry["external_path"] = True
             name_mode, recursive = input_file_options(cfg)
             if name_mode != "none":
                 entry["filename_mode"] = name_mode
@@ -457,6 +436,8 @@ def extract_config(
                     raise UnsupportedLowering("File parameters with worksheet/range selectors require a binding template")
                 entry["parameter"] = file_param_by_node[node.node_id]
                 entry["expected_suffix"] = suffix
+                if spec.parameter_meta[entry["parameter"]].get("required"):
+                    entry["parameter_required"] = True
             if is_csv:
                 entry["delimiter"] = input_delimiter(cfg)
                 entry["field_length"] = csv_field_length(cfg)
@@ -678,6 +659,8 @@ def extract_config(
             if node.node_id in file_param_by_node:
                 out_entry["parameter"] = file_param_by_node[node.node_id]
                 out_entry["expected_suffix"] = suffix
+                if spec.parameter_meta[out_entry["parameter"]].get("required"):
+                    out_entry["parameter_required"] = True
                 if template := file_template_by_node.get(node.node_id):
                     out_entry["parameter_prefix"], out_entry["parameter_suffix"] = template
             spec.outputs[key] = out_entry

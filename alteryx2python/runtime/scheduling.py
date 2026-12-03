@@ -1,13 +1,23 @@
 """Ordering constraints for buffered branches and nested control containers."""
 from __future__ import annotations
 
+from alteryx2python.tools.crew_macros import BARRIER_TYPES, ordered_anchors
 
-def container_members(container, by_id):
-    members = set(container.config.get("child_node_ids", ())) & by_id.keys()
+
+def container_members(container, by_id, children_by_parent=None):
+    if children_by_parent is None:
+        children_by_parent = {}
+        for node in by_id.values():
+            children_by_parent.setdefault(node.config.get("container_id"), set()).add(node.node_id)
+
+    def children(node):
+        declared = node.config.get("child_node_ids", ())
+        return (set(declared) & by_id.keys()) | children_by_parent.get(node.node_id, set())
+
+    members = children(container)
     pending = list(members)
     while pending:
-        child = by_id[pending.pop()]
-        nested = (set(child.config.get("child_node_ids", ())) & by_id.keys()) - members
+        nested = children(by_id[pending.pop()]) - members
         members.update(nested)
         pending.extend(nested)
     return members
@@ -17,13 +27,16 @@ def scheduling_dependencies(nodes, edges):
     by_id = {node.node_id: node for node in nodes}
     pairs = {(edge.source_node_id, edge.target_node_id) for edge in edges}
     outgoing = {}
+    children_by_parent = {}
+    for node in nodes:
+        children_by_parent.setdefault(node.config.get("container_id"), set()).add(node.node_id)
     for edge in edges:
         outgoing.setdefault(edge.source_node_id, []).append(edge)
 
     for node in nodes:
         if node.tool_type != 'ControlContainer':
             continue
-        children = container_members(node, by_id)
+        children = container_members(node, by_id, children_by_parent)
         triggers = [edge.source_node_id for edge in edges if edge.target_node_id == node.node_id and edge.target_anchor == 'Control']
         pairs.update((trigger, child) for trigger in triggers for child in children)
         pairs.update((child, node.node_id) for child in children)
@@ -43,6 +56,8 @@ def scheduling_dependencies(nodes, edges):
 
     for node in nodes:
         parallel = node.metadata.get('ordered_macro_outputs')
+        if node.tool_type in BARRIER_TYPES:
+            parallel = ordered_anchors({edge.source_anchor for edge in outgoing.get(node.node_id, ())})
         if node.tool_type == 'BlockUntilDone' or parallel:
             anchors = list(parallel) if parallel else ['Output', 'Output2', 'Output3']
             branches = []
@@ -80,14 +95,24 @@ def container_guards(node, by_id, edges):
     return guards
 
 
-def disabled_union_inputs(nodes, edges, *, dynamic_containers=()):
-    """Ignore disabled ToolContainer streams when Union has a live input."""
+def statically_disabled_members(nodes, *, dynamic_containers=()):
     by_id = {node.node_id: node for node in nodes}
+    children_by_parent = {}
+    for node in nodes:
+        children_by_parent.setdefault(node.config.get("container_id"), set()).add(node.node_id)
     disabled = set()
     for node in nodes:
         if (node.tool_type == "ToolContainer" and node.node_id not in dynamic_containers
+                and not node.metadata.get("disabled_parameter")
                 and node.config.get("normalized", node.config).get("disabled")):
-            disabled.update(container_members(node, by_id))
+            disabled.update(container_members(node, by_id, children_by_parent))
+    return disabled
+
+
+def disabled_union_inputs(nodes, edges, *, dynamic_containers=()):
+    """Ignore disabled ToolContainer streams when Union has a live input."""
+    by_id = {node.node_id: node for node in nodes}
+    disabled = statically_disabled_members(nodes, dynamic_containers=dynamic_containers)
     incoming = {}
     for edge in edges:
         if by_id[edge.target_node_id].tool_type == "Union":

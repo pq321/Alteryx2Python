@@ -398,7 +398,7 @@ class _IROptimizer:
 
         base = deepcopy(workflow)
         if base.source_xml and not base.metadata.get("configuration_applied"):
-            base = bind_workflow_variables(prepare_workflow(base, native_value_targets=True))
+            base = bind_workflow_variables(prepare_workflow(base, native_value_targets=True, static=True))
         elif "workflow_constants" not in base.metadata and base.source_xml:
             base = bind_workflow_variables(base)
         self.workflow = base
@@ -431,13 +431,22 @@ class _IROptimizer:
                 info["target_node_id"] = target_id
 
     def run(self) -> OptimizationResult:
-        from alteryx2python.runtime.scheduling import disabled_union_inputs
+        from alteryx2python.ir.validators import unresolved_graph_nodes
+        from alteryx2python.runtime.scheduling import disabled_union_inputs, statically_disabled_members
 
         dynamic_containers = {
             node.node_id for node in self.workflow.nodes if node.metadata.get("disabled_parameter")
         }
         ignored = disabled_union_inputs(self.workflow.nodes, self.workflow.edges, dynamic_containers=dynamic_containers)
         self.workflow.edges = [edge for edge in self.workflow.edges if edge.edge_id not in ignored]
+        disabled = statically_disabled_members(self.workflow.nodes, dynamic_containers=dynamic_containers)
+        if disabled:
+            removed = unresolved_graph_nodes(self.workflow) & disabled
+            self.workflow.nodes = [node for node in self.workflow.nodes if node.node_id not in removed]
+            self.workflow.edges = [edge for edge in self.workflow.edges
+                                   if edge.source_node_id not in removed and edge.target_node_id not in removed]
+            for node_id in removed:
+                self._record_elimination(node_id, None, "eliminated", "disabled_container_cycle")
         self._prune_static_detours()
         self._classify_and_process_macros()
         self._prune_static_detours()
@@ -747,7 +756,9 @@ class _IROptimizer:
                         ).run()
                         self.reusable_macros.update(opt_child.reusable_macros)
                         self.loop_macros.update(opt_child.loop_macros)
-                        output_mode = batch_el.findtext("OutputMode", "AllSame")
+                        from alteryx2python.tools.macro_engine import normalize_batch_output_mode
+
+                        output_mode = normalize_batch_output_mode(batch_el.findtext("OutputMode", "AllSame"))
                         if output_mode not in {"AllSame", "AutoByName", "AutoByPosition"}:
                             raise UnsupportedLowering(f"Unsupported batch output mode: {output_mode}")
                         output_columns = {
@@ -778,7 +789,7 @@ class _IROptimizer:
                         limit = int(limit_node.get("value", "100")) if limit_node is not None else 100
                         limit_behavior = iter_el.findtext("LimitBehavior", "Error")
                         prepared_child = bind_workflow_variables(
-                            prepare_workflow(parsed_child, caller_answers, native_value_targets=True)
+                            prepare_workflow(parsed_child, caller_answers, native_value_targets=True, static=True)
                         )
                         opt_child = _IROptimizer(
                             prepared_child,
@@ -827,7 +838,7 @@ class _IROptimizer:
                             prepared_child, param_exprs, param_specs = prepare_parameters(parsed_child, caller_answers)
                         else:
                             prepared_child = bind_workflow_variables(
-                                prepare_workflow(parsed_child, caller_answers, native_value_targets=True)
+                                prepare_workflow(parsed_child, caller_answers, native_value_targets=True, static=True)
                             )
                             param_exprs, param_specs = {}, []
                         opt_child = _IROptimizer(
@@ -871,7 +882,7 @@ class _IROptimizer:
             parsed_child = XmlWorkflowParser().parse_xml(xml, path)
             parsed_child.metadata["embedded_macros"] = embedded
             prepared_child = bind_workflow_variables(
-                prepare_workflow(parsed_child, caller_answers, native_value_targets=True)
+                prepare_workflow(parsed_child, caller_answers, native_value_targets=True, static=True)
             )
             opt_child = _IROptimizer(
                 prepared_child,

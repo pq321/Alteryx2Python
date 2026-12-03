@@ -1006,6 +1006,7 @@ def render_io_utils_py(
                 if overrides:
                     config = _deep_merge(config, overrides)
                 runtime = config.setdefault("runtime", {})
+                runtime["override_external_inputs"] = bool(input_dir or runtime.get("input_dir"))
                 resolved_in = Path(input_dir or runtime.get("input_dir") or config_dir).resolve()
                 resolved_out = Path(output_dir or runtime.get("output_dir") or (config_dir / "output")).resolve()
                 use_wf_paths = bool(use_workflow_output_paths or runtime.get("use_workflow_output_paths", False))
@@ -1029,13 +1030,20 @@ def render_io_utils_py(
                     return resolve_output_path(config, config["outputs"][producer])
                 input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
                 param_key = entry.get("parameter")
-                raw = str(config.get("parameters", {}).get(param_key) or entry["path"]) if param_key else str(entry["path"])
+                answer = config.get("parameters", {}).get(param_key) if param_key else None
+                if entry.get("parameter_required") and not answer:
+                    raise ValueError(f"Required input: {param_key}")
+                raw = str(answer or entry["path"])
                 if entry.get("format") == "excel":
                     raw = raw.partition("|||")[0]
                 expected_suffix = entry.get("expected_suffix")
                 if param_key and expected_suffix and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Input file parameter {param_key!r} must have {expected_suffix} extension")
                 raw = _expand_path_tokens(raw)
+                if entry.get("external_path") and not answer:
+                    if config.get("runtime", {}).get("override_external_inputs"):
+                        return (input_dir / PureWindowsPath(raw).name).resolve()
+                    return Path(raw)
                 candidate = Path(raw)
                 if candidate.is_absolute():
                     return candidate.resolve()
@@ -1051,7 +1059,10 @@ def render_io_utils_py(
                 output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
                 use_wf_paths = bool(runtime.get("use_workflow_output_paths", False))
                 param_key = entry.get("parameter")
-                raw = str(config.get("parameters", {}).get(param_key) or entry["path"]) if param_key else str(entry["path"])
+                answer = config.get("parameters", {}).get(param_key) if param_key else None
+                if entry.get("parameter_required") and not answer:
+                    raise ValueError(f"Required input: {param_key}")
+                raw = str(answer or entry["path"])
                 if param_key and "parameter_prefix" in entry:
                     value = config.get("parameters", {}).get(param_key)
                     if value:

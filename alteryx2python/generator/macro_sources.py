@@ -23,6 +23,15 @@ def portfolio_macro_roots(roots):
 
 
 def _installed_macro_roots():
+    if parent := os.environ.get("PROGRAMDATA"):
+        macros = Path(parent) / "Alteryx" / "DataProducts" / "AddOnData" / "Macros"
+        yield macros
+        yield macros / "CREW Macros" / "Macros"
+        for folder in sorted(macros.glob("*")):
+            if folder.is_dir() and any(path.suffix.casefold() == ".yxmc" for path in folder.glob("*")):
+                yield folder
+    if parent := os.environ.get("APPDATA"):
+        yield Path(parent) / "Alteryx" / "Macros"
     bins = []
     if directory := os.environ.get("ALTERYX_INSTALL_DIR"):
         install = Path(os.path.expandvars(directory.strip().strip('"')))
@@ -101,12 +110,12 @@ def attach_macro_ordering(workflow, embedded, *, tolerate_unreadable=False):
 
 
 def collect_macro_sources(workflow):
-    from alteryx2python.tools.wait import is_crew_wait_macro
+    from alteryx2python.tools.crew_macros import crew_macro_type
 
     sources, missing = {}, []
 
     def visit(raw, base):
-        if is_crew_wait_macro(raw):
+        if crew_macro_type(raw):
             return
         selected = resolve_macro_path(raw, base)
         if selected is None:

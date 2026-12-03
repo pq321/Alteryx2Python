@@ -63,6 +63,7 @@ def lower_python_script(script, inputs, constants=None, linker=None):
         return name
 
     pandas = fresh('_python_pandas')
+    logging = None
     captured_inputs = {anchor: fresh('_python_input') for anchor in inputs}
     outputs = {}
 
@@ -140,6 +141,7 @@ def lower_python_script(script, inputs, constants=None, linker=None):
             return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Call(func=ast.Attribute(value=value, attr='copy', ctx=ast.Load()), args=[], keywords=[]))
 
         def visit_Call(self, node):
+            nonlocal logging
             method = self.api(node)
             if method is None:
                 return self.generic_visit(node)
@@ -167,6 +169,12 @@ def lower_python_script(script, inputs, constants=None, linker=None):
                 if name not in (constants or {}):
                     raise UnsupportedLowering(f'Python Tool constant is unresolved: {name}')
                 return ast.parse(repr(constants[name]), mode='eval').body
+            if method == 'write_to_debug':
+                if logging is None:
+                    logging = fresh('_python_logging')
+                target = ast.parse(f'{logging}.getLogger("workflow.python").debug', mode='eval').body
+                return ast.Call(func=target, args=[self.visit(arg) for arg in node.args],
+                                keywords=[self.visit(keyword) for keyword in node.keywords])
             raise UnsupportedLowering(f'Python Tool API requires a native mapping: Alteryx.{method}')
 
     tree = Boundaries().visit(tree)
@@ -175,6 +183,8 @@ def lower_python_script(script, inputs, constants=None, linker=None):
         raise UnsupportedLowering('Unmapped Python Tool vendor API: ' + ', '.join(sorted(residual)))
     anchors = sorted(outputs, key=lambda name: 1 if name == 'Output' else int(name[6:]))
     prefix = [ast.Import(names=[ast.alias(name='pandas', asname=pandas)])]
+    if logging is not None:
+        prefix.append(ast.Import(names=[ast.alias(name='logging', asname=logging)]))
     prefix += [ast.Assign(targets=[ast.Name(id=captured_inputs[anchor], ctx=ast.Store())],
                           value=ast.parse(value + '.copy()', mode='eval').body) for anchor, value in inputs.items()]
     prefix += [ast.Assign(targets=[ast.Name(id=outputs[name], ctx=ast.Store())], value=ast.Constant(None)) for name in anchors]

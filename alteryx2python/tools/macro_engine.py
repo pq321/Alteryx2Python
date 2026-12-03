@@ -11,6 +11,11 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.unavailable import ToolUnavailableError
 
 
+def normalize_batch_output_mode(mode):
+    return {"allsame": "AllSame", "autobyname": "AutoByName", "autobypos": "AutoByPosition",
+            "autobyposition": "AutoByPosition"}.get(mode.strip().casefold(), mode)
+
+
 def macro_output(
     inputs: dict[str, pd.DataFrame], config: dict[str, Any], context: WorkflowContext
 ) -> dict[str, pd.DataFrame]:
@@ -224,7 +229,7 @@ def execute_static_macro(
                 raise ToolUnavailableError(
                     "Empty batch has no declared output boundaries"
                 )
-        mode = batch.findtext("OutputMode", "AllSame")
+        mode = normalize_batch_output_mode(batch.findtext("OutputMode", "AllSame"))
         if mode not in {"AllSame", "AutoByName", "AutoByPosition"}:
             raise ToolUnavailableError(f"Unsupported batch output mode: {mode}")
         mapped = {name: concat_batch_frames(frames, mode) for name, frames in collected.items()}

@@ -3,13 +3,8 @@ from __future__ import annotations
 
 import math
 import time
-from pathlib import PureWindowsPath
 
 from alteryx2python.parser.tool_parsers.common import ToolParserResult, attributes, child, text
-
-
-def is_crew_wait_macro(path):
-    return PureWindowsPath(path).name.casefold() == 'crew_waitasecond.yxmc'
 
 
 def wait_for_frame(frame, seconds, per_record=False):

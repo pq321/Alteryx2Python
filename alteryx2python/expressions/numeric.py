@@ -10,6 +10,9 @@ import operator
 import pandas as pd
 
 
+_BOOLEAN_TEXT = {"true": True, "false": False, "-1": True, "0": False, "1": True}
+
+
 def as_formula_value(value):
     # Alteryx evaluates FixedDecimal arithmetic as Double before storing the result.
     return float(value) if isinstance(value, Decimal) else value
@@ -85,6 +88,10 @@ def compare_values(left, right, operation):
             right = datetime.fromisoformat(str(right))
         except ValueError:
             return operation == "!="
+    elif isinstance(left, str) and pd.api.types.is_bool(right):
+        left = _BOOLEAN_TEXT.get(left.strip().casefold())
+    elif isinstance(right, str) and pd.api.types.is_bool(left):
+        right = _BOOLEAN_TEXT.get(right.strip().casefold())
     elif isinstance(left, str) and pd.api.types.is_number(right):
         left = arithmetic_operand(left)
     elif isinstance(right, str) and pd.api.types.is_number(left):

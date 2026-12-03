@@ -128,18 +128,16 @@ def _path(value: str) -> PurePosixPath | PureWindowsPath:
     return windows if windows.drive or "\\" in value else PurePosixPath(value)
 
 
-def _portable_input(raw: str, base_dir: str | None) -> str:
+def _portable_input(raw: str, base_dir: str | None, *, explicit_binding: bool = False) -> str:
     path = _path(raw)
-    if path.is_absolute():
+    if explicit_binding:
+        return path.as_posix()
+    if path.is_absolute() and base_dir:
         try:
-            if not base_dir:
-                raise ValueError("missing base_dir")
-            path = path.relative_to(_path(str(base_dir)))
-        except ValueError as exc:
-            raise UnsupportedLowering("External absolute input requires an explicit portable binding") from exc
-    elif path.anchor:
-        raise UnsupportedLowering("Drive-relative input requires an explicit portable binding")
-    return path.as_posix()
+            return path.relative_to(_path(str(base_dir))).as_posix()
+        except ValueError:
+            pass
+    return raw if path.anchor else path.as_posix()
 
 
 def _cell_literal(value: object) -> str:
@@ -207,8 +205,9 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
         if not reusable_parameter:
             lines.append('path = input_dir / path')
     else:
-        path = _path(raw).as_posix() if config.get("explicit_input_binding") else _portable_input(raw, config.get("base_dir"))
-        lines = [f"path = input_dir / {path!r}"]
+        explicit_binding = bool(config.get("explicit_input_binding"))
+        path = _portable_input(raw, config.get("base_dir"), explicit_binding=explicit_binding)
+        lines = [f"path = Path({path!r})" if not explicit_binding and _path(path).anchor else f"path = input_dir / {path!r}"]
     name_mode, recursive = input_file_options(config)
     read_files = compiler.linker.function(read_input_files) if compiler is not None else "read_input_files"
     arguments = f"name_mode={name_mode!r}, recursive={recursive!r}"

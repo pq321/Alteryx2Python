@@ -6,6 +6,7 @@ from alteryx2python.expressions.errors import UnsupportedExpressionError
 
 KEYWORDS = {"IF", "THEN", "ELSE", "ELSEIF", "ENDIF", "AND", "OR", "NOT", "IN"}
 _NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def tokenize(expression: str) -> list[str]:
@@ -64,14 +65,9 @@ def tokenize(expression: str) -> list[str]:
             tokens.append(char)
             index += 1
             continue
-        end = index
-        while (
-            end < len(expression)
-            and not expression[end].isspace()
-            and expression[end] not in punctuation
-            and expression[end : end + 2] not in logical_operators
-        ):
-            end += 1
-        tokens.append(expression[index:end])
-        index = end
+        identifier = _IDENTIFIER.match(expression, index)
+        if identifier is None:
+            raise UnsupportedExpressionError(f"Unexpected expression character: {char!r}")
+        tokens.append(identifier[0])
+        index = identifier.end()
     return tokens

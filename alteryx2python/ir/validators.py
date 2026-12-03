@@ -45,24 +45,30 @@ def validate_anchor_references(workflow: WorkflowIR) -> list[str]:
     return errors
 
 
-def validate_acyclic_graph(workflow: WorkflowIR) -> list[str]:
-    indegree: dict[str, int] = {node.node_id: 0 for node in workflow.nodes}
+def unresolved_graph_nodes(workflow: WorkflowIR, *, ignored=()) -> set[str]:
+    indegree = {node.node_id: 0 for node in workflow.nodes if node.node_id not in ignored}
     adjacency: dict[str, list[str]] = defaultdict(list)
     for edge in workflow.edges:
+        if edge.source_node_id in ignored or edge.target_node_id in ignored:
+            continue
         adjacency[edge.source_node_id].append(edge.target_node_id)
         indegree[edge.target_node_id] = indegree.get(edge.target_node_id, 0) + 1
 
     queue = deque(node_id for node_id, degree in indegree.items() if degree == 0)
-    visited = 0
     while queue:
         node_id = queue.popleft()
-        visited += 1
         for target_id in adjacency.get(node_id, []):
             indegree[target_id] -= 1
             if indegree[target_id] == 0:
                 queue.append(target_id)
 
-    if visited != len(indegree):
+    return {node_id for node_id, degree in indegree.items() if degree}
+
+
+def validate_acyclic_graph(workflow: WorkflowIR) -> list[str]:
+    from alteryx2python.runtime.scheduling import statically_disabled_members
+
+    if unresolved_graph_nodes(workflow, ignored=statically_disabled_members(workflow.nodes)):
         return ["Workflow graph contains a cycle or unresolved dependency"]
     return []
 

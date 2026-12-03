@@ -207,12 +207,17 @@ def spearman(inputs, config, context):
     return _done("SpearmanCorrCoeff", inputs, out, config, context)
 
 
+FREQUENCY_OUTPUTS = ("Data", "Output")
+
+
+def frequency_counts(frame, field):
+    return frame.groupby(field, dropna=False).size().reset_index(name="Count")
+
+
 def frequency(inputs, config, context):
-    f = _in(inputs)
-    field = _field(config)
-    if field not in f:
-        raise KeyError(field)
-    out = {"Output": f.groupby(field, dropna=False).size().reset_index(name="Count")}
+    frame = frequency_counts(_in(inputs), _field(config))
+    anchors = tuple(a for a in config.get("node_output_anchors", ()) if a in FREQUENCY_OUTPUTS)
+    out = {anchor: frame.copy() for anchor in anchors or ("Output",)}
     return _done("FrequencyTable", inputs, out, config, context)
 
 
@@ -385,6 +390,7 @@ IMPLEMENTATIONS: dict[str, Callable] = {
 }
 ANCHORS = {k: (("Input",), ("Output",)) for k in IMPLEMENTATIONS}
 ANCHORS["CountRecords"] = (("Input8",), ("Output9",))
+ANCHORS["FrequencyTable"] = (("Input",), FREQUENCY_OUTPUTS)
 
 
 def _parse_values(raw: dict[str, Any]) -> dict[str, Any]:

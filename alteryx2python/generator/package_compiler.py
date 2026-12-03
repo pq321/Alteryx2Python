@@ -939,10 +939,42 @@ class _SubgraphEmitter:
             copies = ", ".join(f"{frame}.copy()" for _ in range(count))
             return [f"return {copies}"], imps, params_used, [], False, dict(in_kinds)
 
-        if kind in {"WaitASecond", "WaitSeconds"}:
+        if kind in {"WaitASecond", "WaitSeconds", "CReWWaitASecond"}:
+            import math
+
+            from alteryx2python.tools.wait import wait_for_frame
+
             secs = float(cfg.get("seconds", 1))
-            imps.add("import time")
-            return [f"time.sleep({secs!r})", f"return {frame}.copy()"], imps, params_used, [], False, dict(in_kinds)
+            if frame is None or len(arg_names) != 1 or not math.isfinite(secs) or secs < 0:
+                raise UnsupportedLowering(f"{kind} #{node.node_id} requires one input and a finite, nonnegative wait")
+            wait = self.linker.function(wait_for_frame)
+            return [f"return {wait}({frame}, {secs!r}, {cfg.get('per_record', False)!r})"], imps, params_used, [], False, dict(in_kinds)
+
+        from alteryx2python.tools.crew_macros import BARRIER_TYPES, barrier_routes, ensure_fields
+
+        if kind in BARRIER_TYPES:
+            try:
+                routes = barrier_routes(arg_names, outputs)
+            except ValueError as exc:
+                raise UnsupportedLowering(f"{kind} #{node.node_id}: {exc}") from exc
+            copies = ", ".join(f"{arg_names[routes[anchor]]}.copy()" for anchor in outputs)
+            return [f"return {copies}"], imps, params_used, [], False, {}
+
+        if kind == "CReWEnsureFields":
+            if len(arg_names) != 1:
+                raise UnsupportedLowering(f"{kind} #{node.node_id} requires one input")
+            ensure = self.linker.function(ensure_fields)
+            lines = [f"out = {ensure}({frame}, {cfg.get('fields', [])!r})"]
+            result = ", ".join("out.copy()" for _ in outputs) if len(outputs) > 1 else "out"
+            return [*lines, f"return {result}"], imps, params_used, [], False, dict(in_kinds)
+
+        if kind == "FrequencyTable":
+            from alteryx2python.tools.local_macros import _field, frequency_counts
+
+            count = self.linker.function(frequency_counts)
+            lines = [f"out = {count}({frame}, {_field(cfg)!r})"]
+            result = ", ".join("out.copy()" for _ in outputs) if len(outputs) > 1 else "out"
+            return [*lines, f"return {result}"], imps, params_used, [], False, {}
 
         if kind in {"MacroInput", "MacroBoundaryInput", "MacroOutput"}:
             return ([f"return {frame}.copy()"] if arg_names else ["return pd.DataFrame()"]), imps, params_used, [], bool(arg_names), dict(in_kinds)
@@ -1185,13 +1217,6 @@ class _SubgraphEmitter:
 
         if kind in {"GenerateRows", "MultiFieldFormula", "MultiRowFormula", "Message", "ControlContainer"}:
             return self._lower_special_stateful(node, cfg, arg_names, outputs, param_names, static_consts, in_kinds)
-
-        if kind == "JupyterCode":
-            from alteryx2python.generator.python_tool import lower_python_script, saved_python_script
-
-            body, py_outputs = lower_python_script(saved_python_script(cfg), arg_names, static_consts, self.linker)
-            del py_outputs
-            return body, imps, params_used, [], False, {}
 
         if kind == "MacroSubgraphCall":
             m_key = node.metadata["reusable_macro_key"]
@@ -1474,8 +1499,11 @@ class _SubgraphEmitter:
         from alteryx2python.generator.readable import _ReturnFrames, _Specialize
         from alteryx2python.tools.registry import TOOL_REGISTRY
 
-        meta = TOOL_REGISTRY.get(node.tool_type)
-        if meta is None or meta.execution_profile == "unavailable":
+        try:
+            meta = TOOL_REGISTRY.get(node.tool_type)
+        except KeyError as exc:
+            raise UnsupportedLowering(f"Unsupported tool/connector: {node.tool_type} (node #{node.node_id})") from exc
+        if meta.execution_profile == "unavailable":
             raise UnsupportedLowering(f"No executable native template for {node.tool_type}")
         fn = inspect.unwrap(meta.function)
         if fn.__module__.endswith((".baseline", ".unavailable", ".reporting")):
@@ -1601,6 +1629,8 @@ class _SubgraphEmitter:
             cancels_on_error,
         )
         from alteryx2python.runtime.scheduling import container_guards
+        from alteryx2python.tools.crew_macros import BARRIER_TYPES, ordered_anchors
+        from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
         from alteryx2python.tools.registry import TOOL_REGISTRY
 
         by_id = {n.node_id: n for n in self.workflow.nodes}
@@ -1784,17 +1814,32 @@ class _SubgraphEmitter:
             if conn_names:
                 cfg["input_connection_names"] = conn_names
 
-            meta = TOOL_REGISTRY.get(node.tool_type) if node.tool_type not in {
-                "MacroSubgraphCall", "MacroLoopCall", "MacroInput", "MacroBoundaryInput", "MacroOutput"
-            } else None
-            if node.tool_type in {"MacroSubgraphCall", "MacroLoopCall", "ControlContainer", "DateTimeNow"}:
+            consumed = consumed_by_node.get(node_id, set())
+            node_consts = node.metadata.get("workflow_constants") or static_consts
+            python_body = None
+            if node.tool_type in {"MacroSubgraphCall", "MacroLoopCall", "DateTimeNow"}:
                 all_outputs = tuple(a.name for a in node.output_anchors)
+            elif node.tool_type == "ControlContainer":
+                all_outputs = ("Log",) if "Log" in consumed or any(a.name == "Log" for a in node.output_anchors) else ()
+            elif node.tool_type in BARRIER_TYPES | {"CReWEnsureFields"}:
+                all_outputs = tuple(ordered_anchors(consumed or {a.name for a in node.output_anchors})) or ("Output",)
+            elif node.tool_type == "FrequencyTable":
+                declared = consumed or {a.name for a in node.output_anchors}
+                all_outputs = tuple(a for a in FREQUENCY_OUTPUTS if a in declared) or ("Output",)
+            elif node.tool_type == "JupyterCode":
+                from alteryx2python.generator.python_tool import lower_python_script, saved_python_script
+
+                python_body, all_outputs = lower_python_script(saved_python_script(cfg), arg_names, node_consts, self.linker)
+                if missing_outputs := consumed - set(all_outputs):
+                    raise UnsupportedLowering(f"Python Tool #{node_id} does not write outputs: {', '.join(sorted(missing_outputs))}")
             elif node.tool_type in {"MacroInput", "MacroBoundaryInput", "MacroOutput"}:
                 all_outputs = ("Output",)
             else:
-                all_outputs = meta.output_anchors if meta is not None else ("Output",)
+                try:
+                    all_outputs = TOOL_REGISTRY.get(node.tool_type).output_anchors
+                except KeyError as exc:
+                    raise UnsupportedLowering(f"Unsupported tool/connector: {node.tool_type} (node #{node_id})") from exc
 
-            consumed = consumed_by_node.get(node_id, set())
             # For Filter / Unique / Join / BlockUntilDone, only return anchors actually consumed (unless terminal!)
             if self.debug_trace:
                 consumed = set(all_outputs)
@@ -1806,10 +1851,12 @@ class _SubgraphEmitter:
             else:
                 eff_outputs = all_outputs
 
-            node_consts = node.metadata.get("workflow_constants") or static_consts
             self.expression_needs_file_exists = False
-            lowered_res = self._lower_pure_node(
-                node, cfg, arg_names, input_vars, consumed, eff_outputs, param_names, node_consts
+            lowered_res = (
+                (python_body, set(), set(), [], False, {})
+                if python_body is not None else self._lower_pure_node(
+                    node, cfg, arg_names, input_vars, consumed, eff_outputs, param_names, node_consts,
+                )
             )
             if lowered_res is not None:
                 body_lines, imps, p_used, rt_kwargs, can_inline, out_kinds = lowered_res
@@ -2178,7 +2225,14 @@ class _SubgraphEmitter:
         container_guards_fn,
     ) -> list[str]:
         guards = container_guards_fn(node, by_id, self.workflow.edges)
-        conds = ["False" if g is None else f"not {var_by_anchor[g]}.empty" for g in guards]
+        if None in guards:
+            return ["False"]
+        conds = []
+        for guard in guards:
+            if guard not in var_by_anchor:
+                source, anchor = guard
+                raise UnsupportedLowering(f"Control input {source}/{anchor} for node #{node.node_id} is unavailable")
+            conds.append(f"not {var_by_anchor[guard]}.empty")
         for gp in self._guard_params(node, by_id, param_names):
             conds.append(f'not params[{gp!r}]')
         return [*conds, *self.detour_guards.get(node.node_id, ())]
