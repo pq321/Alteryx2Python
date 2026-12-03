@@ -2,24 +2,25 @@
 from __future__ import annotations
 
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import csv
 import hashlib
-import json
 import os
 from pathlib import Path, PureWindowsPath
 from shutil import copyfileobj
 import stat
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipDecompressionError
 
+from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
     additional_blockers, blocker_summary, blocker_summary_markdown, compiler_blocker, markdown_cell,
     missing_macro_references,
 )
-from .generator.macro_sources import portfolio_macro_roots, fingerprint_macro_sources
+from .generator.macro_sources import portfolio_macro_roots, fingerprint_macro_sources, local_macro_sources
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
 from .tools.registry import TOOL_REGISTRY
@@ -71,6 +72,47 @@ def _check_size(label, name, size, limit, kind):
             f"{subject} is {size:,} bytes, exceeding the "
             f"{limit:,}-byte ({limit // 1024**2} MiB) {kind} limit"
         )
+
+
+def _remote(path: Path) -> bool:
+    return str(path).startswith(("\\\\", "//"))
+
+
+def stage_remote_source(path: Path, work_dir: Path) -> Path:
+    """Copy a UNC definition once before passing it to the local readers."""
+    suffix = path.suffix.lower()
+    if not _remote(path) or suffix not in DEFINITIONS:
+        return path
+    archive = suffix in PACKAGES
+    limit = MAX_PACKAGE_BYTES if archive else MAX_XML_BYTES
+    label = "Archive" if archive else "Workflow definition"
+    kind = "package size" if archive else "workflow definition"
+    size = path.stat().st_size
+    _check_size(label, path.name, size, limit, kind)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    staged = work_dir / path.name
+    with path.open("rb") as source, staged.open("xb") as output:
+        # Bound the copy even if the file grows after the initial stat.
+        copyfileobj(_BoundedSource(source, limit, label, path.name, kind), output, length=1024**2)
+    return staged
+
+
+class _BoundedSource:
+    def __init__(self, stream, limit, label, name, kind):
+        self.stream = stream
+        self.limit = limit
+        self.label = label
+        self.name = name
+        self.kind = kind
+        self.size = 0
+
+    def read(self, length):
+        data = self.stream.read(length)
+        self.size += len(data)
+        if self.size > self.limit:
+            _check_size(self.label, self.name, max(self.size, os.fstat(self.stream.fileno()).st_size),
+                        self.limit, self.kind)
+        return data
 
 
 def _read_definition(path, name):
@@ -144,7 +186,7 @@ def _scan_workflow(path, source, members, roots):
     workflow = None
     try:
         data = _read_definition(path, members[-1] if members else None)
-        workflow = XmlWorkflowParser().parse_xml(data, path)
+        workflow = XmlWorkflowParser().parse_xml(data, path if members else source)
         stage = "validate_ir"
         errors = validate_workflow_ir(workflow)
         if errors or not workflow.nodes:
@@ -231,42 +273,89 @@ def _linked(path):
     )
 
 
-def _discover(inputs):
+def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=()):
     jobs, errors = {}, []
+    directories = set()
+    completed_parents = {}
+    walked = set()
+    completed = {os.path.normcase(source) for source in completed}
 
     def on_error(error):
         errors.append(_error(error.filename or "", "input_unreadable", error, stage="discover"))
 
     for source in inputs:
+        absolute = Path(os.path.abspath(source))
+        if os.path.normcase(absolute) in completed:
+            completed_parents.setdefault(absolute.parent, None)
+            continue
         try:
             path = source.resolve(strict=True)
+            if os.path.normcase(path) in completed:
+                completed_parents.setdefault(path.parent, None)
+                continue
             if path.is_file() and path.suffix.lower() in SOURCES:
                 jobs.setdefault(path, path.parent)
             elif path.is_dir():
-                for folder, children, files in os.walk(path, onerror=on_error):
-                    base = Path(folder)
-                    # A junction could leave the selected portfolio or create a loop.
-                    children[:] = sorted(name for name in children if not _linked(base / name))
-                    for name in files:
-                        candidate = base / name
-                        if candidate.suffix.lower() in SOURCES and not _linked(candidate):
-                            previous = jobs.get(candidate, base)
-                            if path == previous or path in previous.parents:
-                                jobs[candidate] = path
+                directories.add(path)
             else:
                 error = ValueError("Expected a directory, .yxmd, .yxwz, .yxzp, or .zip")
                 errors.append(_error(source, "unsupported_source", error, stage="discover"))
         except OSError as error:
             on_error(error)
+
+    def walk(root, *, collect_sources):
+        if root in walked:
+            return
+        if macro_dirs is not None:
+            macro_dirs.setdefault(root, None)
+        for folder, children, files in os.walk(root, onerror=on_error):
+            base = Path(folder)
+            if base in walked:
+                children.clear()
+                continue
+            walked.add(base)
+            # A junction could leave the selected portfolio or create a loop.
+            children[:] = sorted(name for name in children if base / name not in walked and not _linked(base / name))
+            for name in files:
+                candidate = base / name
+                suffix = candidate.suffix.lower()
+                if macro_dirs is not None and suffix == ".yxmc":
+                    macro_dirs.setdefault(base, None)
+                if (collect_sources and suffix in SOURCES and os.path.normcase(candidate) not in completed
+                        and not _linked(candidate)):
+                    jobs[candidate] = root
+
+    for directory in sorted(directories):
+        try:
+            walk(directory, collect_sources=True)
+        except OSError as error:
+            on_error(error)
+    if macro_dirs is not None and jobs:
+        for root in dict.fromkeys([*jobs.values(), *completed_parents, *macro_roots]):
+            macro_dirs.setdefault(root, None)
+            try:
+                walk(root, collect_sources=False)
+            except OSError as error:
+                on_error(error)
     return sorted(jobs.items()), errors
 
 
 def _scan(job, macro_roots):
     path, root = job
-    if path.suffix.lower() not in PACKAGES:
+    archive = path.suffix.lower() in PACKAGES
+    if not archive and not any(_remote(candidate) for candidate in (path, root, *macro_roots)):
         return [_scan_workflow(path, path, (), (root, *macro_roots))]
     with TemporaryDirectory(prefix="a2p-portfolio-") as work:
-        return _scan_package(path, path, (), Path(work).resolve() / "package", PackageBudget(), macro_roots)
+        work_dir = Path(work).resolve()
+        try:
+            staged = stage_remote_source(path, work_dir / "source")
+        except (OSError, ValueError) as error:
+            return [_error(path, "archive_unreadable" if archive else "invalid_workflow", error,
+                           stage="archive_extract" if archive else "parse")]
+        with local_macro_sources(work_dir / "macros", stage_remote_source):
+            if archive:
+                return _scan_package(staged, path, (), work_dir / "package", PackageBudget(), macro_roots)
+            return [_scan_workflow(staged, path, (), (root, *macro_roots))]
 
 
 def _unlock_curve(blocked, ready):
@@ -317,19 +406,15 @@ def _aggregate(rows, source_count):
             "unlock_curve": _unlock_curve(blocked, waves["wave_1"])}
 
 
-def scan_portfolio(inputs, *, jobs, macro_roots=()):
-    work, rows = _discover(inputs)
-    macro_roots = tuple(path.resolve(strict=True) for path in macro_roots)
-    if any(not path.is_dir() for path in macro_roots):
-        raise ValueError("Every macro root must be a directory")
-    with ThreadPoolExecutor(max_workers=jobs) as executor:
-        for result in executor.map(lambda job: _scan(job, macro_roots), work):
-            rows.extend(result)
-    rows.sort(key=lambda row: (row["source"], row["members"]))
+def _portfolio_summary(rows, source_count):
     unique = []
     by_identity = {}
-    for row in rows:
+    for original in sorted(rows, key=lambda row: (row["source"], row["members"])):
+        row = original.copy()
         identity = row.pop("_identity", None)
+        if identity is not None:
+            name, digest, dependencies, wave = identity
+            identity = (name, digest, tuple(dependencies), wave)
         source = {"source": row["source"], "members": row["members"],
                   "kind": "archive" if row["members"] else "unpacked"}
         if identity is not None and identity in by_identity:
@@ -339,11 +424,90 @@ def scan_portfolio(inputs, *, jobs, macro_roots=()):
         unique.append(row)
         if identity is not None:
             by_identity[identity] = row
-    summary = _aggregate(unique, len(work))
+    summary = _aggregate(unique, source_count)
     summary["blocker_summary"] = blocker_summary(unique)
     macro_counts = Counter(reference for row in unique for reference in row.get("missing_macros", ()))
     summary["missing_macros"] = dict(sorted(macro_counts.items(), key=lambda item: (-item[1], item[0].casefold(), item[0])))
     return unique, summary
+
+
+def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = None,
+                   resume: bool = False, verbose: bool = False, refresh_every: int = 10):
+    if jobs < 1 or refresh_every < 1:
+        raise ValueError("jobs and refresh_every must be at least 1")
+    checkpoint = SourceCheckpoint(output_dir, resume=resume) if output_dir is not None else None
+    in_memory_completed = set()
+    completed = checkpoint.records.keys() if checkpoint is not None else in_memory_completed
+    rows = []
+    total = len(completed)
+
+    def refresh(status):
+        all_rows = rows if checkpoint is None else [
+            *rows, *(row for record in checkpoint.records.values() for row in record["rows"]),
+        ]
+        unique, summary = _portfolio_summary(all_rows, total)
+        if output_dir is not None:
+            if status == "completed":
+                write_portfolio(output_dir, unique, summary, exist_ok=True)
+            else:
+                _write_live_summary(output_dir, summary)
+            atomic_json(output_dir / "progress.json", {
+                "completed_sources": len(completed), "total_sources": total,
+                "workflows": summary["workflow_count"], "skipped_assets": summary["skipped_asset_count"],
+                "scan_errors": summary["scan_errors"], "status": status,
+            })
+        return unique, summary
+
+    def record(source, result):
+        if checkpoint is not None:
+            checkpoint.append(source, result)
+        else:
+            rows.extend(result)
+            in_memory_completed.add(source)
+        count = len(completed)
+        if verbose or (checkpoint is not None and count % refresh_every == 0):
+            print(f"[scan-portfolio] {count}/{total} sources completed" + (f" {source}" if verbose else ""),
+                  file=sys.stderr, flush=True)
+
+    try:
+        if checkpoint is not None or verbose:
+            print(f"[scan-portfolio] Discovering sources ({len(completed)} checkpointed)", file=sys.stderr, flush=True)
+        work, errors = _discover(inputs, completed=completed)
+        rows.extend(errors)
+        total += len(work)
+        macro_roots = tuple(path.resolve(strict=True) for path in macro_roots)
+        if any(not path.is_dir() for path in macro_roots):
+            raise ValueError("Every macro root must be a directory")
+        if checkpoint is not None:
+            refresh("running")
+        with ThreadPoolExecutor(max_workers=jobs) as executor:
+            futures = {}
+            try:
+                for job in work:
+                    futures[executor.submit(_scan, job, macro_roots)] = str(job[0])
+                for index, future in enumerate(as_completed(futures), 1):
+                    record(futures[future], future.result())
+                    if checkpoint is not None and index % refresh_every == 0:
+                        refresh("running")
+            except KeyboardInterrupt:
+                for future in futures:
+                    future.cancel()
+                if checkpoint is not None:
+                    checkpoint.reload()
+                    refresh("interrupted")
+                # Keep any in-flight work that finishes while the executor shuts down.
+                for future in as_completed(futures):
+                    source = futures[future]
+                    if future.cancelled() or source in completed:
+                        continue
+                    if future.exception() is None:
+                        record(source, future.result())
+                raise
+        return refresh("completed")
+    except KeyboardInterrupt:
+        if checkpoint is not None:
+            refresh("interrupted")
+        raise
 
 
 def _write_summary_markdown(path, summary):
@@ -360,8 +524,17 @@ def _write_summary_markdown(path, summary):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_portfolio(output, rows, summary):
-    output.mkdir(parents=True, exist_ok=False)
+def _write_live_summary(output, summary):
+    blocker_lines = ["# Portfolio blocker summary", "", *blocker_summary_markdown(summary["blocker_summary"])]
+    if summary["missing_macros"]:
+        blocker_lines.extend(["", "## Missing macros", "", "| Reference | Workflows |", "| --- | ---: |"])
+        blocker_lines.extend(f"| {markdown_cell(name)} | {count} |" for name, count in summary["missing_macros"].items())
+    atomic_text(output / "blocker-summary.md", "\n".join(blocker_lines) + "\n")
+    atomic_json(output / "summary.json", summary)
+
+
+def write_portfolio(output, rows, summary, *, exist_ok=False):
+    output.mkdir(parents=True, exist_ok=exist_ok)
     details = {"schema_version": 1, "rows": rows}
     shareable = shareable_summary(summary)
     for filename, payload in (
@@ -369,15 +542,10 @@ def write_portfolio(output, rows, summary):
         ("portfolio-scan.json", details),
         ("shareable-summary.json", shareable),
         ("portfolio-aggregate-summary.json", shareable),
-        ("summary.json", summary),
     ):
-        (output / filename).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        atomic_json(output / filename, payload)
     _write_summary_markdown(output / "portfolio-aggregate-summary.md", summary)
-    blocker_lines = ["# Portfolio blocker summary", "", *blocker_summary_markdown(summary["blocker_summary"])]
-    if summary["missing_macros"]:
-        blocker_lines.extend(["", "## Missing macros", "", "| Reference | Workflows |", "| --- | ---: |"])
-        blocker_lines.extend(f"| {markdown_cell(name)} | {count} |" for name, count in summary["missing_macros"].items())
-    (output / "blocker-summary.md").write_text("\n".join(blocker_lines) + "\n", encoding="utf-8")
+    _write_live_summary(output, summary)
     lines = ["# Portfolio scan", "", "| Source | Archive member | Wave | Findings |", "| --- | --- | ---: | --- |"]
     with (output / "workflows.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)

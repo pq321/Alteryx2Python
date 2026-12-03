@@ -233,11 +233,16 @@ python -m alteryx2python batch-convert `
 | `--semantics` | `strict` | `strict` (Alteryx parity) or `modern` (no width truncation, warn instead). |
 | `--delivery-profile` | *(none)* | `xlsx-table-v1`, `html-draft-v1`, or `html-smtp-v1` (applies to workflows using Render/Email). |
 | `--macro-root PATH` | *(auto-discovered)* | Repeatable extra directory to resolve shared `.yxmc` macros. Local `.yxmc` files are never emitted as top-level targets—they are automatically embedded into the calling workflow's Python package. |
-| `--jobs` / `--workers` | `4` | Number of concurrent workflow conversions. |
+| `--jobs` / `--workers` | `4` | Number of concurrent source conversions. Each archive is extracted and converted in its own local work directory. |
 | `--platform` | *(none)* | Optional `fabric` or `databricks`. Automatically runs `onboard` on all converted packages into `<output-dir>\deploy_<platform>\`. |
-| `-v`, `--verbose` | off | Streams live `[index/total] OK / BLOCKED` progress to stderr. |
+| `--resume` | off | Continue in the same output directory using the same inputs and conversion options. Skips each recorded source, including blocked sources. |
+| `-v`, `--verbose` | off | Prints one progress line per completed source to stderr. |
 
 ### 4.4 Output Layout & Reports
+
+`checkpoint.jsonl` records each completed source immediately, including its workflow results and skipped archive assets. `batch-report.md` and `batch-report.json` refresh every 10 completed sources, on Ctrl+C, and at the end. After reconnecting to a share, rerun with `--resume` and the same `--output-dir` to keep completed packages and continue. If the output directory already contains a platform deployment and more sources are converted, the resumed run writes an updated deployment to a numbered directory.
+
+UNC sources are copied sequentially to local temporary storage before reading workflow XML or opening archives. The input tree is walked once to discover workflows and shared macros.
 
 ```text
 batch_output/
@@ -278,7 +283,9 @@ python -m alteryx2python scan-portfolio `
   --jobs 8
 ```
 
-> **Note**: `--output-dir` must not already exist (`scan-portfolio` creates a fresh report folder). `--jobs` accepts `1` to `64`.
+Use an empty or new `--output-dir` to start a scan. To continue after Ctrl+C or a disconnected share, rerun with the same inputs and `--output-dir` plus `--resume`. Sources already in `checkpoint.jsonl` are skipped. `--jobs` accepts `1` to `64`. Add `-v` or `--verbose` for one stderr progress line per completed source. The default reports progress every 10 sources.
+
+UNC workflow files and archives are copied sequentially to local temporary storage before XML parsing or archive extraction. `checkpoint.jsonl` is flushed after every source. Open `blocker-summary.md`, `summary.json`, or `progress.json` during the scan to see the latest snapshot. These reports refresh every 10 completed sources by default, on Ctrl+C, and at the end.
 
 ### 5.2 Understanding the Generated Portfolio Reports
 

@@ -6,22 +6,25 @@ each workflow's own generated Python package.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
-import os
 from pathlib import Path
 import re
+from shutil import rmtree
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Lock
 from time import perf_counter
 from typing import Any
+from uuid import uuid4
 from zipfile import BadZipFile
 from zlib import error as ZipDecompressionError
 
+from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
     additional_blockers, blocker_summary, blocker_summary_markdown, compiler_blocker, markdown_cell, missing_macro_references,
 )
-from .generator.macro_sources import collect_macro_sources, portfolio_macro_roots
+from .generator.macro_sources import collect_macro_sources, local_macro_sources, portfolio_macro_roots
 from .generator.package_compiler import ModularPackageGenerator
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
@@ -31,8 +34,8 @@ from .portfolio import (
     PackageBudget,
     _archive_definitions,
     _discover,
-    _linked,
     _read_definition,
+    stage_remote_source,
 )
 from .workflow_audit import collect_workflow_inventory
 
@@ -40,28 +43,6 @@ from .workflow_audit import collect_workflow_inventory
 def _slug_part(name: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name.strip()).strip("._")
     return cleaned or "workflow"
-
-
-def _discover_macro_dirs(roots: tuple[Path, ...]) -> tuple[Path, ...]:
-    dirs: list[Path] = []
-    seen: set[Path] = set()
-
-    def add(folder: Path) -> None:
-        resolved = folder.resolve()
-        if resolved not in seen and resolved.is_dir():
-            seen.add(resolved)
-            dirs.append(resolved)
-
-    for root in roots:
-        add(root)
-        if not root.is_dir():
-            continue
-        for folder, children, files in os.walk(root):
-            base = Path(folder)
-            children[:] = sorted(name for name in children if not _linked(base / name))
-            if any(name.lower().endswith(".yxmc") for name in files):
-                add(base)
-    return tuple(dirs)
 
 
 def _relative_target_parts(source: Path, root: Path, members: tuple[str, ...]) -> list[str]:
@@ -94,6 +75,47 @@ def _reserve_package_dir(base: Path, used: set[str]) -> Path:
     return candidate
 
 
+def _package_parts(parts) -> tuple[str, ...]:
+    # A reservation such as Desk-2 can collide with a source named Desk-2.
+    return tuple(re.sub(r"(?:-\d+)+$", "", part.casefold()) for part in parts)
+
+
+def _package_group(parts, bases):
+    return next((parts[:depth] for depth in range(1, len(parts) + 1) if parts[:depth] in bases), None)
+
+
+def _publish_packages(pending: Path, packages: Path, source: str, files: list[Path]) -> None:
+    if not files:
+        return
+    for relative in files:
+        if (packages / relative).exists():
+            raise FileExistsError(packages / relative)
+    # Keep enough information to undo a publish interrupted before the checkpoint.
+    atomic_json(pending / "publish.json", {"source": source, "files": [path.as_posix() for path in files]})
+    for relative in files:
+        target = packages / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (pending / "build" / relative).replace(target)
+
+
+def _recover_publications(pending_root: Path, packages: Path, completed) -> None:
+    if not pending_root.is_dir():
+        return
+    for pending in pending_root.iterdir():
+        if not pending.is_dir() or pending.resolve().parent != pending_root:
+            raise ValueError(f"Unexpected package staging path {pending}")
+        journal = pending / "publish.json"
+        if journal.is_file():
+            publication = json.loads(journal.read_bytes())
+            if publication["source"] not in completed:
+                for name in publication["files"]:
+                    target = (packages / name).resolve()
+                    if not target.is_relative_to(packages):
+                        raise ValueError(f"Unexpected package path {target}")
+                    target.unlink(missing_ok=True)
+        rmtree(pending)
+
+
 def _blocked_entry(source, members, blocker):
     return {
         "source": str(source), "members": list(members), "status": "blocked",
@@ -113,6 +135,7 @@ def _compile_one(
     levels: tuple[int, ...],
     semantics: str,
     delivery_profile: str | None,
+    write_package,
 ) -> dict[str, Any]:
     started = perf_counter()
     entry: dict[str, Any] = {
@@ -125,12 +148,13 @@ def _compile_one(
         "embedded_macros": [],
         "packages": {},
     }
-    roots = (workflow_path.parent, *macro_roots)
+    definition_path = workflow_path if members else source
+    roots = (definition_path.parent, *macro_roots)
     workflow = None
     stage = "parse"
     try:
         data = _read_definition(workflow_path, members[-1] if members else None)
-        workflow = XmlWorkflowParser().parse_xml(data, workflow_path)
+        workflow = XmlWorkflowParser().parse_xml(data, definition_path)
         stage = "validate_ir"
         errors = validate_workflow_ir(workflow)
         if errors or not workflow.nodes:
@@ -156,7 +180,7 @@ def _compile_one(
                 )
                 target_dir = destination / f"o{level}" if len(levels) > 1 else destination
                 stage = "emit"
-                written = artifact.write(target_dir)
+                written = write_package(artifact, target_dir)
                 entry["packages"][f"o{level}"] = {
                     "path": str(target_dir),
                     "entrypoint": str(target_dir / "cli.py"),
@@ -200,7 +224,9 @@ def _collect_archive_targets(
         entries = _archive_definitions(archive_path, members, work_dir, budget)
     except (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError) as error:
         return [], [_blocked_entry(source, members, compiler_blocker(error, "archive_extract"))]
-    archive_macro_dirs = _discover_macro_dirs((work_dir,))
+    archive_macro_dirs = sorted({work_dir, *(
+        work_dir / member.parent for member in entries if member.suffix.lower() == ".yxmc"
+    )})
     combined_macros = (*archive_macro_dirs, *extra_macro_roots)
     for index, member in enumerate(entries):
         suffix = member.suffix.lower()
@@ -240,6 +266,7 @@ def batch_convert(
     jobs: int = 4,
     verbose: bool = False,
     platform: str | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Convert workflows into standalone packages and optionally onboard those packages."""
     if platform is not None:
@@ -263,153 +290,197 @@ def batch_convert(
         raise ValueError("Every --macro-root must be a directory")
 
     output_dir = output_dir.resolve()
-    if output_dir.exists() and any(output_dir.iterdir() if output_dir.is_dir() else [output_dir]):
-        raise FileExistsError(f"Use a fresh --output-dir; target already exists: {output_dir}")
+    checkpoint = SourceCheckpoint(output_dir, resume=resume)
+    packages_root = output_dir / "packages"
+    packages_root.mkdir(exist_ok=True)
+    pending_root = output_dir / ".pending-packages"
+    if resume:
+        _recover_publications(pending_root, packages_root, checkpoint.records)
 
     started = perf_counter()
-    work, discovery_errors = _discover(sources)
-    discovered_roots = tuple(dict.fromkeys(root for _, root in work))
-    indexed_macro_dirs = _discover_macro_dirs((*discovered_roots, *resolved_macro_roots))
+    report_lock = Lock()
+    stop = Event()
+    initial_count = len(checkpoint.records)
+    total = initial_count
+    discovery_records = []
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    packages_root = output_dir / "packages"
-    packages_root.mkdir(parents=True, exist_ok=True)
-
-    results: list[dict[str, Any]] = [
-        {
-            **_blocked_entry(err["source"], err["members"], err["blockers"][0]),
+    def report(status):
+        rows = [*discovery_records, *(row for record in checkpoint.records.values() for row in record["rows"])]
+        rows.sort(key=lambda row: (row["source"], row["members"]))
+        skipped_assets = [row for row in rows if row["status"] == "skipped_asset"]
+        results = [row for row in rows if row["status"] != "skipped_asset"]
+        converted = sum(row["status"] == "converted" for row in results)
+        blocked = len(results) - converted
+        return {
+            "command": "batch-convert",
+            "status": "completed_with_blockers" if status == "completed" and blocked else status,
+            "output_dir": str(output_dir),
             "semantics": semantics,
             "optimization_levels": list(levels),
+            "delivery_profile": delivery_profile,
+            "native_equivalence": "unverified",
+            "summary": {
+                "completed_sources": len(checkpoint.records),
+                "total_sources": total,
+                "total": len(results),
+                "converted": converted,
+                "blocked": blocked,
+                "skipped_assets": len(skipped_assets),
+                "embedded_macro_links": sum(len(item.get("embedded_macros", ())) for item in results),
+                "elapsed_seconds": round(perf_counter() - started, 3),
+            },
+            "workflows": results,
+            "skipped_assets": skipped_assets,
+            "blocker_summary": blocker_summary(results),
         }
-        for err in discovery_errors
-    ]
 
-    skipped_assets = []
-    with TemporaryDirectory(prefix="a2p-batch-convert-") as temp_root:
-        temp_base = Path(temp_root).resolve()
-        targets = []
+    def refresh(current):
+        report_json = output_dir / "batch-report.json"
+        report_md = output_dir / "batch-report.md"
+        atomic_json(report_json, current)
+        _write_markdown_report(report_md, current)
+        return {**current, "report_json": str(report_json), "report_markdown": str(report_md)}
 
-        for idx, (path, root) in enumerate(work):
-            if path.suffix.lower() in PACKAGES:
-                sub_targets, sub_records = _collect_archive_targets(
-                    path,
-                    path,
-                    root,
-                    (),
-                    temp_base / f"archive-{idx}",
-                    PackageBudget(),
-                    indexed_macro_dirs,
-                )
-                results.extend(record for record in sub_records if record["status"] == "blocked")
-                skipped_assets.extend(record for record in sub_records if record["status"] == "skipped_asset")
-                targets.extend(sub_targets)
-            else:
-                targets.append((path, path, root, (), indexed_macro_dirs))
-
-        destinations = [packages_root.joinpath(*_relative_target_parts(src, root, members))
-                        for _, src, root, members, _ in targets]
-        used_paths: set[str] = set()
-        tasks = [(wf_path, src, members, _reserve_package_dir(dest, used_paths), m_roots)
-                 for (wf_path, src, _, members, m_roots), dest in zip(targets, destinations)]
-
-        total = len(tasks)
-        if verbose:
-            print(
-                f"[batch-convert] Discovered {total} workflow(s) (macros indexed from {len(indexed_macro_dirs)} dir(s), "
-                f"semantics={semantics}, optimization={optimization_level})",
-                file=sys.stderr,
-                flush=True,
-            )
-
-        def run_task(item: tuple[int, tuple[Path, Path, tuple[str, ...], Path, tuple[Path, ...]]]) -> dict[str, Any]:
-            index, (wf_path, src, members, dest, m_roots) = item
-            res = _compile_one(
-                wf_path,
-                source=src,
-                members=members,
-                destination=dest,
-                macro_roots=m_roots,
-                levels=levels,
-                semantics=semantics,
-                delivery_profile=delivery_profile,
-            )
-            if verbose:
-                label = f"{src.name}" + (f" [{'/'.join(members)}]" if members else "")
-                macro_note = f", {len(res['embedded_macros'])} macro(s) embedded" if res["embedded_macros"] else ""
-                if res["status"] == "converted":
-                    print(
-                        f"[batch-convert] [{index}/{total}] OK      {label} ({res['elapsed_seconds']:.1f}s{macro_note}) -> {dest}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+    def run_group(group, used, indexed_macro_dirs):
+        for source, root in group:
+            if stop.is_set():
+                break
+            pending = pending_root / uuid4().hex
+            with TemporaryDirectory(prefix="a2p-batch-convert-") as temp:
+                work_dir = Path(temp).resolve()
+                archive = source.suffix.lower() in PACKAGES
+                try:
+                    staged = stage_remote_source(source, work_dir / "source")
+                except (OSError, ValueError) as error:
+                    stage = "archive_extract" if archive else "parse"
+                    targets, records = [], [_blocked_entry(source, (), compiler_blocker(error, stage))]
                 else:
-                    err = res.get("error", {})
-                    print(
-                        f"[batch-convert] [{index}/{total}] BLOCKED {label} ({err.get('type', 'Error')}: {err.get('message', '')})",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-            return res
+                    if archive:
+                        targets, records = _collect_archive_targets(
+                            staged, source, root, (), work_dir / "archive", PackageBudget(), indexed_macro_dirs,
+                        )
+                    else:
+                        targets, records = [(staged, source, root, (), indexed_macro_dirs)], []
 
-        # A child package would create a nonempty destination for its parent. Run each
-        # related group parent-first while independent destinations remain concurrent.
+                tasks = []
+                for path, _, _, members, roots in targets:
+                    relative = Path(*_relative_target_parts(source, root, members))
+                    destination = _reserve_package_dir(packages_root / relative, used)
+                    tasks.append((path, members, destination, roots))
+
+                build = pending / "build"
+                emitted = []
+
+                def write_package(artifact, destination):
+                    for parent in (destination, *destination.parents):
+                        if parent == packages_root:
+                            break
+                        if parent.exists() and not parent.is_dir():
+                            raise FileExistsError(parent)
+                    written = artifact.write(build / destination.relative_to(packages_root))
+                    relative_files = [path.relative_to(build) for path in written]
+                    for relative in relative_files:
+                        if (packages_root / relative).exists():
+                            raise FileExistsError(packages_root / relative)
+                    emitted.extend(relative_files)
+                    return written
+
+                with local_macro_sources(work_dir / "macros", stage_remote_source):
+                    for path, members, destination, roots in sorted(tasks, key=lambda task: len(task[2].parts)):
+                        records.append(_compile_one(
+                            path, source=source, members=members, destination=destination, macro_roots=roots,
+                            levels=levels, semantics=semantics, delivery_profile=delivery_profile,
+                            write_package=write_package,
+                        ))
+
+                _publish_packages(pending, packages_root, str(source), emitted)
+                with report_lock:
+                    checkpoint.append(str(source), records, destinations=[str(task[2]) for task in tasks])
+                    count = len(checkpoint.records)
+                    if verbose:
+                        print(f"[batch-convert] {count}/{total} sources completed {source}", file=sys.stderr, flush=True)
+                    if (count - initial_count) % 10 == 0:
+                        refresh(report("interrupted" if stop.is_set() else "running"))
+            if pending.exists():
+                rmtree(pending)
+
+    try:
+        macro_dirs = {}
+        work, discovery_errors = _discover(
+            sources, completed=checkpoint.records, macro_dirs=macro_dirs, macro_roots=resolved_macro_roots,
+        )
+        for err in discovery_errors:
+            discovery_records.append({
+                **_blocked_entry(err["source"], err["members"], err["blockers"][0]),
+                "semantics": semantics, "optimization_levels": list(levels),
+            })
+        total += len(work)
+        if verbose:
+            print(f"[batch-convert] {total} sources discovered ({initial_count} checkpointed)",
+                  file=sys.stderr, flush=True)
+        refresh(report("running"))
+
+        # An archive can emit at its base or below it. Only bases that can
+        # overlap need to share a worker and run in parent-first order.
+        bases = {job: _package_parts(_relative_target_parts(*job, ())) for job in work}
+        base_paths = set(bases.values())
         groups = {}
-        for item in sorted(enumerate(tasks, 1), key=lambda item: len(item[1][3].parts)):
-            dest = item[1][3]
-            key = next((parent.as_posix().casefold() for parent in reversed(dest.parents)
-                        if parent.as_posix().casefold() in groups), dest.as_posix().casefold())
-            groups.setdefault(key, []).append(item)
+        for job in sorted(work, key=lambda job: (len(bases[job]), job[0].suffix.lower() in PACKAGES, job[0])):
+            groups.setdefault(_package_group(bases[job], base_paths), []).append(job)
+        used_by_group = {key: set() for key in groups}
+        for record in checkpoint.records.values():
+            for destination in record["destinations"]:
+                path = Path(destination)
+                key = _package_group(_package_parts(path.relative_to(packages_root).parts), groups)
+                if key in used_by_group:
+                    used_by_group[key].add(path.as_posix().casefold())
 
-        def run_group(group):
-            return [run_task(item) for item in group]
+        indexed_macro_dirs = tuple(macro_dirs)
+        with ThreadPoolExecutor(max_workers=jobs) as executor:
+            futures = []
+            try:
+                for key, group in groups.items():
+                    futures.append(executor.submit(run_group, group, used_by_group[key], indexed_macro_dirs))
+                for future in as_completed(futures):
+                    future.result()
+            except BaseException as error:
+                stop.set()
+                for future in futures:
+                    future.cancel()
+                if isinstance(error, KeyboardInterrupt):
+                    with report_lock:
+                        refresh(report("interrupted"))
+                raise
+        if pending_root.exists():
+            pending_root.rmdir()
 
-        if jobs == 1 or len(groups) <= 1:
-            compiled = [result for group in groups.values() for result in run_group(group)]
-        else:
-            with ThreadPoolExecutor(max_workers=jobs) as executor:
-                compiled = [result for group in executor.map(run_group, groups.values()) for result in group]
-        results.extend(compiled)
+        current = report("completed")
+        if platform is not None:
+            from .platform_onboard import onboard_batch
 
-    results.sort(key=lambda item: (item["source"], item["members"]))
-    converted_count = sum(1 for item in results if item["status"] == "converted")
-    blocked_count = len(results) - converted_count
-    report: dict[str, Any] = {
-        "command": "batch-convert",
-        "status": "completed" if blocked_count == 0 else "completed_with_blockers",
-        "output_dir": str(output_dir),
-        "semantics": semantics,
-        "optimization_levels": list(levels),
-        "delivery_profile": delivery_profile,
-        "native_equivalence": "unverified",
-        "summary": {
-            "total": len(results),
-            "converted": converted_count,
-            "blocked": blocked_count,
-            "skipped_assets": len(skipped_assets),
-            "embedded_macro_links": sum(len(item.get("embedded_macros", ())) for item in results),
-            "elapsed_seconds": round(perf_counter() - started, 3),
-        },
-        "workflows": results,
-        "skipped_assets": skipped_assets,
-        "blocker_summary": blocker_summary(results),
-    }
-    if platform is not None:
-        from .platform_onboard import onboard_batch
-
-        deployment = onboard_batch(packages_root, output_dir / f"deploy_{platform}", platform=platform)
-        report["platform_deployment"] = deployment
-        if deployment["status"] != "completed":
-            report["status"] = "completed_with_blockers"
-        manifest_path = output_dir / "batch-manifest.json"
-        report["batch_manifest"] = str(manifest_path)
-        manifest_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    report_json = output_dir / "batch-report.json"
-    report_md = output_dir / "batch-report.md"
-    report_json.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    _write_markdown_report(report_md, report)
-    report["report_json"] = str(report_json)
-    report["report_markdown"] = str(report_md)
-    return report
+            manifest_path = output_dir / "batch-manifest.json"
+            previous = None
+            if resume and not work and manifest_path.is_file():
+                previous = json.loads(manifest_path.read_bytes()).get("platform_deployment")
+            if (previous and previous["platform"] == platform
+                    and (Path(previous["output_dir"]) / previous["manifest"]).is_file()):
+                deployment = previous
+            else:
+                deploy_dir = output_dir / f"deploy_{platform}"
+                suffix = 2
+                while resume and deploy_dir.exists():
+                    deploy_dir = output_dir / f"deploy_{platform}-{suffix}"
+                    suffix += 1
+                deployment = onboard_batch(packages_root, deploy_dir, platform=platform)
+            current["platform_deployment"] = deployment
+            if deployment["status"] != "completed":
+                current["status"] = "completed_with_blockers"
+            current["batch_manifest"] = str(manifest_path)
+            atomic_json(manifest_path, current)
+        return refresh(current)
+    except KeyboardInterrupt:
+        refresh(report("interrupted"))
+        raise
 
 
 def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
@@ -417,6 +488,7 @@ def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
     lines = [
         "# Batch conversion report",
         "",
+        f"- Sources completed: **{summary['completed_sources']} / {summary['total_sources']}** ({report['status']})",
         f"- Converted: **{summary['converted']} / {summary['total']}** (blocked: {summary['blocked']})",
         f"- Semantics: `{report['semantics']}` | Optimization levels: `{report['optimization_levels']}` | Native Designer parity: `{report['native_equivalence']}`",
         f"- Embedded macro references folded into workflow packages: {summary['embedded_macro_links']}",
@@ -444,4 +516,4 @@ def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
         lines.append("| " + " | ".join(map(markdown_cell, (
             label, item["status"], macros, detail, stage, category, location, additional,
         ))) + " |")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_text(path, "\n".join(lines) + "\n")

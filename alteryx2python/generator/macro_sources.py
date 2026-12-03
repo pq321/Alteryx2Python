@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,6 +11,17 @@ from xml.etree import ElementTree as ET
 
 
 _SCAN_MACRO_ROOTS = ContextVar("scan_macro_roots", default=None)
+_LOCAL_MACRO_SOURCES = ContextVar("local_macro_sources", default=None)
+
+
+@contextmanager
+def local_macro_sources(directory, stage_source):
+    """Keep UNC macro XML local and retain the original base for relative calls."""
+    token = _LOCAL_MACRO_SOURCES.set((directory, stage_source, {}, {}))
+    try:
+        yield
+    finally:
+        _LOCAL_MACRO_SOURCES.reset(token)
 
 
 @contextmanager
@@ -58,6 +70,10 @@ def _installed_macro_roots():
 
 def resolve_macro_path(raw, base, embedded=()):
     roots = _SCAN_MACRO_ROOTS.get()
+    local = _LOCAL_MACRO_SOURCES.get()
+    if local is not None:
+        directory, stage_source, staged, original_dirs = local
+        base = original_dirs.get(Path(base), base)
     path = Path(raw.replace("\\", "/") if roots is not None else raw)
     if roots is not None and (
         path.suffix.lower() != ".yxmc" or (PureWindowsPath(raw).drive and not path.is_absolute())
@@ -72,10 +88,21 @@ def resolve_macro_path(raw, base, embedded=()):
     for candidate in candidates:
         if roots is not None and not any(Path(os.path.abspath(candidate)).is_relative_to(root) for root in roots):
             continue
+        if local is not None and candidate in staged:
+            return staged[candidate]
         selected = candidate.resolve()
         if roots is not None and not any(selected.is_relative_to(root) for root in roots):
             continue
-        if selected.is_file() or str(selected) in embedded:
+        if str(selected) in embedded:
+            return selected
+        if selected.is_file():
+            if local is not None and str(selected).startswith(("\\\\", "//")):
+                if selected not in staged:
+                    key = hashlib.sha256(os.fsencode(selected.parent)).hexdigest()
+                    staged[selected] = stage_source(selected, directory / key)
+                    original_dirs[staged[selected].parent] = selected.parent
+                staged[candidate] = staged[selected]
+                return staged[selected]
             return selected
     return None
 

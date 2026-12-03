@@ -35,6 +35,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         report, exit_code = args.func(args)
+    except KeyboardInterrupt:
+        if args.command not in {"scan-portfolio", "batch-convert"}:
+            raise
+        report = {"command": args.command, "status": "interrupted", "output_dir": str(args.output_dir)}
+        exit_code = 130
     except Exception as exc:  # pragma: no cover - exercised through subprocess CLI tests
         report = _error_report(args.command, exc)
         exit_code = 2
@@ -114,10 +119,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
     portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")
-    portfolio.add_argument("--output-dir", type=Path, required=True, help="New directory for portfolio reports and blocker summary")
+    portfolio.add_argument("--output-dir", type=Path, required=True, help="Directory for portfolio reports and checkpoints")
     portfolio.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent source scans (default: 4)")
     portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
                            help="Additional directory for local shared macros")
+    portfolio.add_argument("--resume", action="store_true", help="Reuse completed sources from checkpoint.jsonl")
+    portfolio.add_argument("-v", "--verbose", action="store_true", help="Print progress for each completed source")
     portfolio.set_defaults(func=_scan_portfolio_command)
 
     batch = subparsers.add_parser(
@@ -125,7 +132,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Directly convert workflows, folders, or YXZP archives into standalone Python packages without Designer",
     )
     batch.add_argument("sources", type=Path, nargs="+", help="Workflow file, archive (.yxzp/.zip), or folder to convert recursively")
-    batch.add_argument("--output-dir", type=Path, required=True, help="New directory for generated packages and batch reports")
+    batch.add_argument("--output-dir", type=Path, required=True, help="Directory for generated packages, reports and checkpoints")
     batch.add_argument("--optimization-level", "-O", choices=["0", "2", "both"], default="2",
                        help="Emit -O0, -O2 (default), or both per workflow")
     batch.add_argument("--semantics", choices=["strict", "modern"], default="strict",
@@ -133,9 +140,10 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--delivery-profile", choices=["html-draft-v1", "html-smtp-v1", "xlsx-table-v1"])
     batch.add_argument("--macro-root", type=Path, action="append", default=[],
                        help="Additional directory for local shared macros (.yxmc files are embedded into calling workflows)")
-    batch.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent workflow conversions (default: 4)")
+    batch.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent source conversions (default: 4)")
     batch.add_argument("--platform", choices=PLATFORMS, help="Onboard the generated packages to this platform")
-    batch.add_argument("-v", "--verbose", action="store_true", help="Print live per-workflow conversion progress")
+    batch.add_argument("--resume", action="store_true", help="Reuse completed sources from checkpoint.jsonl")
+    batch.add_argument("-v", "--verbose", action="store_true", help="Print progress for each completed source")
     batch.add_argument("--log")
     batch.set_defaults(func=_batch_convert_command)
 
@@ -699,14 +707,14 @@ def _audit_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 
 def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-    from alteryx2python.portfolio import scan_portfolio, shareable_summary, write_portfolio
+    from alteryx2python.portfolio import scan_portfolio, shareable_summary
 
     if not 1 <= args.jobs <= 64:
         raise ValueError("--jobs must be between 1 and 64")
-    if args.output_dir.exists():
-        raise FileExistsError(args.output_dir)
-    rows, summary = scan_portfolio(args.sources, jobs=args.jobs, macro_roots=args.macro_root)
-    write_portfolio(args.output_dir, rows, summary)
+    _, summary = scan_portfolio(
+        args.sources, jobs=args.jobs, macro_roots=args.macro_root,
+        output_dir=args.output_dir, resume=args.resume, verbose=args.verbose,
+    )
     incomplete = summary["scan_errors"] or not summary["workflow_count"]
     counts = shareable_summary(summary)
     return {"command": "scan-portfolio", "status": "incomplete" if incomplete else "completed", **counts}, (
@@ -1292,6 +1300,7 @@ def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], in
         jobs=args.jobs,
         verbose=args.verbose,
         platform=args.platform,
+        resume=args.resume,
     )
     return report, 0 if report["status"] == "completed" else 1
 
