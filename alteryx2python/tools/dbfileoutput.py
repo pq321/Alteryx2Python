@@ -175,7 +175,7 @@ def _write_delimited_text(path: Path, output_frame: pd.DataFrame, config: dict[s
 
 
 class _BulkExcelUnsupported(Exception):
-    """Use the general Excel writer for values outside the bulk serializer."""
+    """Use the general Excel writer for unsupported values or workbook layouts."""
 
 
 def _excel_temporal_value(value, parse, date_only):
@@ -203,16 +203,117 @@ def _convert_excel_temporal_columns(frame):
     return frame
 
 
-def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
-    """Write a new workbook, returning false when it needs the general serializer."""
-    from datetime import date, datetime, time, timedelta
+def _stage_excel_write(path, writer_fn):
+    import shutil
+    import tempfile
     from uuid import uuid4
-    from xml.sax.saxutils import quoteattr
-    from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+    # A sibling inherits the destination folder's ACLs and permits atomic publication.
+    scratch = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
+    try:
+        if os.name != "nt" or str(path).startswith("\\\\"):
+            with tempfile.TemporaryDirectory(prefix="a2p-xlsx-") as directory:
+                local = Path(directory) / path.name
+                writer_fn(local)
+                shutil.copyfile(local, scratch)
+        else:
+            writer_fn(scratch)
+        scratch.replace(path)
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
+def _stream_bulk_worksheet_xml(stream, frame, header, styles, *, sheet_pr_xml="", dimension=None, epoch=None):
+    from datetime import date, datetime, time, timedelta
 
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, IllegalCharacterError
     from openpyxl.utils.cell import get_column_letter
-    from openpyxl.utils.datetime import to_excel
+    from openpyxl.utils.datetime import WINDOWS_EPOCH, to_excel
+
+    if len(frame.columns) > 16384 or len(frame) + int(header) > 1048576:
+        raise _BulkExcelUnsupported()
+    epoch = WINDOWS_EPOCH if epoch is None else epoch
+    integer_style = styles.get("int")
+    int_attribute = f' s="{integer_style}"' if integer_style is not None else ""
+
+    prefixes = [f'<c r="{get_column_letter(i)}' for i in range(1, len(frame.columns) + 1)]
+    illegal_character = ILLEGAL_CHARACTERS_RE.search
+
+    def escape_text(value):
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
+
+    def inline(value):
+        if illegal_character(value):
+            raise IllegalCharacterError(f"{value} cannot be used in worksheets.")
+        space = ' xml:space="preserve"' if value != value.strip() else ""
+        return f'" t="inlineStr"><is><t{space}>{escape_text(value)}</t></is></c>'
+
+    def cell_xml(value):
+        if hasattr(value, "item") and not isinstance(value, (bytes, bytearray, str, dict)):
+            value = value.item()
+        kind = type(value)
+        if kind is str:
+            return inline(value.replace("\r\n", "\n")[:32767])
+        if kind is int:
+            number = str(value) if -(2**53) <= value <= 2**53 else "%.16g" % value
+            return f'"{int_attribute} t="n"><v>{number}</v></c>'
+        if kind is float:
+            if math.isnan(value):
+                return '" t="n"></c>'
+            if math.isinf(value):
+                return inline(str(value))
+            number = "%.16g" % value
+            if number == "-0" or float(number) != value:
+                number = repr(value)
+            return f'" t="n"><v>{number}</v></c>'
+        if kind is bool:
+            return '" t="b"><v>1</v></c>' if value else '" t="b"><v>0</v></c>'
+        if isinstance(value, _ExcelError):
+            return f'" t="e"><v>{escape_text(value[:32767])}</v></c>'
+        if isinstance(value, str):
+            return inline(value.replace("\r\n", "\n")[:32767])
+        if isinstance(value, (date, time, timedelta)):
+            if getattr(value, "tzinfo", None) is not None:
+                raise TypeError("Excel does not support timezones in datetimes. "
+                                "The tzinfo in the datetime/time object must be set to None.")
+            if isinstance(value, datetime):
+                style = styles["datetime"]
+            elif isinstance(value, date):
+                style = styles["date"]
+            else:
+                style = styles["time"] if isinstance(value, time) else styles["timedelta"]
+            return f'" s="{style}" t="n"><v>{to_excel(value, epoch):.16g}</v></c>'
+        raise _BulkExcelUnsupported()
+
+    def append_row(row, index):
+        number = str(index)
+        chunk.append(f'<row r="{number}">')
+        for prefix, value in zip(prefixes, row):
+            if value is not None:
+                chunk.extend((prefix, number, cell_xml(value)))
+        chunk.append("</row>")
+
+    chunk = ['<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">', sheet_pr_xml]
+    if dimension:
+        chunk.append(f'<dimension ref="{dimension}"/>')
+    chunk.append("<sheetData>")
+    if header and prefixes:
+        append_row(frame.columns, 1)
+    columns = [series.astype(object).where(series.notna(), None).tolist() for _, series in frame.items()]
+    for index, row in enumerate(zip(*columns), 1 + int(header)):
+        append_row(row, index)
+        if len(chunk) >= 24_000:
+            stream.write("".join(chunk).encode("utf-8"))
+            chunk.clear()
+    chunk.append("</sheetData></worksheet>")
+    stream.write("".join(chunk).encode("utf-8"))
+
+
+def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
+    """Write a new workbook, returning false when it needs the general serializer."""
+    from xml.sax.saxutils import quoteattr
+    from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
     from openpyxl.workbook.child import INVALID_TITLE_REGEX
 
     if not sheet or INVALID_TITLE_REGEX.search(sheet) or len(sheet) > 31:
@@ -265,96 +366,328 @@ def _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
               '</cellStyles></styleSheet>'
         ),
     }
-    prefixes = [f'<c r="{get_column_letter(i)}' for i in range(1, len(frame.columns) + 1)]
-    illegal_character = ILLEGAL_CHARACTERS_RE.search
+    styles = {"int": 1 if native_integer_style else None, "date": 2, "datetime": 3, "time": 4, "timedelta": 5}
 
-    def escape_text(value):
-        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
-
-    def inline(value):
-        if illegal_character(value):
-            raise IllegalCharacterError(f"{value} cannot be used in worksheets.")
-        space = ' xml:space="preserve"' if value != value.strip() else ""
-        return f'" t="inlineStr"><is><t{space}>{escape_text(value)}</t></is></c>'
-
-    def cell_xml(value):
-        if hasattr(value, "item") and not isinstance(value, (bytes, bytearray, str, dict)):
-            value = value.item()
-        kind = type(value)
-        if kind is str:
-            return inline(value.replace("\r\n", "\n")[:32767])
-        if kind is int:
-            number = str(value) if -(2**53) <= value <= 2**53 else "%.16g" % value
-            style = ' s="1"' if native_integer_style else ""
-            return f'"{style} t="n"><v>{number}</v></c>'
-        if kind is float:
-            if math.isinf(value):
-                return inline(str(value))
-            number = "%.16g" % value
-            if number == "-0" or float(number) != value:
-                number = repr(value)
-            return f'" t="n"><v>{number}</v></c>'
-        if kind is bool:
-            return '" t="b"><v>1</v></c>' if value else '" t="b"><v>0</v></c>'
-        if isinstance(value, _ExcelError):
-            return f'" t="e"><v>{escape_text(value[:32767])}</v></c>'
-        if isinstance(value, str):
-            return inline(value.replace("\r\n", "\n")[:32767])
-        if isinstance(value, (date, time, timedelta)):
-            if getattr(value, "tzinfo", None) is not None:
-                raise TypeError("Excel does not support timezones in datetimes. "
-                                "The tzinfo in the datetime/time object must be set to None.")
-            if isinstance(value, datetime):
-                style = 3
-            elif isinstance(value, date):
-                style = 2
-            else:
-                style = 4 if isinstance(value, time) else 5
-            return f'" s="{style}" t="n"><v>{to_excel(value):.16g}</v></c>'
-        raise _BulkExcelUnsupported()
-
-    def append_row(row, index):
-        number = str(index)
-        chunk.append(f'<row r="{number}">')
-        for prefix, value in zip(prefixes, row):
-            if value is not None:
-                chunk.extend((prefix, number, cell_xml(value)))
-        chunk.append("</row>")
-
-    # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
-    scratch = path.with_name(f".{path.stem}.{uuid4().hex}.tmp{path.suffix}")
-    try:
+    def write(scratch):
         with ZipFile(scratch, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
             for name, xml in parts.items():
                 # Stable ZIP timestamps let compare share a digest between identical target files.
                 archive.writestr(ZipInfo(name), xml, compress_type=ZIP_DEFLATED, compresslevel=1)
             with archive.open("xl/worksheets/sheet1.xml", "w") as stream:
-                chunk = [f'<worksheet xmlns="{main}"><sheetData>']
-                if header and prefixes:
-                    append_row(frame.columns, 1)
-                columns = [
-                    series.astype(object).where(series.notna(), None).tolist()
-                    for _, series in frame.items()
-                ]
-                for index, row in enumerate(zip(*columns), 1 + int(header)):
-                    append_row(row, index)
-                    if len(chunk) >= 24_000:
-                        stream.write("".join(chunk).encode("utf-8"))
-                        chunk.clear()
-                chunk.append("</sheetData></worksheet>")
-                stream.write("".join(chunk).encode("utf-8"))
-        scratch.replace(path)
+                _stream_bulk_worksheet_xml(stream, frame, header, styles)
+
+    try:
+        _stage_excel_write(path, write)
     except _BulkExcelUnsupported:
         return False
-    finally:
-        scratch.unlink(missing_ok=True)
+    return True
+
+
+def _read_excel_metadata(archive, name):
+    from xml.etree import ElementTree as ET
+
+    # ElementTree normally drops namespace bindings used only in attribute values
+    # such as mc:Ignorable. Retain the declarations in their original scopes.
+    declarations = {}
+    pending = {}
+    with archive.open(name) as stream:
+        events = ET.iterparse(stream, events=("start-ns", "start"))
+        for event, item in events:
+            if event == "start-ns":
+                prefix, uri = item
+                pending[prefix] = uri
+            elif pending:
+                declarations[item] = pending
+                pending = {}
+    root = events.root
+    original = ET.tostring(root)
+
+    def serialize():
+        if ET.tostring(root) == original:
+            return None
+
+        def restore_names(element, inherited):
+            local = declarations.get(element, {}).copy()
+            scope = inherited | local
+
+            def qualify(expanded, attribute=False):
+                if not expanded.startswith("{"):
+                    return expanded
+                uri, name = expanded[1:].split("}", 1)
+                if not attribute and scope.get("") == uri:
+                    return name
+                for prefix, bound in scope.items():
+                    if prefix and bound == uri:
+                        return f"{prefix}:{name}"
+                prefix = next(f"ns{index}" for index in range(len(scope) + 1) if f"ns{index}" not in scope)
+                local[prefix] = scope[prefix] = uri
+                return f"{prefix}:{name}"
+
+            element.tag = qualify(element.tag)
+            attrs = {qualify(key, attribute=True): value for key, value in element.attrib.items()}
+            element.attrib.clear()
+            element.attrib.update({f"xmlns:{prefix}" if prefix else "xmlns": uri for prefix, uri in local.items()})
+            element.attrib.update(attrs)
+            for child in element:
+                restore_names(child, scope)
+
+        restore_names(root, {"xml": "http://www.w3.org/XML/1998/namespace"})
+        return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+    return root, serialize
+
+
+def _excel_replacement_styles(root, namespace, native_integer_style):
+    from xml.etree import ElementTree as ET
+
+    xfs = root.find(namespace + "cellXfs")
+    style_bases = root.find(namespace + "cellStyleXfs")
+    if xfs is None or not len(xfs) or style_bases is None or not len(style_bases):
+        raise _BulkExcelUnsupported()
+    formats = root.find(namespace + "numFmts")
+    if formats is None:
+        formats = ET.Element(namespace + "numFmts")
+        root.insert(0, formats)
+    format_tag = namespace + "numFmt"
+    used_ids = {int(fmt.attrib["numFmtId"]) for fmt in root.iter(format_tag)}
+    used_ids.update(int(xf.get("numFmtId", "0")) for xf in root.iter(namespace + "xf"))
+    format_ids = {fmt.attrib["formatCode"]: int(fmt.attrib["numFmtId"]) for fmt in formats.findall(format_tag)}
+
+    for code in ("yyyy-mm-dd", "yyyy-mm-dd h:mm:ss"):
+        if code in format_ids:
+            continue
+        number_id = 164
+        while number_id in used_ids:
+            number_id += 1
+        used_ids.add(number_id)
+        format_ids[code] = number_id
+        ET.SubElement(formats, format_tag, numFmtId=str(number_id), formatCode=code)
+        formats.set("count", str(len(formats)))
+
+    styles = {}
+    plain = {"fontId": "0", "fillId": "0", "borderId": "0", "xfId": "0"}
+    needed = {"int": 1, "date": format_ids["yyyy-mm-dd"], "datetime": format_ids["yyyy-mm-dd h:mm:ss"],
+              "time": 21, "timedelta": 46}
+    for kind, number_id in needed.items():
+        if kind == "int" and not native_integer_style:
+            continue
+        attributes = {"numFmtId": str(number_id), **plain, "applyNumberFormat": "1"}
+        for index, xf in enumerate(xfs):
+            if (xf.tag == namespace + "xf" and not len(xf)
+                    and xf.attrib.keys() <= attributes.keys()
+                    and xf.get("applyNumberFormat", "1") in ("1", "true")
+                    and all(xf.get(key, "0") == value for key, value in attributes.items()
+                            if key != "applyNumberFormat")):
+                styles[kind] = index
+                break
+        else:
+            styles[kind] = len(xfs)
+            ET.SubElement(xfs, namespace + "xf", attributes)
+            xfs.set("count", str(len(xfs)))
+    return styles
+
+
+def _excel_sheet_properties(archive, name, main):
+    from xml.parsers import expat
+    from xml.sax.saxutils import quoteattr
+
+    code_name = None
+
+    def start(tag, attrs):
+        nonlocal code_name
+        if tag == main + "}sheetData":
+            raise StopIteration
+        if tag in (main + "}tableParts", main + "}drawing", main + "}legacyDrawing"):
+            raise _BulkExcelUnsupported()
+        if tag == main + "}sheetPr":
+            code_name = attrs.get("codeName")
+
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.StartElementHandler = start
+    with archive.open(name) as stream:
+        try:
+            parser.Parse(stream.read(16 * 1024), False)
+        except StopIteration:
+            return f"<sheetPr codeName={quoteattr(code_name)}/>" if code_name is not None else ""
+    raise _BulkExcelUnsupported()
+
+
+def _excel_sheet_zip_metadata(source, sheet, sheet_index, macro_enabled, native_integer_style):
+    import posixpath
+    from itertools import count
+    from xml.etree import ElementTree as ET
+
+    from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
+
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    office_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package = "http://schemas.openxmlformats.org/package/2006"
+    ns = f"{{{main}}}"
+    rel_tag = f"{{{package}/relationships}}Relationship"
+    override_tag = f"{{{package}/content-types}}Override"
+    relationship_id = f"{{{office_rel}}}id"
+    documents = {
+        name: _read_excel_metadata(source, name)
+        for name in ("xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[Content_Types].xml", "xl/styles.xml")
+    }
+    workbook, relations, types, styles_xml = (root for root, _ in documents.values())
+    sheets = workbook.find(ns + "sheets")
+    if sheets is None or styles_xml.tag != ns + "styleSheet":
+        raise _BulkExcelUnsupported()
+    original_order = list(sheets)
+    if any(item.tag != ns + "sheet" for item in original_order):
+        raise _BulkExcelUnsupported()
+    relationships = {rel.attrib["Id"]: rel for rel in relations.findall(rel_tag)}
+    overrides = {part.attrib["PartName"]: part for part in types.findall(override_tag)}
+    names = set(source.namelist())
+    workbook_type = overrides["/xl/workbook.xml"]
+    macro_type = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+    if not macro_enabled and (workbook_type.get("ContentType") == macro_type or "xl/vbaProject.bin" in names):
+        raise _BulkExcelUnsupported()
+
+    def target_path(relationship):
+        if relationship.get("TargetMode", "Internal") != "Internal":
+            raise _BulkExcelUnsupported()
+        target = relationship.attrib["Target"]
+        if target.startswith("/"):
+            return posixpath.normpath(target).lstrip("/")
+        return posixpath.normpath(posixpath.join("xl", target))
+
+    existing = next((item for item in original_order if item.attrib["name"] == sheet), None)
+    sheet_pr_xml = ""
+    if existing is not None:
+        relationship = relationships[existing.attrib[relationship_id]]
+        if relationship.get("Type") != office_rel + "/worksheet":
+            raise _BulkExcelUnsupported()
+        member = target_path(relationship)
+        folder, basename = posixpath.split(member)
+        if member not in names or posixpath.join(folder, "_rels", basename + ".rels") in names:
+            raise _BulkExcelUnsupported()
+        sheet_pr_xml = _excel_sheet_properties(source, member, main)
+        if sheet_index is not None:
+            sheets.remove(existing)
+            sheets.insert(min(sheet_index, len(sheets)), existing)
+    else:
+        if any(item.attrib["name"].lower() == sheet.lower() for item in original_order):
+            raise _BulkExcelUnsupported()
+        sheet_id = max((int(item.attrib["sheetId"]) for item in original_order), default=0) + 1
+        rid = next(f"rId{i}" for i in count(1) if f"rId{i}" not in relationships)
+        reserved = names | {part.lstrip("/") for part in overrides}
+        reserved.update(target_path(rel) for rel in relationships.values()
+                        if rel.get("TargetMode", "Internal") == "Internal")
+        filename = next(f"sheet{i}.xml" for i in count(1)
+                        if f"xl/worksheets/sheet{i}.xml" not in reserved
+                        and f"xl/worksheets/_rels/sheet{i}.xml.rels" not in reserved)
+        member = f"xl/worksheets/{filename}"
+        created = ET.Element(ns + "sheet", {"name": sheet, "sheetId": str(sheet_id), relationship_id: rid})
+        sheets.insert(len(sheets) if sheet_index is None else sheet_index, created)
+        ET.SubElement(relations, rel_tag, Id=rid, Type=office_rel + "/worksheet", Target=f"worksheets/{filename}")
+        ET.SubElement(types, override_tag, PartName="/" + member,
+                      ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+
+    if list(sheets) != original_order:
+        new_positions = {element: index for index, element in enumerate(sheets)}
+        positions = {index: new_positions[element] for index, element in enumerate(original_order)}
+        # These workbook properties refer to positions, whereas sheet relationships use stable IDs.
+        for item in workbook.findall(f"{ns}definedNames/{ns}definedName"):
+            if "localSheetId" in item.attrib:
+                index = int(item.attrib["localSheetId"])
+                item.set("localSheetId", str(positions.get(index, index)))
+        for view in workbook.findall(f"{ns}bookViews/{ns}workbookView"):
+            for key in ("activeTab", "firstSheet"):
+                index = int(view.get(key, "0"))
+                if index in positions and positions[index] != index:
+                    view.set(key, str(positions[index]))
+
+    removed = {"xl/calcChain.xml"}
+    for relationship in relationships.values():
+        if relationship.get("Type") == office_rel + "/calcChain":
+            removed.add(target_path(relationship))
+            relations.remove(relationship)
+    for name in removed:
+        if "/" + name in overrides:
+            types.remove(overrides["/" + name])
+    if macro_enabled:
+        workbook_type.set("ContentType", macro_type)
+
+    calc = workbook.find(ns + "calcPr")
+    if calc is None:
+        calc = ET.Element(ns + "calcPr")
+        following = {"oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes",
+                     "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst"}
+        position = next((i for i, child in enumerate(workbook)
+                         if child.tag.startswith(ns) and child.tag[len(ns):] in following), len(workbook))
+        workbook.insert(position, calc)
+    calc.set("fullCalcOnLoad", "1")
+
+    properties = workbook.find(ns + "workbookPr")
+    epoch = MAC_EPOCH if properties is not None and properties.get("date1904") in ("1", "true") else WINDOWS_EPOCH
+    styles = _excel_replacement_styles(styles_xml, ns, native_integer_style)
+    replacements = {}
+    for name, (_, serialize) in documents.items():
+        data = serialize()
+        if data is not None:
+            replacements[name] = data
+    return member, sheet_pr_xml, epoch, styles, replacements, removed
+
+
+def _replace_sheet_in_workbook_zip(path, template, frame, sheet, header, sheet_index, native_integer_style):
+    from copy import copy
+    from shutil import copyfileobj
+    from xml.etree.ElementTree import ParseError
+    from xml.parsers.expat import ExpatError
+    from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.utils.cell import get_column_letter
+    from openpyxl.workbook.child import INVALID_TITLE_REGEX
+
+    rows = len(frame) + int(header)
+    cols = len(frame.columns)
+    if (not sheet or INVALID_TITLE_REGEX.search(sheet) or ILLEGAL_CHARACTERS_RE.search(sheet) or len(sheet) > 31
+            or rows > 1048576 or cols > 16384):
+        return False
+    dimension = f"A1:{get_column_letter(cols)}{rows}" if rows and cols else None
+
+    def write(scratch):
+        with ZipFile(template) as source:
+            members = source.infolist()
+            if (len({item.filename for item in members}) != len(members)
+                    or any(item.flag_bits & 1 for item in members)):
+                raise _BulkExcelUnsupported()
+            member, sheet_pr, epoch, styles, replacements, removed = _excel_sheet_zip_metadata(
+                source, sheet, sheet_index, path.suffix.lower() == ".xlsm", native_integer_style,
+            )
+            removed.add(member)
+            with ZipFile(scratch, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+                archive.comment = source.comment
+                with archive.open(member, "w") as stream:
+                    _stream_bulk_worksheet_xml(stream, frame, header, styles, sheet_pr_xml=sheet_pr,
+                                               dimension=dimension, epoch=epoch)
+                for item in members:
+                    if item.filename in removed:
+                        continue
+                    destination = copy(item)
+                    if destination.compress_type != ZIP_STORED:
+                        destination.compress_type = ZIP_DEFLATED
+                        # ZipInfo's compression-level setting is private on Python 3.11/3.12.
+                        destination._compresslevel = 1
+                    if item.filename in replacements:
+                        archive.writestr(destination, replacements[item.filename], compresslevel=1)
+                    else:
+                        with source.open(item) as incoming, archive.open(destination, "w") as outgoing:
+                            copyfileobj(incoming, outgoing, length=1024 * 1024)
+
+    try:
+        _stage_excel_write(path, write)
+    except (_BulkExcelUnsupported, BadZipFile, ParseError, ExpatError, KeyError, ValueError, NotImplementedError):
+        return False
     return True
 
 
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
                mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
                native_integer_style=False):
-    from uuid import uuid4
     from zipfile import ZipFile
 
     from openpyxl import Workbook, load_workbook
@@ -404,6 +737,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     mode = mode or ("overwrite_sheet" if replace_sheet else "replace_file")
     template = (path if path.is_file() else initial_workbook) if mode != "replace_file" else None
     macro_enabled = path.suffix.lower() == ".xlsm"
+    if (template is not None and mode == "overwrite_sheet" and not cell_range
+            and _replace_sheet_in_workbook_zip(path, template, frame, sheet, header, sheet_index,
+                                               native_integer_style)):
+        return
     keep_vba = False
     if template is not None and macro_enabled:
         with ZipFile(template) as archive:
@@ -470,14 +807,12 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                         cell.data_type = cell_type
                     if native_integer_style and type(prepared) is int and cell.number_format == "General":
                         cell.number_format = "0"
-        # Create sibling temp file directly in path.parent so Windows preserves folder ACL inheritance.
-        token = uuid4().hex
-        scratch = path.with_name(f".{path.stem}.{token}.tmp{path.suffix}")
-        converted = None
-        try:
+        def save(scratch):
             book.save(scratch)
-            if macro_enabled and not keep_vba:
-                converted = path.with_name(f".{path.stem}.{token}.enabled.xlsm")
+            if not macro_enabled or keep_vba:
+                return
+            converted = scratch.with_suffix(".enabled.xlsm")
+            try:
                 with ZipFile(scratch) as original, ZipFile(converted, "w") as archive:
                     for member in original.infolist():
                         content = original.read(member)
@@ -487,13 +822,11 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                                 b"application/vnd.ms-excel.sheet.macroEnabled.main+xml",
                             )
                         archive.writestr(member, content)
-                scratch.unlink(missing_ok=True)
-                scratch = converted
-            scratch.replace(path)
-        finally:
-            scratch.unlink(missing_ok=True)
-            if converted is not None and converted != scratch:
+                converted.replace(scratch)
+            finally:
                 converted.unlink(missing_ok=True)
+
+        _stage_excel_write(path, save)
     finally:
         book.close()
         if keep_vba:
