@@ -229,6 +229,7 @@ python -m alteryx2python batch-convert `
 | --- | --- | --- |
 | `sources...` | *(required)* | One or more workflow files (`.yxmd`, `.yxwz`), archives (`.yxzp`, `.zip`), or folders (recursively scanned). |
 | `--output-dir PATH` | *(required)* | Fresh output directory (must be empty or non-existent). |
+| `--cache-dir PATH` | *(none)* | Reuse archive definitions and standalone UNC workflows from a persistent local cache shared with `scan-portfolio`. |
 | `--optimization-level`, `-O` | `2` | `0`, `2`, or `both` (emits `o0/` and `o2/` subfolders per workflow). |
 | `--semantics` | `strict` | `strict` (Alteryx parity) or `modern` (no width truncation, warn instead). |
 | `--delivery-profile` | *(none)* | `xlsx-table-v1`, `html-draft-v1`, or `html-smtp-v1` (applies to workflows using Render/Email). |
@@ -285,7 +286,9 @@ python -m alteryx2python scan-portfolio `
 
 Use an empty or new `--output-dir` to start a scan. To continue after Ctrl+C or a disconnected share, rerun with the same inputs and `--output-dir` plus `--resume`. Sources already in `checkpoint.jsonl` are skipped. `--jobs` accepts `1` to `64`. Add `-v` or `--verbose` for one stderr progress line per completed source. The default reports progress every 10 sources.
 
-UNC workflow files and archives are copied sequentially to local temporary storage before XML parsing or archive extraction. `checkpoint.jsonl` is flushed after every source. Open `blocker-summary.md`, `summary.json`, or `progress.json` during the scan to see the latest snapshot. These reports refresh every 10 completed sources by default, on Ctrl+C, and at the end.
+Add `--cache-dir "C:\AlteryxCache"` to either command to keep extracted archive definitions and standalone UNC workflows on local disk. Reuse the same cache with fresh report directories. Sources with the same path, size, and modification time reuse their extracted definitions. `cache-index.json` and `catalog.csv` map each archive ID to its workflow names and local paths. To rescan entirely offline, pass `"C:\AlteryxCache\extracted"` as the source. The cache retains earlier extracts and copies of UNC archives.
+
+Without `--cache-dir`, UNC workflow files and archives are copied sequentially to local temporary storage before parsing or extraction. `checkpoint.jsonl` is flushed after every source. `blocker-summary.md`, `blocker-details.md`, `summary.json`, and `progress.json` refresh every 10 completed sources by default, on Ctrl+C, and at the end. Both commands print aggregate results to stdout and write workflow-level diagnostics to their local report directories.
 
 ### 5.2 Understanding the Generated Portfolio Reports
 
@@ -295,7 +298,9 @@ UNC workflow files and archives are copied sequentially to local temporary stora
 | `portfolio-aggregate-summary.json` | Tooling / dashboards | Same aggregate counts, `workflows_by_tool`, `affected_by_gap`, and `unlock_curve`. |
 | `shareable-summary.json` | External / cross-team sharing | Same privacy-safe aggregate metrics (zero workflow filenames, paths, or business data). |
 | `portfolio-scan.md` | Migration engineers | Per-workflow Markdown table listing source file, archive member, Wave number, and finding codes. |
-| `workflows.csv` | Excel / triage trackers | Flat CSV (`source`, `members`, `source_kind`, `wave`, `kind`, `findings`) ready to filter and assign owners. |
+| `workflows.csv` | Excel / triage trackers | Workflow inventory with archive IDs, workflow names, cache paths, waves, and finding codes. |
+| `blocker-summary.md` | Local migration triage | Ranked blocker counts with specific reasons and representative archive and workflow names. |
+| `blocker-details.md` | Local diagnostics | Up to three occurrences per blocker bucket with source paths, node IDs, full error messages, and excerpts from the offending XML. This report contains unredacted workflow data. |
 | `portfolio-scan.json` / `local-details.json` | Deep diagnostics | Complete per-workflow JSON including exact tool IDs, finding details, and macro dependency fingerprints. |
 
 ### 5.3 How to Read Waves & Unlock Curves

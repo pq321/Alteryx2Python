@@ -7,6 +7,7 @@ each workflow's own generated Python package.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import re
@@ -22,22 +23,27 @@ from zlib import error as ZipDecompressionError
 
 from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
-    additional_blockers, blocker_summary, blocker_summary_markdown, compiler_blocker, markdown_cell, missing_macro_references,
+    additional_blockers, attach_blocker_xml, blocker_summary, blocker_summary_markdown, compiler_blocker,
+    markdown_cell, missing_macro_references, workflow_identity, workflow_label,
 )
 from .generator.macro_sources import collect_macro_sources, local_macro_sources, portfolio_macro_roots
 from .generator.package_compiler import ModularPackageGenerator
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
 from .portfolio import (
+    ARCHIVE_ERRORS,
     PACKAGES,
     WORKFLOWS,
     PackageBudget,
+    _ExtractionCache,
     _archive_definitions,
+    _cached_definitions,
     _discover,
     _read_definition,
+    _remote,
     stage_remote_source,
 )
-from .workflow_audit import collect_workflow_inventory
+from .workflow_audit import collect_workflow_inventory, recover_inventory_workflow
 
 
 def _slug_part(name: str) -> str:
@@ -119,6 +125,7 @@ def _recover_publications(pending_root: Path, packages: Path, completed) -> None
 def _blocked_entry(source, members, blocker):
     return {
         "source": str(source), "members": list(members), "status": "blocked",
+        **workflow_identity(source, members),
         "native_equivalence": "unverified", "embedded_macros": [], "packages": {},
         "error": {"type": blocker["error_type"], **blocker},
         "blockers": [{**blocker, "primary": True}],
@@ -136,11 +143,13 @@ def _compile_one(
     semantics: str,
     delivery_profile: str | None,
     write_package,
+    cached: bool = False,
 ) -> dict[str, Any]:
     started = perf_counter()
     entry: dict[str, Any] = {
         "source": str(source),
         "members": list(members),
+        **workflow_identity(source, members, workflow_path if cached else None),
         "status": "blocked",
         "semantics": semantics,
         "optimization_levels": list(levels),
@@ -148,9 +157,10 @@ def _compile_one(
         "embedded_macros": [],
         "packages": {},
     }
-    definition_path = workflow_path if members else source
+    definition_path = workflow_path if members or cached else source
     roots = (definition_path.parent, *macro_roots)
     workflow = None
+    data = None
     stage = "parse"
     try:
         data = _read_definition(workflow_path, members[-1] if members else None)
@@ -190,8 +200,13 @@ def _compile_one(
         entry["status"] = "converted"
     except Exception as error:
         blocker = compiler_blocker(error, stage, workflow=workflow)
+        recovered = []
+        if workflow is None:
+            workflow, recovered = recover_inventory_workflow(data, definition_path, error)
+        if recovered:
+            blocker = recovered.pop(0)
         entry["error"] = {"type": blocker["error_type"], **blocker}
-        entry["blockers"] = [{**blocker, "primary": True}]
+        entry["blockers"] = [{**blocker, "primary": True}, *recovered]
         if workflow is not None:
             try:
                 with portfolio_macro_roots(roots):
@@ -205,6 +220,7 @@ def _compile_one(
                 entry["blockers"].extend(additional_blockers(blocker, active))
                 if missing := missing_macro_references(active):
                     entry["missing_macros"] = missing
+            attach_blocker_xml([entry['error'], *entry['blockers']], data, source=workflow.source_file)
     entry["elapsed_seconds"] = round(perf_counter() - started, 3)
     return entry
 
@@ -267,6 +283,7 @@ def batch_convert(
     verbose: bool = False,
     platform: str | None = None,
     resume: bool = False,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Convert workflows into standalone packages and optionally onboard those packages."""
     if platform is not None:
@@ -303,9 +320,12 @@ def batch_convert(
     initial_count = len(checkpoint.records)
     total = initial_count
     discovery_records = []
+    cached_paths = {}
+    cache = _ExtractionCache(cache_dir) if cache_dir is not None else None
 
     def report(status):
         rows = [*discovery_records, *(row for record in checkpoint.records.values() for row in record["rows"])]
+        rows = [{**workflow_identity(row['source'], row['members']), **row} for row in rows]
         rows.sort(key=lambda row: (row["source"], row["members"]))
         skipped_assets = [row for row in rows if row["status"] == "skipped_asset"]
         results = [row for row in rows if row["status"] != "skipped_asset"]
@@ -346,21 +366,45 @@ def batch_convert(
             if stop.is_set():
                 break
             pending = pending_root / uuid4().hex
-            with TemporaryDirectory(prefix="a2p-batch-convert-") as temp:
-                work_dir = Path(temp).resolve()
-                archive = source.suffix.lower() in PACKAGES
-                try:
-                    staged = stage_remote_source(source, work_dir / "source")
-                except (OSError, ValueError) as error:
-                    stage = "archive_extract" if archive else "parse"
-                    targets, records = [], [_blocked_entry(source, (), compiler_blocker(error, stage))]
-                else:
-                    if archive:
-                        targets, records = _collect_archive_targets(
-                            staged, source, root, (), work_dir / "archive", PackageBudget(), indexed_macro_dirs,
-                        )
+            discovered = source
+            archive = source.suffix.lower() in PACKAGES
+            cached = source in cached_paths or cache is not None and (archive or _remote(source))
+            # Cached inputs are already local. A temporary scope still isolates staged external macros.
+            temporary = TemporaryDirectory(prefix="a2p-batch-convert-") if (
+                not cached or any(_remote(path) for path in indexed_macro_dirs)
+            ) else nullcontext()
+            with temporary as temp:
+                work_dir = Path(temp).resolve() if temp is not None else pending / 'sources'
+                if source in cached_paths:
+                    source, members, roots = cached_paths[source]
+                    targets, records = [(discovered, source, root, members, (*roots, *indexed_macro_dirs))], []
+                elif cached:
+                    try:
+                        entry = cache.get(source)
+                    except ARCHIVE_ERRORS as error:
+                        stage = "archive_extract" if archive else "parse"
+                        targets, records = [], [_blocked_entry(source, (), compiler_blocker(error, stage))]
                     else:
-                        targets, records = [(staged, source, root, (), indexed_macro_dirs)], []
+                        targets = [(local, source, root, members, (*roots, *indexed_macro_dirs))
+                                   for local, members, roots in _cached_definitions(entry)]
+                        records = [
+                            {**row, 'status': 'skipped_asset'} if row['kind'] == 'skipped_asset' else
+                            _blocked_entry(source, row['members'], row['blockers'][0])
+                            for row in entry['errors']
+                        ]
+                else:
+                    try:
+                        staged = stage_remote_source(source, work_dir / "source")
+                    except (OSError, ValueError) as error:
+                        stage = "archive_extract" if archive else "parse"
+                        targets, records = [], [_blocked_entry(source, (), compiler_blocker(error, stage))]
+                    else:
+                        if archive:
+                            targets, records = _collect_archive_targets(
+                                staged, source, root, (), work_dir / "archive", PackageBudget(), indexed_macro_dirs,
+                            )
+                        else:
+                            targets, records = [(staged, source, root, (), indexed_macro_dirs)], []
 
                 tasks = []
                 for path, _, _, members, roots in targets:
@@ -390,12 +434,12 @@ def batch_convert(
                         records.append(_compile_one(
                             path, source=source, members=members, destination=destination, macro_roots=roots,
                             levels=levels, semantics=semantics, delivery_profile=delivery_profile,
-                            write_package=write_package,
+                            write_package=write_package, **({'cached': True} if cached else {}),
                         ))
 
-                _publish_packages(pending, packages_root, str(source), emitted)
+                _publish_packages(pending, packages_root, str(discovered), emitted)
                 with report_lock:
-                    checkpoint.append(str(source), records, destinations=[str(task[2]) for task in tasks])
+                    checkpoint.append(str(discovered), records, destinations=[str(task[2]) for task in tasks])
                     count = len(checkpoint.records)
                     if verbose:
                         print(f"[batch-convert] {count}/{total} sources completed {source}", file=sys.stderr, flush=True)
@@ -408,6 +452,7 @@ def batch_convert(
         macro_dirs = {}
         work, discovery_errors = _discover(
             sources, completed=checkpoint.records, macro_dirs=macro_dirs, macro_roots=resolved_macro_roots,
+            cached_paths=cached_paths, cache_directory=cache.directory if cache is not None else None,
         )
         for err in discovery_errors:
             discovery_records.append({
@@ -498,11 +543,13 @@ def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
         "",
         *blocker_summary_markdown(report["blocker_summary"]),
         "",
-        "| Workflow | Status | Embedded macros | Package(s) / Reason | Stage | Category | Compiler location | Additional blockers |",
+        "| Workflow | Status | Embedded macros | Package(s) / Reason | Stage | Category | Compiler location | Additional blocked sites |",
         "| --- | --- | ---: | --- | --- | --- | --- | ---: |",
     ]
     for item in report["workflows"]:
-        label = Path(item["source"]).name + (f" ({'/'.join(item['members'])})" if item["members"] else "")
+        label = workflow_label(item)
+        if item['local_cached_path']:
+            label += f" ({item['local_cached_path']})"
         macros = len(item.get("embedded_macros", ()))
         stage = category = location = ""
         additional = 0
@@ -512,7 +559,10 @@ def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
             err = item.get("error", {})
             detail = f"{err.get('type', 'Error')}: {err.get('message', '')}"
             stage, category, location = err["stage"], err["category"], err["location"] or "—"
-            additional = len(item["blockers"]) - 1
+            additional = len({
+                (blocker.get('macro_call_path') or [blocker.get('node_id')])[0] or blocker['message']
+                for blocker in item['blockers'][1:]
+            })
         lines.append("| " + " | ".join(map(markdown_cell, (
             label, item["status"], macros, detail, stage, category, location, additional,
         ))) + " |")

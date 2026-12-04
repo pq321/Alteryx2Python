@@ -3,28 +3,34 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 import csv
 import hashlib
+from io import StringIO
+import json
 import os
 from pathlib import Path, PureWindowsPath
+import re
 from shutil import copyfileobj
 import stat
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
+from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipDecompressionError
 
 from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
-    additional_blockers, blocker_summary, blocker_summary_markdown, compiler_blocker, markdown_cell,
-    missing_macro_references,
+    additional_blockers, attach_blocker_xml, blocker_details_markdown, blocker_summary, blocker_summary_markdown,
+    compiler_blocker, markdown_cell, missing_macro_references, workflow_identity, workflow_label,
 )
 from .generator.macro_sources import portfolio_macro_roots, fingerprint_macro_sources, local_macro_sources
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
 from .tools.registry import TOOL_REGISTRY
-from .workflow_audit import audit_workflow, collect_workflow_inventory
+from .workflow_audit import audit_workflow, collect_workflow_inventory, recover_inventory_workflow
 
 
 WORKFLOWS = {".yxmd", ".yxwz"}
@@ -35,6 +41,7 @@ MAX_XML_BYTES = 32 * 1024**2
 MAX_PACKAGE_BYTES = 512 * 1024**2
 MAX_PACKAGE_ENTRIES = 10_000
 MAX_DEPTH = 16
+ARCHIVE_ERRORS = (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError)
 PUBLIC_FINDINGS = {
     "action_replacement_target", "app_configuration_failed", "app_dynamic_input_preflight",
     "archive_no_workflow", "archive_unreadable", "audit_failed", "compiler_blocked",
@@ -42,10 +49,11 @@ PUBLIC_FINDINGS = {
     "event_not_run",
     "expression_contract_boundary", "expression_engine_difference", "expression_needs_review",
     "external_path_binding", "input_unreadable", "invalid_workflow", "macro_workflow_event",
-    "missing_file_configuration", "no_final_file_output",
+    "macro_output_configuration", "missing_file_configuration", "no_final_file_output",
     "python_tool", "recursive_macro", "side_effect_delivery",
     "target_contract_boundary", "unimplemented_format_option", "unreadable_macro",
-    "unregistered_expression_functions", "unresolved_macro", "unsupported_action_mode",
+    "unbound_question", "unregistered_expression_functions", "unresolved_macro", "unsupported_action_destination",
+    "unsupported_action_mode", "unsupported_datetime_format", "unsupported_filter_operator",
     "unsupported_configuration_value", "unsupported_engine_configuration", "unsupported_file_format",
     "unsupported_format_option_value", "unsupported_runtime_setting", "unsupported_source",
     "unsupported_tool", "unsupported_workflow_event", "unverified_configuration_path",
@@ -61,7 +69,8 @@ class PackageBudget:
 def _error(source, code, error, members=(), *, stage):
     blocker = compiler_blocker(error, stage)
     finding = {**blocker, "code": code, "detail": blocker["message"], "primary": True}
-    return {"source": str(source), "members": list(members), "wave": 3, "kind": "scan_error",
+    return {"source": str(source), "members": list(members), **workflow_identity(source, members),
+            "wave": 3, "kind": "scan_error",
             "findings": [finding], "blockers": [finding]}
 
 
@@ -181,18 +190,200 @@ def _archive_definitions(path, members, work_dir, budget):
     return _extract_definitions(path, work_dir, budget)
 
 
-def _scan_workflow(path, source, members, roots):
+@contextmanager
+def _cache_file_lock(path):
+    """The OS releases this lock even when a cache writer is interrupted."""
+    with path.open("a+b") as stream:
+        if os.name == "nt":
+            import errno
+            import msvcrt
+
+            while True:
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in {errno.EACCES, errno.EDEADLK}:
+                        raise
+        else:
+            import fcntl
+
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+def _cache_key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _cache_stem(stem):
+    safe = re.sub(r'[^\w.-]+', '_', stem).strip(' .')[:72].rstrip(' .')
+    return safe if safe and not PureWindowsPath(safe).is_reserved() else f'archive_{safe}'
+
+
+def _publish_cache_file(path, contents):
+    sibling = path.with_name(f'.{path.name}.{uuid4().hex}.tmp')
+    sibling.write_text(contents, encoding='utf-8', newline='')
+    sibling.replace(path)
+
+
+def _cache_archive(path, source, members, directory, budget, inherited=()):
+    try:
+        entries = _archive_definitions(path, members, directory, budget)
+    except ARCHIVE_ERRORS as error:
+        return [], [_error(source, "archive_unreadable", error, members, stage="archive_extract")]
+    roots = tuple(sorted({directory, *(directory / member.parent for member in entries if member.suffix.lower() == '.yxmc')}))
+    roots = (*roots, *inherited)
+    workflows, errors = [], []
+    for index, member in enumerate(entries):
+        suffix = member.suffix.lower()
+        location = (*members, member.as_posix())
+        if suffix in PACKAGES:
+            nested, failures = _cache_archive(directory / member, source, location,
+                                              directory.with_name(f'{directory.name}-{index}'), budget, roots)
+            workflows.extend(nested)
+            errors.extend(failures)
+        elif suffix in WORKFLOWS:
+            workflows.append((directory / member, location, roots))
+    if not workflows and not any(row['kind'] == 'scan_error' for row in errors):
+        if members and all(member.suffix.lower() in PACKAGES for member in entries):
+            errors.append({'source': str(source), 'members': list(members), 'kind': 'skipped_asset',
+                           'reason': 'Nested archive contains no workflow definitions'})
+        else:
+            errors.append(_error(source, 'archive_no_workflow', ValueError('No workflow or app found in archive'),
+                                 members, stage='archive_extract'))
+    return workflows, errors
+
+
+class _ExtractionCache:
+    def __init__(self, directory):
+        self.directory = directory.resolve()
+        self.extracted = self.directory / 'extracted'
+        self.extracted.mkdir(parents=True, exist_ok=True)
+        self.index = self.directory / 'cache-index.json'
+        self.lock = Lock()
+        self.version = None
+        self.entries = {}
+        with _cache_file_lock(self.directory / 'cache.lock'):
+            self._load()
+            catalog = self.directory / 'catalog.csv'
+            if (self.version is None or not catalog.exists()
+                    or catalog.stat().st_mtime_ns < self.version.st_mtime_ns):
+                self._publish(self.entries)
+
+    def _load(self):
+        if self.index.exists():
+            version = self.index.stat()
+            if self.version is None or (version.st_mtime_ns, version.st_size, version.st_ino) != (
+                self.version.st_mtime_ns, self.version.st_size, self.version.st_ino
+            ):
+                self.entries = json.loads(self.index.read_bytes())['sources']
+                self.version = version
+
+    def _publish(self, entries):
+        catalog = StringIO(newline='')
+        writer = csv.writer(catalog)
+        columns = ('source_path', 'archive_name', 'archive_stem', 'source_size', 'source_mtime_ns', 'local_dir')
+        writer.writerow((*columns, 'member', 'workflow_name', 'local_cached_path'))
+        for entry in entries.values():
+            for workflow in entry['workflows'] or [{}]:
+                writer.writerow((*(entry[column] for column in columns), workflow.get('member'),
+                                 workflow.get('workflow_name'), workflow.get('local_path')))
+        _publish_cache_file(self.index, json.dumps({'schema_version': 1, 'sources': entries}, ensure_ascii=False) + '\n')
+        self.entries = entries
+        self.version = self.index.stat()
+        _publish_cache_file(self.directory / 'catalog.csv', catalog.getvalue())
+
+    def get(self, source):
+        key = _cache_key(source)
+        archive = source.suffix.lower() in PACKAGES
+        info = source.stat()
+        with self.lock, _cache_file_lock(self.directory / 'cache.lock'):
+            self._load()
+            entry = self.entries.get(key)
+            if (entry and entry['source_size'] == info.st_size and entry['source_mtime_ns'] == info.st_mtime_ns
+                    and Path(entry['local_dir']).is_dir()
+                    and all(Path(workflow['local_path']).is_file() for workflow in entry['workflows'])):
+                return entry
+
+            info = source.stat()
+            parent = self.extracted if archive else self.extracted / 'standalone'
+            parent.mkdir(exist_ok=True)
+            build = parent / f'.{uuid4().hex}.tmp'
+            build.mkdir()
+            if archive:
+                staged = stage_remote_source(source, self.directory / 'downloads' / uuid4().hex)
+                definitions, errors = _cache_archive(staged, source, (), build / 'definitions', PackageBudget())
+                # Transient archive read/extraction failures should be retried on the next scan.
+                if any(not row['members'] and row['kind'] == 'scan_error'
+                       and row['findings'][0]['code'] == 'archive_unreadable' for row in errors):
+                    return {'workflows': [], 'errors': errors}
+            else:
+                staged = stage_remote_source(source, build)
+                definitions, errors = [(staged, (), (build,))], []
+            after = source.stat()
+            if (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+                raise ValueError(f'Source changed during extraction: {source}')
+
+            stem = _cache_stem(source.stem)
+            target = parent / (f'{stem}__{_cache_stem(definitions[0][0].stem)}' if archive and definitions else stem)
+            if target.exists():
+                target = parent / stem
+            if target.exists():
+                target = parent / f'{stem}__{uuid4().hex}'
+            build.rename(target)
+            entry = {
+                'source_path': str(source), 'archive_name': source.name if archive else None,
+                'archive_stem': source.stem if archive else None, 'source_size': info.st_size,
+                'source_mtime_ns': info.st_mtime_ns, 'local_dir': str(target), 'errors': errors,
+                'workflows': [
+                    {'member': ' / '.join(members) or path.name, 'members': list(members), 'workflow_name': path.name,
+                     'local_path': str(target / path.relative_to(build)),
+                     'macro_roots': [str(target / root.relative_to(build)) for root in roots]}
+                    for path, members, roots in definitions
+                ],
+            }
+            self._publish({**self.entries, key: entry})
+            return entry
+
+
+def _cached_definitions(entry):
+    for item in entry['workflows']:
+        yield Path(item['local_path']), tuple(item['members']), tuple(map(Path, item['macro_roots']))
+
+
+def _cached_input(path):
+    for directory in (path, *path.parents):
+        if directory.name.casefold() == 'extracted':
+            index = directory.parent / 'cache-index.json'
+            if index.is_file():
+                return directory, json.loads(index.read_bytes())['sources'].values()
+    return None
+
+
+def _scan_workflow(path, source, members, roots, *, cached=False):
     stage = "parse"
     workflow = None
+    data = None
+    definition_path = path if members or cached else source
     try:
         data = _read_definition(path, members[-1] if members else None)
-        workflow = XmlWorkflowParser().parse_xml(data, path if members else source)
+        workflow = XmlWorkflowParser().parse_xml(data, definition_path)
         stage = "validate_ir"
         errors = validate_workflow_ir(workflow)
         if errors or not workflow.nodes:
             raise ValueError("; ".join(errors) or "Workflow has no tools")
     except Exception as error:
         row = _error(source, "invalid_workflow", error, members, stage=stage)
+        recovered = []
+        if workflow is None:
+            workflow, recovered = recover_inventory_workflow(data, definition_path, error)
+        if recovered:
+            primary = {**recovered.pop(0), 'primary': True}
+            row['findings'][0] = row['blockers'][0] = primary
+            attach_blocker_xml([primary, *recovered], data)
+            row['findings'].extend(recovered)
+            row['blockers'].extend(recovered)
         if workflow is not None:
             try:
                 with portfolio_macro_roots(roots):
@@ -201,6 +392,7 @@ def _scan_workflow(path, source, members, roots):
                 blocker = compiler_blocker(inventory_error, "inventory", workflow=workflow)
                 inventory = [{**blocker, "code": "audit_failed", "detail": blocker["message"], "active": True}]
             findings = [item for item in inventory if item["active"]]
+            attach_blocker_xml(findings, data, source=workflow.source_file)
             row["findings"].extend(findings)
             row["blockers"].extend(additional_blockers(row["blockers"][0], findings))
             row["missing_macros"] = missing_macro_references(findings)
@@ -234,6 +426,7 @@ def _scan_workflow(path, source, members, roots):
         if not audit["phase_two"]["file_outputs"]:
             findings.append({"code": "no_final_file_output"})
         wave = 2 if findings else 1
+    attach_blocker_xml([*findings, *blockers], data, source=workflow.source_file)
     return {"source": str(source), "members": list(members), "wave": wave, "kind": "workflow",
             "tools": sorted({node.tool_type for node in workflow.nodes}), "findings": findings,
             "blockers": blockers, "missing_macros": missing_macro_references(findings),
@@ -273,7 +466,7 @@ def _linked(path):
     )
 
 
-def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=()):
+def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_paths=None, cache_directory=None):
     jobs, errors = {}, []
     directories = set()
     completed_parents = {}
@@ -282,6 +475,14 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=()):
 
     def on_error(error):
         errors.append(_error(error.filename or "", "input_unreadable", error, stage="discover"))
+
+    def add_cached(path, cached):
+        directory, entries = cached
+        for entry in entries:
+            for local, members, roots in _cached_definitions(entry):
+                if (local == path or local.is_relative_to(path)) and _cache_key(local) not in completed:
+                    jobs.setdefault(local, directory)
+                    cached_paths[local] = (Path(entry['source_path']), members, roots)
 
     for source in inputs:
         absolute = Path(os.path.abspath(source))
@@ -293,7 +494,10 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=()):
             if os.path.normcase(path) in completed:
                 completed_parents.setdefault(path.parent, None)
                 continue
-            if path.is_file() and path.suffix.lower() in SOURCES:
+            cached = _cached_input(path) if cached_paths is not None else None
+            if cached:
+                add_cached(path, cached)
+            elif path.is_file() and path.suffix.lower() in SOURCES:
                 jobs.setdefault(path, path.parent)
             elif path.is_dir():
                 directories.add(path)
@@ -314,6 +518,14 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=()):
                 children.clear()
                 continue
             walked.add(base)
+            if base == cache_directory or (base / 'cache-index.json').is_file() and (base / 'extracted').is_dir():
+                children.clear()
+                continue
+            if base.name.casefold() == 'extracted' and cached_paths is not None and (cached := _cached_input(base)):
+                if collect_sources:
+                    add_cached(base, cached)
+                children.clear()
+                continue
             # A junction could leave the selected portfolio or create a loop.
             children[:] = sorted(name for name in children if base / name not in walked and not _linked(base / name))
             for name in files:
@@ -356,6 +568,31 @@ def _scan(job, macro_roots):
             if archive:
                 return _scan_package(staged, path, (), work_dir / "package", PackageBudget(), macro_roots)
             return [_scan_workflow(staged, path, (), (root, *macro_roots))]
+
+
+def _scan_cached(job, macro_roots, cache, cached_path):
+    path, root = job
+    if cached_path is not None:
+        source, members, roots = cached_path
+        definitions, errors = [(path, members, roots)], []
+    else:
+        source = path
+        if cache is None or (path.suffix.lower() not in PACKAGES and not _remote(path)):
+            return _scan(job, macro_roots)
+        try:
+            entry = cache.get(source)
+        except ARCHIVE_ERRORS as error:
+            if source.suffix.lower() in PACKAGES:
+                return [_error(source, 'archive_unreadable', error, stage='archive_extract')]
+            return [_error(source, 'invalid_workflow', error, stage='parse')]
+        definitions, errors = _cached_definitions(entry), entry['errors']
+        if path.suffix.lower() not in PACKAGES:
+            macro_roots = (root, *macro_roots)
+    rows = list(errors)
+    for local, members, roots in definitions:
+        row = _scan_workflow(local, source, members, (*roots, *macro_roots), cached=True)
+        rows.append({**row, **workflow_identity(source, members, local)})
+    return rows
 
 
 def _unlock_curve(blocked, ready):
@@ -411,12 +648,15 @@ def _portfolio_summary(rows, source_count):
     by_identity = {}
     for original in sorted(rows, key=lambda row: (row["source"], row["members"])):
         row = original.copy()
+        for key, value in workflow_identity(row['source'], row['members']).items():
+            row.setdefault(key, value)
         identity = row.pop("_identity", None)
         if identity is not None:
             name, digest, dependencies, wave = identity
             identity = (name, digest, tuple(dependencies), wave)
         source = {"source": row["source"], "members": row["members"],
                   "kind": "archive" if row["members"] else "unpacked"}
+        source.update({key: row[key] for key in ('archive_name', 'workflow_name', 'local_cached_path')})
         if identity is not None and identity in by_identity:
             by_identity[identity]["occurrences"].append(source)
             continue
@@ -432,7 +672,8 @@ def _portfolio_summary(rows, source_count):
 
 
 def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = None,
-                   resume: bool = False, verbose: bool = False, refresh_every: int = 10):
+                   resume: bool = False, verbose: bool = False, refresh_every: int = 10,
+                   cache_dir: Path | None = None):
     if jobs < 1 or refresh_every < 1:
         raise ValueError("jobs and refresh_every must be at least 1")
     checkpoint = SourceCheckpoint(output_dir, resume=resume) if output_dir is not None else None
@@ -472,7 +713,10 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
     try:
         if checkpoint is not None or verbose:
             print(f"[scan-portfolio] Discovering sources ({len(completed)} checkpointed)", file=sys.stderr, flush=True)
-        work, errors = _discover(inputs, completed=completed)
+        cached_paths = {}
+        cache = _ExtractionCache(cache_dir) if cache_dir is not None else None
+        work, errors = _discover(inputs, completed=completed, cached_paths=cached_paths,
+                                 cache_directory=cache.directory if cache is not None else None)
         rows.extend(errors)
         total += len(work)
         macro_roots = tuple(path.resolve(strict=True) for path in macro_roots)
@@ -484,7 +728,11 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
             futures = {}
             try:
                 for job in work:
-                    futures[executor.submit(_scan, job, macro_roots)] = str(job[0])
+                    if cache is not None or job[0] in cached_paths:
+                        future = executor.submit(_scan_cached, job, macro_roots, cache, cached_paths.get(job[0]))
+                    else:
+                        future = executor.submit(_scan, job, macro_roots)
+                    futures[future] = str(job[0])
                 for index, future in enumerate(as_completed(futures), 1):
                     record(futures[future], future.result())
                     if checkpoint is not None and index % refresh_every == 0:
@@ -530,6 +778,8 @@ def _write_live_summary(output, summary):
         blocker_lines.extend(["", "## Missing macros", "", "| Reference | Workflows |", "| --- | ---: |"])
         blocker_lines.extend(f"| {markdown_cell(name)} | {count} |" for name, count in summary["missing_macros"].items())
     atomic_text(output / "blocker-summary.md", "\n".join(blocker_lines) + "\n")
+    details = ["# Portfolio blocker details", "", *blocker_details_markdown(summary['blocker_summary'])]
+    atomic_text(output / "blocker-details.md", "\n".join(details) + "\n")
     atomic_json(output / "summary.json", summary)
 
 
@@ -549,7 +799,8 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
     lines = ["# Portfolio scan", "", "| Source | Archive member | Wave | Findings |", "| --- | --- | ---: | --- |"]
     with (output / "workflows.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("source", "members", "source_kind", "wave", "kind", "findings"))
+        writer.writerow(("source", "members", "source_kind", "wave", "kind", "findings",
+                         "archive_name", "workflow_name", "local_cached_path", "workflow"))
         for row in rows:
             codes = ", ".join(sorted({finding["code"] for finding in row.get("findings", ())}))
             wave = row.get("wave", "")
@@ -558,7 +809,9 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
             for occurrence in row["occurrences"]:
                 member = " / ".join(occurrence["members"])
                 source = occurrence["source"]
-                writer.writerow((source, member, occurrence["kind"], wave, row["kind"], codes))
+                writer.writerow((source, member, occurrence["kind"], wave, row["kind"], codes,
+                                 occurrence['archive_name'], occurrence['workflow_name'],
+                                 occurrence['local_cached_path'], workflow_label(occurrence)))
                 cells = (source, member, str(wave), codes)
                 lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", " ") for cell in cells) + " |")
     (output / "portfolio-scan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

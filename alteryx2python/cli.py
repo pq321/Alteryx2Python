@@ -48,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         display = lambda result: result.get("display") or f'Demo error: {result["error"]["message"]}'
     if args.command == "onboard" and not args.json:
         display = _format_onboard_summary
+    if args.command in {"scan-portfolio", "batch-convert"}:
+        display = lambda result: json.dumps(_portfolio_stdout(result), indent=2, sort_keys=True)
     _emit_report(report, getattr(args, "log", None), display=display)
     return exit_code
 
@@ -120,6 +122,7 @@ def _build_parser() -> argparse.ArgumentParser:
     portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
     portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")
     portfolio.add_argument("--output-dir", type=Path, required=True, help="Directory for portfolio reports and checkpoints")
+    portfolio.add_argument("--cache-dir", type=Path, help="Persistent local cache for archive definitions and UNC workflows")
     portfolio.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent source scans (default: 4)")
     portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
                            help="Additional directory for local shared macros")
@@ -133,6 +136,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     batch.add_argument("sources", type=Path, nargs="+", help="Workflow file, archive (.yxzp/.zip), or folder to convert recursively")
     batch.add_argument("--output-dir", type=Path, required=True, help="Directory for generated packages, reports and checkpoints")
+    batch.add_argument("--cache-dir", type=Path, help="Persistent local cache for archive definitions and UNC workflows")
     batch.add_argument("--optimization-level", "-O", choices=["0", "2", "both"], default="2",
                        help="Emit -O0, -O2 (default), or both per workflow")
     batch.add_argument("--semantics", choices=["strict", "modern"], default="strict",
@@ -714,6 +718,7 @@ def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], i
     _, summary = scan_portfolio(
         args.sources, jobs=args.jobs, macro_roots=args.macro_root,
         output_dir=args.output_dir, resume=args.resume, verbose=args.verbose,
+        cache_dir=args.cache_dir,
     )
     incomplete = summary["scan_errors"] or not summary["workflow_count"]
     counts = shareable_summary(summary)
@@ -1301,8 +1306,20 @@ def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], in
         verbose=args.verbose,
         platform=args.platform,
         resume=args.resume,
+        cache_dir=args.cache_dir,
     )
     return report, 0 if report["status"] == "completed" else 1
+
+
+def _portfolio_stdout(report):
+    if report['status'] == 'error':
+        return {key: report[key] for key in ('command', 'status')} | {'error': {'type': report['error']['type']}}
+    if report['status'] == 'interrupted':
+        return {key: report[key] for key in ('command', 'status')}
+    if report['command'] == 'batch-convert':
+        keys = ('command', 'status', 'summary', 'semantics', 'optimization_levels', 'native_equivalence')
+        return {key: report[key] for key in keys}
+    return report
 
 
 def _onboard_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:

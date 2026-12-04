@@ -4,6 +4,8 @@ from difflib import get_close_matches
 from pathlib import Path, PureWindowsPath
 import re
 from typing import TYPE_CHECKING, Any
+from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
 import pandas as pd
 
@@ -36,10 +38,13 @@ _STATIC_CATEGORIES = {
     "external_path_binding": ("config_extract", "external_path_binding"),
     "app_configuration_failed": ("app_prepare", "app_action_or_question"),
     "unsupported_action_mode": ("app_prepare", "app_action_or_question"),
+    "unsupported_action_destination": ("app_prepare", "app_action_or_question"),
+    "unbound_question": ("app_prepare", "app_action_or_question"),
     "unresolved_macro": ("macro_resolve", "missing_macro"),
     "unreadable_macro": ("macro_resolve", "macro_lowering"),
     "recursive_macro": ("ir_optimize", "macro_lowering"),
     "macro_workflow_event": ("ir_optimize", "macro_lowering"),
+    "macro_output_configuration": ("ir_optimize", "macro_lowering"),
     "delivery_profile_required": ("config_extract", "delivery_policy"),
     "database_connection_binding": ("config_extract", "io_format_or_connector"),
     "dynamic_input_configuration": ("config_extract", "io_format_or_connector"),
@@ -48,6 +53,8 @@ _STATIC_CATEGORIES = {
     "unimplemented_format_option": ("config_extract", "io_format_or_connector"),
     "expression_contract_boundary": ("lower", "expression_or_formula"),
     "expression_needs_review": ("lower", "expression_or_formula"),
+    "unsupported_filter_operator": ("lower", "expression_or_formula"),
+    "unsupported_datetime_format": ("lower", "expression_or_formula"),
     "unregistered_expression_functions": ("lower", "expression_or_formula"),
     "python_tool": ("lower", "python_tool"),
     "missing_file_configuration": ("config_extract", "source_workflow_issue"),
@@ -104,7 +111,7 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
     from alteryx2python.expressions.errors import ExpressionError
 
     if isinstance(error, ExpressionError) or any(term in message for term in (
-        "expression", "formula", "field type", "filter operator",
+        "expression", "formula", "field type", "filter operator", "datetime format",
     )):
         return "expression_or_formula"
     if any(term in message for term in (
@@ -118,12 +125,13 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
 def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
     """Capture the failing checkpoint and the deepest package frame while the exception is live."""
     issue = issue or {}
-    message = " ".join((issue.get("reason") or str(error) or type(error).__name__).split())
+    message = issue.get("reason") or str(error) or type(error).__name__
     node_id = issue.get("node_id")
     tool_type = issue.get("tool_type")
     location = None
     node = None
     question_id = None
+    action = None
     macro_stack = ()
     visited_macros = []
     macro_reference = None
@@ -149,6 +157,11 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
                     node = candidate
             if module in {"runtime/app_config.py", "generator/parameters.py"}:
                 question_id = context.get("action_id") or getattr(context.get("question"), "node_id", None) or question_id
+                for key in ('action', 'item', 'group'):
+                    owner = context.get(key)
+                    if isinstance(owner, ET.Element) and owner.tag in {'Action', 'Condition'}:
+                        action = owner
+                        break
             if module == "generator/macro_sources.py" and name == "visit" and context.get("raw"):
                 visited_macros.append(str(context["raw"]))
             if name in {"_render_reusable_macro_module", "_render_loop_macro_module"}:
@@ -190,7 +203,7 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         macro_reference = macro_reference or node.config.get("normalized", node.config).get("macro_path")
     if macro_reference and (not visited_macros or macro_reference not in visited_macros):
         chain.append(str(macro_reference))
-    return {
+    blocker = {
         "stage": stage,
         "category": category or _blocker_category(error, message.casefold(), stage, tool_type, recursive=recursive),
         "error_type": type(error).__name__,
@@ -200,6 +213,19 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         "macro_chain": chain,
         "location": location,
     }
+    if action is not None and workflow is not None and workflow.source_xml:
+        from alteryx2python.runtime.app_config import _value
+
+        keys = ('ToolId', 'Type', 'Destination', 'Expression', 'Variable')
+        signature = tuple(_value(action, key) for key in keys)
+        root = ET.fromstring(workflow.source_xml)
+        matching = [index for index, element in enumerate(root.iter(action.tag))
+                    if tuple(_value(element, key) for key in keys) == signature]
+        if len(matching) == 1:
+            blocker['xml_ref'] = (action.tag, matching[0])
+            blocker['node_id'] = signature[0] or node_id
+            blocker['tool_type'] = action.tag
+    return blocker
 
 
 def inventory_finding(item):
@@ -207,12 +233,16 @@ def inventory_finding(item):
     code = item["code"]
     stage, category = _STATIC_CATEGORIES.get(code, (None, None))
     detail = item.get("detail") or item.get("message")
+    if not detail and code == 'unsupported_file_format':
+        detail = f"Unsupported {item['tool_type']} FileFormat: {item['value']}"
     if not detail:
         subject = (item.get("reference") or ", ".join(item.get("functions", ()))
                    or item.get("field") or item.get("mode") or item.get("tool_type"))
         detail = code.replace("_", " ").capitalize()
         if subject:
             detail = f"{detail}: {subject}"
+        if 'value' in item:
+            detail += f" = {item['value']}"
     return {
         "stage": stage, "category": category, "error_type": None, "location": None,
         "node_id": None, "tool_type": None, "macro_chain": [],
@@ -248,25 +278,90 @@ def additional_blockers(primary, findings):
 
 
 def _normalized_reason(blocker):
-    if blocker.get("error_type") is None:
-        reason = blocker["code"].replace("_", " ")
-        subject = (blocker.get("rule") or ", ".join(blocker.get("functions", ()))
-                   or blocker.get("mode") or blocker.get("field"))
-        if blocker["code"] in {"unsupported_tool", "delivery_profile_required"}:
-            subject = blocker["tool_type"]
-        if subject:
-            reason += f" ({subject})"
-        return reason
     if blocker["category"] == "internal_compiler_error":
         return blocker["error_type"]
-    message = blocker["message"]
-    message = re.sub(r"(['\"])(?:(?!\1).)*\1", "<value>", message)
-    message = re.sub(r"\b(?:[A-Z]:[\\/]|\\\\|/)[^\s,;]+", "<path>", message, flags=re.I)
-    message = re.sub(r"\b[^\s:]+\.yx(?:mc|md|wz|zp)\b", "<definition>", message, flags=re.I)
-    if blocker["category"] in {"app_action_or_question", "external_path_binding"}:
-        message = re.sub(r": .+$", ": <value>", message)
-    message = re.sub(r"#\d+|\b\d+(?:,\d{3})+(?=\b)|\b\d+\b", "<n>", message)
-    return message.casefold()
+    return re.sub(r"(\b(?:Node|Tool|Action|DynamicInput) )#?\d+(?=\s|:|$)", r"\1#", blocker["message"])
+
+
+def workflow_identity(source, members, cached_path=None):
+    outer = PureWindowsPath(source)
+    inner = PureWindowsPath(members[-1]) if members else outer
+    return {
+        'archive_name': outer.name if outer.suffix.lower() in {'.yxzp', '.zip'} else None,
+        'workflow_name': inner.name if inner.suffix.lower() in {'.yxmd', '.yxwz'} else None,
+        'local_cached_path': str(cached_path) if cached_path is not None else None,
+    }
+
+
+def workflow_label(entry):
+    identity = workflow_identity(entry['source'], entry['members'])
+    archive = entry.get('archive_name', identity['archive_name'])
+    workflow = entry.get('workflow_name', identity['workflow_name'])
+    return ' :: '.join(filter(None, (archive, workflow))) or PureWindowsPath(entry['source']).name
+
+
+_XML_EVIDENCE_TAGS = {'Node', 'Action', 'Condition', 'Question'}
+_START_TAG = re.compile(rb'''<[^\s/>]+(?:[^"'>]|"[^"]*"|'[^']*')*>''')
+
+
+def attach_blocker_xml(items, xml, *, source=None):
+    """Attach snippets by source XML element, preserving the original spelling and whitespace."""
+    pending = [item for item in items if item.get('category', _STATIC_CATEGORIES.get(item.get('code'))) is not None
+               and (item.get('xml_ref') or item.get('node_id') is not None)]
+    pending = [item for item in pending if source is None or item.get('source', source) == source]
+    if not pending or not xml:
+        return
+    if isinstance(xml, bytes):
+        if xml.startswith((b'\xff\xfe', b'\xfe\xff')):
+            encoding = 'utf-16'
+        elif xml.startswith(b'<\x00'):
+            encoding = 'utf-16-le'
+        elif xml.startswith(b'\x00<'):
+            encoding = 'utf-16-be'
+        else:
+            declaration = re.match(rb'''(?:\xef\xbb\xbf)?<\?xml[^>]*encoding\s*=\s*["']([^"']+)''', xml)
+            encoding = declaration[1].decode('ascii') if declaration else 'utf-8-sig'
+        try:
+            xml = xml.decode(encoding)
+        except (LookupError, UnicodeError):
+            return
+    data = xml.encode('utf-8')
+    parser = expat.ParserCreate('utf-8')
+    refs = {tuple(item['xml_ref']) if item.get('xml_ref') else ('Node', str(item['node_id'])) for item in pending}
+    snippets, counts, elements = {}, {}, []
+
+    def start(tag, attributes):
+        key = None
+        if tag in _XML_EVIDENCE_TAGS:
+            ordinal = counts.get(tag, 0)
+            counts[tag] = ordinal + 1
+            key = (tag, attributes.get('ToolID')) if tag == 'Node' else (tag, ordinal)
+        elements.append((key, parser.CurrentByteIndex) if key in refs else (None, 0))
+
+    def end(tag):
+        key, offset = elements.pop()
+        if key is None:
+            return
+        opener = _START_TAG.match(data, offset)
+        if opener is None:
+            return
+        end_offset = opener.end() if opener[0].endswith(b'/>') else data.find(b'>', parser.CurrentByteIndex) + 1
+        if end_offset <= offset:
+            return
+        snippet = data[offset:min(end_offset, offset + 8001)].decode('utf-8', errors='ignore')
+        lines = snippet.splitlines(keepends=True)
+        cropped = ''.join(lines[:35])[:2000]
+        snippets[key] = cropped + ('\n<!-- snippet truncated -->' if len(cropped) < len(snippet) else '')
+
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError:
+        return
+    for item in pending:
+        key = tuple(item['xml_ref']) if item.get('xml_ref') else ('Node', str(item['node_id']))
+        if key in snippets:
+            item['xml_snippet'] = snippets[key]
 
 
 def blocker_summary(entries):
@@ -274,32 +369,44 @@ def blocker_summary(entries):
     categories = {}
     signatures = {}
 
-    def record(groups, key, index, name, primary):
-        group = groups.setdefault(key, {"workflows": set(), "primary": set(), "occurrences": 0, "examples": []})
+    def record(groups, key, index, names, primary):
+        group = groups.setdefault(key, {"workflows": set(), "primary": set(), "occurrences": 0,
+                                        "examples": [], "representatives": []})
         group["workflows"].add(index)
         group["occurrences"] += 1
         if primary:
             group["primary"].add(index)
-        if name not in group["examples"] and len(group["examples"]) < 3:
-            group["examples"].append(name)
+        for name in names:
+            if name not in group["examples"] and len(group["examples"]) < 3:
+                group["examples"].append(name)
+        return group
 
     for index, entry in enumerate(entries):
-        names = entry["members"] or [entry["source"]]
-        name = PureWindowsPath(names[-1]).name
+        sources = entry.get('occurrences') or [entry]
+        names = [workflow_label(item) + (f" ({item['local_cached_path']})" if item.get('local_cached_path') else '')
+                 for item in sources]
         for blocker in entry.get("blockers", ()):
             category = blocker["category"]
             if category is None:
                 continue
             primary = blocker.get("primary", False)
             signature = (category, _normalized_reason(blocker), blocker["stage"], blocker["location"])
-            record(categories, (category,), index, name, primary)
-            record(signatures, signature, index, name, primary)
+            record(categories, (category,), index, names, primary)
+            group = record(signatures, signature, index, names, primary)
+            if len(group['representatives']) < 3:
+                group['representatives'].append({
+                    **workflow_identity(entry['source'], entry['members'], entry.get('local_cached_path')),
+                    'label': workflow_label(entry), 'source': entry['source'],
+                    'definition_source': blocker.get('source'),
+                    **{key: blocker.get(key) for key in ('node_id', 'tool_type', 'message', 'xml_snippet')},
+                })
 
     def ranked(groups, keys):
         rows = [
             {**dict(zip(keys, key)), "workflow_count": len(group["workflows"]),
              "primary_workflow_count": len(group["primary"]), "occurrences": group["occurrences"],
-             "examples": group["examples"]}
+             "examples": group["examples"],
+             **({'representatives': group['representatives']} if group['representatives'] else {})}
             for key, group in groups.items()
         ]
         return sorted(rows, key=lambda row: (
@@ -326,13 +433,40 @@ def blocker_summary_markdown(summary):
             row["category"], row["workflow_count"], row["primary_workflow_count"], row["occurrences"],
             ", ".join(row["examples"]),
         ))) + " |")
-    lines.extend(["", "| Category | Normalized reason | Stage | Compiler location | Workflows | Primary workflows | Occurrences | Examples |",
+    lines.extend(["", "| Category | Reason | Stage | Compiler location | Workflows | Primary workflows | Occurrences | Examples |",
                   "| --- | --- | --- | --- | ---: | ---: | ---: | --- |"])
     for row in summary["signatures"]:
         lines.append("| " + " | ".join(map(markdown_cell, (
             row["category"], row["reason"], row["stage"], row["location"] or "—",
             row["workflow_count"], row["primary_workflow_count"], row["occurrences"], ", ".join(row["examples"]),
         ))) + " |")
+    return lines
+
+
+def blocker_details_markdown(summary):
+    def fenced(value, language=''):
+        ticks = max((len(run) for run in re.findall(r'`+', value)), default=0)
+        fence = '`' * max(3, ticks + 1)
+        return [f'{fence}{language}', value, fence, '']
+
+    if not summary['signatures']:
+        return ['No blockers detected.']
+    lines = []
+    for row in summary['signatures']:
+        lines.extend([f"## {markdown_cell(row['reason'])}", '',
+                      f"- Category `{row['category']}`", f"- Stage `{row['stage']}`",
+                      f"- Compiler location `{row['location'] or '—'}`",
+                      f"- Workflows {row['workflow_count']} · Primary workflows {row['primary_workflow_count']}", ''])
+        for item in row['representatives']:
+            lines.extend([f"### {markdown_cell(item['label'])}", ''])
+            evidence_keys = ['archive_name', 'workflow_name', 'local_cached_path' if item['local_cached_path'] else 'source',
+                             'node_id', 'tool_type']
+            if item['definition_source'] and item['definition_source'] != (item['local_cached_path'] or item['source']):
+                evidence_keys.append('definition_source')
+            lines.extend(f'- {key} `{item[key] or "—"}`' for key in evidence_keys)
+            lines.extend(['', *fenced(item['message'])])
+            if item['xml_snippet']:
+                lines.extend(fenced(item['xml_snippet'], 'xml'))
     return lines
 
 
