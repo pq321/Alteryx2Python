@@ -177,6 +177,7 @@ def _reference_path_warnings(references: list[Path]) -> list[str]:
 
 def _write_required_inputs(
     staging: Path, package: Path, config: dict[str, Any], references: list[Path], warnings: list[str],
+    *, platform: str,
 ) -> list[dict[str, Any]]:
     required: dict[str, dict[str, Any]] = {}
     handoffs = []
@@ -210,6 +211,7 @@ def _write_required_inputs(
         uploads.append(f"- `{item['filename']}` ({', '.join(details)})")
 
     operations = []
+    has_delay_commands = False
     for key, entry in config.get("operations", {}).items():
         if key.startswith("dynamic_input_"):
             operations.append(f"- `{key}` (DynamicInput) uses template `{entry.get('template', '')}`.")
@@ -220,8 +222,17 @@ def _write_required_inputs(
             source = f"uses `{filename}`" if filename else "takes its filename from incoming rows"
             operations.append(f"- `{key}` (BlobInput) {source}.")
         elif key.startswith("command_") and (delay := _operation_delay(entry)) is not None:
-            operations.append(f"- `{key}` (RunCommand) uses a pure-Python delay of {delay}s. "
-                              "Set `runtime.skip_delay_commands: true` to skip the wait.")
+            operations.append(f"- `{key}` (RunCommand) uses a pure-Python delay of {delay}s.")
+            has_delay_commands = True
+    if has_delay_commands:
+        operations.extend([
+            "",
+            f"Onboarding defaults to `runtime.skip_delay_commands: true` in `config.{platform}.yaml` "
+            "because sequential Python flushes and closes each file before the next step. "
+            "An explicit value in the source package takes precedence. "
+            "Set `runtime.skip_delay_commands: false` in that config if the workflow needs to wait "
+            "for an external asynchronous system.",
+        ])
 
     sections = [
         ("Upload to `input/`", uploads),
@@ -542,6 +553,9 @@ def onboard_package(
     }
     config = _json_object(package_dir / "config.yaml")
     config["profile"] = {"adapter": _ADAPTERS[platform], "options": options}
+    if any(key.startswith("command_") and _operation_delay(entry) is not None
+           for key, entry in config.get("operations", {}).items()):
+        config.setdefault("runtime", {}).setdefault("skip_delay_commands", True)
     path_warnings = _clean_platform_paths(config, platform)
     workflow_name = _workflow_name(package_dir)
     import_name = _import_name(package_name or workflow_name)
@@ -560,7 +574,7 @@ def onboard_package(
         references = sorted(path for path in (staging / package / "references").glob("*.csv") if path.is_file())
         path_warnings.extend(_reference_path_warnings(references))
         (staging / "input").mkdir()
-        required_inputs = _write_required_inputs(staging, package, config, references, path_warnings)
+        required_inputs = _write_required_inputs(staging, package, config, references, path_warnings, platform=platform)
         init_path = staging / package / "__init__.py"
         if not init_path.is_file():
             init_path.write_text(_PACKAGE_INIT, encoding="utf-8")

@@ -1,7 +1,131 @@
-"""Ordering constraints for buffered branches and nested control containers."""
+"""Ordering constraints for barriers, control containers, and shared files."""
 from __future__ import annotations
 
+from itertools import combinations
+import ntpath
+import re
+
 from alteryx2python.tools.crew_macros import BARRIER_TYPES, ordered_anchors
+
+
+def normalize_static_file_path(value, base_dir=None):
+    """Identify a physical file independently of its Alteryx sheet or range selector."""
+    raw_path = str(value or "").partition("|||")[0]
+    if not raw_path.strip() or any(mark in raw_path for mark in "*?") or re.search(r"%[^%]+%", raw_path):
+        return None
+    return ntpath.normcase(ntpath.normpath(ntpath.join(str(base_dir or ""), raw_path)))
+
+
+def _file_accesses(node, cfg):
+    if node.tool_type == "DbFileInput":
+        return [(cfg.get("file"), "read")]
+    if node.tool_type == "Email":
+        if set(cfg.get("unsupported_options", ())) & {"Attachment:dynamic-field", "Attachment:options"}:
+            return []
+        return [(path, "read") for path in cfg.get("attachments", ())]
+    if node.tool_type == "PortfolioComposerRender" and not cfg.get("batch_mode"):
+        return [(cfg.get("output_file"), "overwrite_file")]
+    if node.tool_type == "BlobOutput" and str(cfg.get("modify_method") or "").strip().casefold() in {"", "none"}:
+        return [(cfg.get("file_name"), "overwrite_file")]
+    if node.tool_type != "DbFileOutput":
+        return []
+
+    from alteryx2python.tools.dbfileoutput import _file_attribute, _format_option, excel_output_mode
+    from alteryx2python.tools.table_files import table_format
+
+    file = cfg.get("file")
+    suffix = ntpath.splitext(str(file or "").partition("|||")[0])[1]
+    if table_format(_file_attribute(cfg, "FileFormat"), suffix) == "excel":
+        try:
+            overwrite = excel_output_mode(cfg) == "replace_file"
+        except NotImplementedError:
+            return []
+    else:
+        overwrite = _format_option(cfg, "OutputOption", cfg.get("output_option") or "").strip().casefold() != "appendexisting"
+    return [(file, "overwrite_file" if overwrite else "modify_or_append")]
+
+
+def _infer_same_file_dependencies(nodes, edges, existing_pairs):
+    """Infer ordering from file roles and upstream waits while preserving reachability."""
+    file_nodes = [node for node in nodes if node.tool_type in {
+        "DbFileInput", "DbFileOutput", "Email", "PortfolioComposerRender", "BlobOutput",
+    }]
+    if len(file_nodes) < 2:
+        return set()
+
+    excluded = statically_disabled_members(nodes) | detour_exclusions(nodes, edges)[1]
+    groups = {}
+    for node in file_nodes:
+        if node.node_id in excluded:
+            continue
+        cfg = node.config.get("normalized", node.config)
+        for value, role in _file_accesses(node, cfg):
+            if path := normalize_static_file_path(value, cfg.get("base_dir")):
+                groups.setdefault(path, {})[node.node_id] = role
+    shared = [sorted(roles.items()) for _, roles in sorted(groups.items()) if len(roles) > 1]
+    if not shared:
+        return set()
+
+    from alteryx2python.tools.delivery import command_delay_seconds
+
+    delays = {}
+    for node in nodes:
+        if node.node_id in excluded:
+            continue
+        cfg = node.config.get("normalized", node.config)
+        if node.tool_type in {"CReWWaitASecond", "CReW_WaitASecond"}:
+            delays[node.node_id] = float(cfg.get("seconds", 1) or 1)
+        elif node.tool_type == "RunCommand" and not cfg.get("output_file"):
+            seconds = command_delay_seconds(cfg.get("program_name", ""), cfg.get("arguments", ""))
+            if seconds is not None:
+                delays[node.node_id] = seconds
+
+    predecessors = {}
+    successors = {}
+    for source, target in existing_pairs:
+        successors.setdefault(source, set()).add(target)
+        if source not in excluded and target not in excluded:
+            predecessors.setdefault(target, set()).add(source)
+
+    def reachable(start, graph):
+        pending = list(graph.get(start, ()))
+        seen = {start}
+        while pending:
+            current = pending.pop()
+            if current not in seen:
+                seen.add(current)
+                yield current
+                pending.extend(graph.get(current, ()))
+
+    def can_reach(source, target):
+        return any(node_id == target for node_id in reachable(source, successors))
+
+    weights = {}
+    if delays:
+        for node_id in {node_id for group in shared for node_id, _ in group}:
+            upstream = sorted(delays[ancestor] for ancestor in reachable(node_id, predecessors) if ancestor in delays)
+            weights[node_id] = (bool(upstream), sum(upstream))
+
+    # Apply each priority across all paths before considering the next one.
+    write_modes, delay_intent, write_before_read = [], [], []
+    for group in shared:
+        for (a, role_a), (b, role_b) in combinations(group, 2):
+            if {role_a, role_b} == {"overwrite_file", "modify_or_append"}:
+                write_modes.append((a, b) if role_a == "overwrite_file" else (b, a))
+            weight_a = weights.get(a, (False, 0))
+            weight_b = weights.get(b, (False, 0))
+            if weight_a != weight_b and (role_a != "read" or role_b != "read"):
+                delay_intent.append((a, b) if weight_a < weight_b else (b, a))
+            if (role_a == "read") != (role_b == "read"):
+                write_before_read.append((b, a) if role_a == "read" else (a, b))
+
+    inferred = set()
+    for candidates in (write_modes, delay_intent, write_before_read):
+        for before, after in candidates:
+            if before != after and not can_reach(before, after) and not can_reach(after, before):
+                successors.setdefault(before, set()).add(after)
+                inferred.add((before, after))
+    return inferred
 
 
 def container_members(container, by_id, children_by_parent=None):
@@ -73,6 +197,7 @@ def scheduling_dependencies(nodes, edges):
                 for next_branch in branches[index + 1:]:
                     later = next_branch - set().union(*branches[:index + 1])
                     pairs.update((before, after) for before in exclusive for after in later if before != after)
+    pairs.update(_infer_same_file_dependencies(nodes, edges, pairs))
     return pairs
 
 

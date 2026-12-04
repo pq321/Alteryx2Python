@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 import io
 import json
 import math
-import ntpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import tomllib
@@ -363,7 +362,7 @@ def extract_config(
     used_outputs: set[str] = set()
     used_refs: set[str] = set()
 
-    from alteryx2python.runtime.scheduling import scheduling_dependencies
+    from alteryx2python.runtime.scheduling import normalize_static_file_path, scheduling_dependencies
 
     required = {}
     for predecessor, successor in scheduling_dependencies(workflow.nodes, workflow.edges):
@@ -381,10 +380,9 @@ def extract_config(
 
     def configured_file(node):
         cfg = node.config.get("normalized", node.config)
-        path = str(cfg.get("file", ""))
-        if not path or "|||" in path or node.node_id in file_param_by_node:
+        if node.node_id in file_param_by_node:
             return None
-        return ntpath.normcase(ntpath.join(str(cfg.get("base_dir") or ""), path))
+        return normalize_static_file_path(cfg.get("file"), cfg.get("base_dir"))
 
     # 3. Extract I/O & Reference nodes
     for node in workflow.nodes:
@@ -730,21 +728,29 @@ def extract_config(
                     smtp_server=cfg.get("smtp_server", ""), smtp_port=cfg.get("smtp_port", "25"),
                 )
 
-    # 4. Extract Workflow Events into [[events.hooks]]
     outputs_by_path = {}
     nodes_by_id = {node.node_id: node for node in workflow.nodes}
-    for node_id in spec.output_key_by_node:
+    for node_id, key in spec.output_key_by_node.items():
         node = nodes_by_id[node_id]
         if node.tool_type == "DbFileOutput" and (path := configured_file(node)):
-            outputs_by_path.setdefault(path, []).append(node_id)
+            outputs_by_path.setdefault(path, []).append((node_id, key))
     for node_id, key in spec.input_key_by_node.items():
         node = nodes_by_id[node_id]
         if node.tool_type != "DbFileInput" or not (path := configured_file(node)):
             continue
-        producers = outputs_by_path.get(path, [])
-        if len(producers) == 1 and producers[0] in ordered_predecessors(node_id):
-            spec.inputs[key]["generated_from_output"] = spec.output_key_by_node[producers[0]]
+        if path not in outputs_by_path:
+            continue
+        predecessors = ordered_predecessors(node_id)
+        entry = spec.inputs[key]
+        sheet = entry.get("sheet_name", "").casefold()
+        producers = [
+            output_key for producer, output_key in outputs_by_path[path]
+            if producer in predecessors and (not sheet or spec.outputs[output_key].get("sheet_name", "").casefold() == sheet)
+        ]
+        if len(producers) == 1:
+            entry["generated_from_output"] = producers[0]
 
+    # 4. Extract Workflow Events into [[events.hooks]]
     if source_wf.source_xml:
         try:
             raw_events = bind_logging_events(workflow_events(source_wf.source_xml), log_event_ids)
