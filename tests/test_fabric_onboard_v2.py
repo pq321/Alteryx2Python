@@ -1,0 +1,269 @@
+"""Fabric deployment bundles and mounted-file execution regressions."""
+
+import csv
+import importlib
+import json
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+import pandas as pd
+import pytest
+
+from alteryx2python.cli import main
+from alteryx2python.generator.package_compiler import ModularPackageGenerator
+from alteryx2python.parser.xml_parser import XmlWorkflowParser
+from alteryx2python.platform_onboard import onboard_package
+from alteryx2python.tools.blobinput import read_blob_rows
+from alteryx2python.tools.dynamicinput import read_file_list
+from alteryx2python.workflow_generator import WorkflowBuilder
+from alteryx2python.yxdb_file import read_yxdb_records
+
+
+def _read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_config(package, config):
+    (package / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+
+
+def _compile(root, builder, name):
+    workflow = root / f"{name}.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    package = root / name
+    ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=2).write(package)
+    return package
+
+
+def _csv_input(builder, path):
+    return builder._node("DbFileInput", f'<File FileFormat="0">{path}</File>', (100, 100))
+
+
+def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
+    windows_path = r"C:\Users\Test\Downloads\trades.xlsx"
+    unc_path = r"\\Ubsprod\share\trades.xlsx"
+    config = {
+        "inputs": {
+            "workbook": {"path": "inputs/119/trades.xlsx", "format": "excel", "sheet_name": "Main",
+                         "parameter": "book"},
+            "same_workbook": {"path": unc_path, "format": "excel", "sheet_name": "Other", "external_path": True},
+            "same_windows_workbook": {"path": windows_path, "format": "excel", "sheet_name": "Main",
+                                      "external_path": True},
+            "daily": {"path": "inputs/121/daily_?.csv", "format": "csv"},
+            "selected": {"path": "unused_default.csv", "format": "csv", "parameter": "selection"},
+            "handoff": {"path": "/work/cache/handoff.csv", "format": "csv", "generated_from_output": "stage"},
+        },
+        "outputs": {
+            "stage": {"path": "C:/Users/Test/Downloads/handoff.csv", "format": "csv"},
+            "result": {"path": r"\\Ubsprod\share\report.xlsx", "format": "excel", "parameter": "out"},
+            "email": {"path": "", "format": "email_smtp"},
+        },
+        "operations": {
+            "dynamic_input_1": {"template": r"C:\Users\Test\Downloads\template.xlsx|||Main$", "parameter": "template"},
+            "directory_2": {"directory": r"\\Ubsprod\share\reports", "file_spec": "*.*"},
+            "directory_3": {"directory": "/old/reports", "file_spec": "*.csv"},
+            "directory_4": {"directory": "nested/reports", "file_spec": "*.csv"},
+            "blob_input_5": {"options": [r"C:\old\doc.bin", "", "none", True, False, 0, False]},
+        },
+        "parameters": {
+            "book": windows_path + "|||Main$",
+            "out": r"\\Ubsprod\share\report.xlsx|||Report$",
+            "template": "inputs/7/template.xlsx|||Main$",
+            "selection": "inputs/12/chosen.csv",
+            "formula_path": r"C:\old\value.csv",
+            "network_path": r"\\Ubsprod\share\value.csv",
+            "label": "region/east",
+        },
+        "references": {"path_table": {"path": "references/paths.csv"}},
+    }
+    package = tmp_path / "generated"
+    references = package / "references"
+    references.mkdir(parents=True)
+    for filename in ("runner.py", "pipeline.py"):
+        (package / filename).touch()
+    _write_config(package, config)
+    reference = references / "paths.csv"
+    with reference.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream).writerows([
+            ["SalesPath", "DocumentPath"], [unc_path, r"C:\old\doc.bin"], [windows_path, "local.bin"],
+        ])
+
+    bundle = tmp_path / "fabric"
+    report = onboard_package(package, bundle, platform="fabric")
+    mounted = _read_json(bundle / report["config"])
+    assert _read_json(package / "config.yaml") == config
+    assert _read_json(bundle / report["package"] / "config.fabric.yaml") == mounted
+    assert _read_json(bundle / "deployment.json") == report
+    assert mounted["inputs"] == {
+        "workbook": {"path": "trades.xlsx", "format": "excel", "sheet_name": "Main", "parameter": "book"},
+        "same_workbook": {"path": "trades.xlsx", "format": "excel", "sheet_name": "Other"},
+        "same_windows_workbook": {"path": "trades.xlsx", "format": "excel", "sheet_name": "Main"},
+        "daily": {"path": "daily_?.csv", "format": "csv"},
+        "selected": {"path": "unused_default.csv", "format": "csv", "parameter": "selection"},
+        "handoff": {"path": "handoff.csv", "format": "csv", "generated_from_output": "stage"},
+    }
+    assert [entry["path"] for entry in mounted["outputs"].values()] == ["handoff.csv", "report.xlsx", ""]
+    assert mounted["parameters"] == {
+        **config["parameters"], "book": "trades.xlsx|||Main$", "out": "report.xlsx|||Report$",
+        "template": "template.xlsx|||Main$", "selection": "chosen.csv",
+    }
+    operations = mounted["operations"]
+    assert operations["dynamic_input_1"]["template"] == "template.xlsx|||Main$"
+    assert operations["blob_input_5"]["options"][0] == "doc.bin"
+    assert [operations[f"directory_{i}"]["directory"] for i in (2, 3, 4)] == [".", ".", "nested/reports"]
+    assert mounted["references"] == config["references"]
+    assert (bundle / report["package"] / "references/paths.csv").read_bytes() == reference.read_bytes()
+    with ZipFile(bundle / report["wheel"]) as wheel:
+        assert wheel.read(f"{report['import_name']}/references/paths.csv") == reference.read_bytes()
+
+    assert report["input_dir"] == "input"
+    assert list((bundle / report["input_dir"]).iterdir()) == []
+    assert report["required_inputs"] == [
+        {"filename": "trades.xlsx", "formats": ["excel"], "sheet_names": ["Main", "Other"], "wildcard": False,
+         "input_keys": ["workbook", "same_workbook", "same_windows_workbook"]},
+        {"filename": "daily_?.csv", "formats": ["csv"], "sheet_names": [], "wildcard": True, "input_keys": ["daily"]},
+        {"filename": "chosen.csv", "formats": ["csv"], "sheet_names": [], "wildcard": False,
+         "input_keys": ["selected"]},
+    ]
+    assert report["required_inputs_doc"] == "REQUIRED_INPUTS.md"
+    doc = (bundle / report["required_inputs_doc"]).read_text(encoding="utf-8")
+    uploads, handoffs = doc.split("## Runtime-generated handoffs")
+    assert uploads.count("`trades.xlsx`") == 1
+    assert "wildcard pattern" in uploads and "`Main`, `Other`" in uploads
+    assert "handoff.csv" not in uploads
+    assert "`chosen.csv`" in uploads and "unused_default.csv" not in uploads
+    assert "`handoff.csv` for `handoff` is generated at runtime by `stage`. Do not upload." in handoffs
+    for label in ("DynamicInput", "Directory", "BlobInput", f"{report['package']}/references/paths.csv"):
+        assert label in doc
+    warnings = report["path_warnings"]
+    assert len(warnings) == 6
+    for label in ("directory_2", "directory_3", "formula_path", "network_path", "SalesPath", "DocumentPath"):
+        assert any(label in warning for warning in warnings)
+    assert any("SalesPath" in warning and "2 data row(s)" in warning and "INPUT_SUBDIR / <basename>" in warning
+               for warning in warnings)
+    assert all(warning in doc for warning in warnings)
+
+
+@pytest.fixture
+def generated_imports(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(tmp_path))
+    initial = set(sys.modules)
+    yield
+    for name in set(sys.modules) - initial:
+        if name.startswith(("ayx_v2_", "v2_mounted")):
+            sys.modules.pop(name)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_imports, batch):
+    builder = WorkflowBuilder()
+    builder.connect(_csv_input(builder, "orders.csv"), builder.add_csv_output("result.csv"))
+    package = _compile(tmp_path, builder, "v2_batch" if batch else "v2_single")
+    deployment = tmp_path / "deployment"
+    assert main([
+        "onboard", str(tmp_path if batch else package), "--platform", "fabric", "--output-dir", str(deployment),
+        "--input-subdir", "Files/EUC-42028/input", "--output-subdir", "EUC-42028-output", "--no-wheel", "--json",
+    ]) == 0
+    report = json.loads(capsys.readouterr().out)
+    if batch:
+        report = report["workflows"][0]
+    assert (deployment / report["required_inputs_doc"]).is_file()
+    assert (deployment / report["input_dir"]).is_dir()
+    options = _read_json(deployment / report["config"])["profile"]["options"]
+    assert options["input_subdir"] == "Files/EUC-42028/input"
+    assert options["output_subdir"] == "EUC-42028-output"
+
+    parameter_cell, load_cell = _read_json(deployment / report["notebook"])["cells"][1:3]
+    namespace = {}
+    exec(parameter_cell["source"], namespace)
+    assert namespace["FILES_ROOT"] == "/lakehouse/default/Files"
+    assert namespace["INPUT_SUBDIR"] == "Files/EUC-42028/input"
+    assert "writable sibling" in parameter_cell["source"]
+    namespace["PACKAGE_SEARCH_DIR"] = str((deployment / report["package"]).parent)
+    namespace["OUTPUT_SUBDIR"] = "Files/EUC-42028-output"
+    exec(load_cell["source"], namespace)
+    config = namespace["config"]
+    options = config["profile"]["options"]
+    assert options["input_subdir"] == "EUC-42028/input"
+    assert options["output_subdir"] == "EUC-42028-output"
+    assert Path(config["runtime"]["input_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028/input"
+    assert Path(config["runtime"]["output_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028-output"
+
+
+def test_compiled_mounted_fabric_reads_windows_paths_from_textinput(tmp_path, generated_imports):
+    mount = tmp_path / "Files"
+    inputs = mount / "shortcut" / "input"
+    inputs.mkdir(parents=True)
+    sales_path = r"\\Ubsprod\share\legacy\sales.csv"
+    doc_path = r"C:\old\doc.bin"
+    (inputs / "sales.csv").write_text("amount\n41\n", encoding="utf-8")
+    (inputs / "second.csv").write_text("amount\n42\n", encoding="utf-8")
+    (inputs / "orders.csv").write_text("order\n123\n", encoding="utf-8")
+    (inputs / "selected.csv").write_text("order\n456\n", encoding="utf-8")
+    (inputs / "doc.bin").write_bytes(b"\x00\x04\xff")
+    (inputs / "second.bin").write_bytes(b"second")
+
+    builder = WorkflowBuilder()
+    dynamic_source = builder.add_text_input(["Path"], [[sales_path], ["inputs/119/second.csv"]])
+    dynamic = builder._node(
+        "DynamicInput", "<Mode>ReadList</Mode><ReadList_Field>Path</ReadList_Field><ReadList_Type>Path</ReadList_Type>"
+        '<InputConfiguration><Configuration><File FileFormat="0">template.csv</File>'
+        "</Configuration></InputConfiguration>", (200, 100),
+    )
+    builder.connect(dynamic_source, dynamic)
+    builder.connect(dynamic, builder.add_csv_output("sales_result.csv"))
+    blob_source = builder.add_text_input(["Path"], [[doc_path], ["inputs/121/second.bin"]])
+    blob = builder._node(
+        "BlobInput", "<FileName/><ModifyMethod>Path</ModifyMethod><ModifyFilename_Field>Path</ModifyFilename_Field>",
+        (200, 200),
+    )
+    builder.connect(blob_source, blob)
+    builder.connect(blob, builder._node("DbFileOutput", '<File FileFormat="19">blob_result.yxdb</File>', (300, 200)))
+    builder.connect(_csv_input(builder, "orders.csv"), builder.add_csv_output("orders_result.csv"))
+    builder.connect(_csv_input(builder, "default.csv"), builder.add_csv_output("selected_result.csv"))
+    package = _compile(tmp_path, builder, "v2_mounted")
+    config = _read_json(package / "config.yaml")
+    for entry in config["inputs"].values():
+        if entry["path"] == "default.csv":
+            entry.update(parameter="selection", expected_suffix=".csv")
+        else:
+            entry["path"] = "inputs/119/orders.csv"
+    config["parameters"]["selection"] = r"Inputs\121\selected.csv"
+    assert len(config["references"]) == 2
+    config["profile"] = {
+        "adapter": "fabric_onelake",
+        "options": {"files_root": str(mount), "input_subdir": "shortcut/input", "output_subdir": "writable"},
+    }
+    result = importlib.import_module(package.name).run_pipeline(config)
+    output = mount / "writable"
+    assert result["output_dir"] == str(output)
+    assert sorted(pd.read_csv(output / "sales_result.csv")["amount"]) == [41, 42]
+    assert pd.read_csv(output / "orders_result.csv")["order"].tolist() == [123]
+    assert pd.read_csv(output / "selected_result.csv")["order"].tolist() == [456]
+    _, rows = read_yxdb_records(output / "blob_result.yxdb")
+    assert rows == [[doc_path, b"\x00\x04\xff"], ["inputs/121/second.bin", b"second"]]
+    assert len(list(inputs.iterdir())) == 6
+
+    with pytest.raises(OSError):
+        read_file_list(pd.DataFrame({"Path": [sales_path]}), "Path", "template.csv", {"header": 0}, inputs)
+    with pytest.raises(OSError):
+        read_blob_rows(pd.DataFrame({"Path": [doc_path]}), inputs, "", "Path", "path", True, False, 0, True)
+
+
+def test_mounted_operation_paths_keep_live_absolute_files_and_handle_template_actions(tmp_path):
+    inputs = tmp_path / "input"
+    inputs.mkdir()
+    (inputs / "daily_sales.csv").write_text("amount\n1\n", encoding="utf-8")
+    data = read_file_list(
+        pd.DataFrame({"prefix": ["daily_"]}), "prefix", r"C:\old\sales.csv", {"header": 0}, inputs,
+        action="Prefix", fallback_to_input_dir=True,
+    )
+    assert data["amount"].tolist() == [1]
+
+    (inputs / "data.bin").write_bytes(b"fallback")
+    live = tmp_path / "data.bin"
+    live.write_bytes(b"literal")
+    for path, expected in ((live, b"literal"), (tmp_path / "missing" / "data.bin", b"fallback")):
+        data = read_blob_rows(None, inputs, str(path), "", "none", True, False, 0, True, fallback_to_input_dir=True)
+        assert data["Blob"].tolist() == [expected]

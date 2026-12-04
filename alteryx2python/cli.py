@@ -162,6 +162,8 @@ def _build_parser() -> argparse.ArgumentParser:
     onboard.add_argument("--catalog", default="main")
     onboard.add_argument("--schema", default="default")
     onboard.add_argument("--volume-root", default=VOLUME_ROOT)
+    onboard.add_argument("--input-subdir", default="", help="Input subdirectory relative to the platform storage root")
+    onboard.add_argument("--output-subdir", default="", help="Output subdirectory relative to the platform storage root")
     onboard.add_argument("--storage-mode", choices=["files", "volumes", "delta"])
     onboard.add_argument("--no-wheel", dest="build_wheel", action="store_false")
     onboard.add_argument("--json", action="store_true", help="Print the deployment report as JSON")
@@ -1328,7 +1330,7 @@ def _onboard_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     options = {
         key: getattr(args, key)
         for key in ("platform", "workspace", "lakehouse", "files_root", "tables_root", "catalog",
-                    "schema", "volume_root", "storage_mode", "build_wheel")
+                    "schema", "volume_root", "input_subdir", "output_subdir", "storage_mode", "build_wheel")
     }
     if is_generated_package(args.source):
         report = onboard_package(args.source, args.output_dir, **options)

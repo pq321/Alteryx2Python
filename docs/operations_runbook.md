@@ -496,7 +496,7 @@ python -m alteryx2python onboard `
   --output-dir "C:\Users\<user>\Downloads\Alteryx2Python\demo-inspect\<workflow-slug>\fabric-<workflow-slug>"
 ```
 
-Optional flags to pre-fill Workspace/Lakehouse metadata or Delta storage mode:
+Optional flags pre-fill Workspace and Lakehouse metadata, storage mode, and notebook subdirectories:
 
 ```powershell
 python -m alteryx2python onboard "C:\path\to\o2\package" `
@@ -504,6 +504,8 @@ python -m alteryx2python onboard "C:\path\to\o2\package" `
   --output-dir "C:\path\to\fabric_deploy" `
   --workspace "Group_Operations_DEV" `
   --lakehouse "MyLakehouse" `
+  --input-subdir "<workflow-slug>/input" `
+  --output-subdir "<workflow-slug>/output" `
   --storage-mode files
 ```
 *(Use `--storage-mode delta` if writing to Lakehouse Delta Tables under `/lakehouse/default/Tables` instead of files under `/lakehouse/default/Files`.)*
@@ -529,6 +531,8 @@ fabric-<workflow-slug>/
 │   └── ayx_<workflow_slug>/                   # Unpacked package mirror (alternative to wheel)
 ├── configs/
 │   └── config.fabric.yaml                     # Fabric-adapted config (profile.adapter = "fabric_onelake")
+├── input/                                     # Empty folder for the required workflow files
+├── REQUIRED_INPUTS.md                         # Upload checklist, runtime handoffs, and path warnings
 └── deployment.json                            # Manifest of inputs, outputs, parameters, and artifact paths
 ```
 
@@ -556,11 +560,7 @@ Files/
     └── output/                                       # Output files will be written here
 ```
 
-> **Critical — Update Windows/UNC Paths in `configs/config.fabric.yaml` before uploading**:
-> Open `configs/config.fabric.yaml` locally in VS Code and inspect `inputs`, `outputs`, and `operations`:
-> - Any Windows drive or UNC path (such as `\\Ubsprod.msad.ubs.net\groupshares\...` or `C:\Users\...`) will **not** exist on Fabric's Linux container.
-> - Replace input/output paths with either **relative filenames** (resolved against `FILES_ROOT / INPUT_SUBDIR` and `FILES_ROOT / OUTPUT_SUBDIR`) or full OneLake paths under `/lakehouse/default/Files/...`.
-> - For workflows using `DynamicInput` or `BlobInput` reading a config CSV (like `file_path_config.csv`), ensure the paths inside that CSV also point to `/lakehouse/default/Files/...` paths.
+Use `REQUIRED_INPUTS.md` at the bundle root to populate the empty `input/` folder. The platform config uses flat filenames, so nodes that read the same filename share one uploaded file. Leave the checklist at the bundle root so wildcard readers skip it. TextInput CSVs ship inside the package and wheel. Review the checklist for saved Windows paths used by formulas or reference tables. DynamicInput and BlobInput can resolve unavailable saved paths by their filename under `INPUT_SUBDIR`.
 
 #### 3. Import the Generated Notebook into Your Fabric Workspace
 - In your Fabric Workspace, click **Import** → **Notebook** → **From this computer**.
@@ -589,6 +589,8 @@ CONFIG_PATH = "/lakehouse/default/Files/<workflow-slug>/config.fabric.yaml"
 RUN_PARAMS_JSON = "{}"       # For .yxwz Analytic Apps, pass JSON parameters here
 AS_OF = ""                   # Optional fixed timestamp "YYYY-MM-DD HH:MM:SS"
 ```
+
+Both subdirectories are relative to `FILES_ROOT`. Enter `<workflow-slug>/input` without a `Files/` prefix. If the input is a read-only OneLake Shortcut, point `OUTPUT_SUBDIR` to a writable sibling folder.
 
 **Passing Analytic App (`.yxwz`) answers in Fabric:**
 Set `RUN_PARAMS_JSON` using the Python parameter names from `config.fabric.yaml` → `parameters`:

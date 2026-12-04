@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import warnings
 from zipfile import BadZipFile
 
@@ -15,7 +15,7 @@ from alteryx2python.tools.dbfileinput import (
     _delimiter, _encoding, _header_row, _import_line, _option, _record_limit,
     csv_input_options, input_file_options, read_excel_selection,
 )
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename, mounted_input_path
 
 
 READ_LIST_ACTIONS = {"Path", "Prefix", "Suffix", "FileName"}
@@ -52,11 +52,11 @@ def read_list_options(config):
     return field, reference, behaviour, options
 
 
-def dynamic_source_reference(value, template, action):
+def dynamic_source_reference(value, template, action, *, fallback_to_input_dir: bool = False):
     if action == "Path":
         return value
     filename, separator, sheet = template.partition("|||")
-    path = Path(filename)
+    path = PureWindowsPath(filename) if fallback_to_input_dir and "\\" in filename else Path(filename)
     workbook = path.suffix.lower() in EXCEL_SUFFIXES
     name = sheet.strip("'\x60") if workbook else path.stem
     if action == "Prefix":
@@ -73,6 +73,7 @@ def dynamic_source_reference(value, template, action):
 def read_file_list(
     frame, field, template, read_options, input_dir, behaviour="error", on_warning=None, *,
     action="Path", path_aliases=None, schema_reference=None, filename_mode="none",
+    fallback_to_input_dir: bool = False,
 ):
     template_path, _, template_sheet = template.partition("|||")
     suffix = Path(template_path).suffix.lower()
@@ -86,7 +87,11 @@ def read_file_list(
         if not isinstance(reference, str) or not reference.strip():
             raise ValueError(f"Dynamic Input path in {field!r} must be nonempty text")
         filename, _, sheet = reference.partition("|||")
-        source = Path(input_dir) / filename
+        if fallback_to_input_dir:
+            source = Path(input_dir) / filename.replace("\\", "/")
+            source = mounted_input_path(filename, source, input_dir)
+        else:
+            source = Path(input_dir) / filename
         path = source
         if path_aliases:
             path = Path(path_aliases.get(str(path.resolve()), path))
@@ -120,7 +125,11 @@ def read_file_list(
     first_failure = None
     for reference in references:
         try:
-            actual_reference = dynamic_source_reference(reference, template, action) if reference is not None else None
+            actual_reference = None
+            if reference is not None:
+                actual_reference = dynamic_source_reference(
+                    reference, template, action, fallback_to_input_dir=fallback_to_input_dir,
+                )
             data = read_one(actual_reference, read_options)
             if expected_columns is not None and list(data.columns) != expected_columns:
                 raise ValueError("column names differ from the Dynamic Input schema")

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import re
+from pathlib import Path, PureWindowsPath
+
 
 EXCEL_SUFFIXES = (".xlsx", ".xlsm")
 FILE_FORMATS = {
@@ -17,6 +21,23 @@ SUFFIX_FORMATS = {
 
 def table_format(code, suffix):
     return FILE_FORMATS.get(code) or SUFFIX_FORMATS.get(suffix.lower())
+
+
+def mounted_input_path(path_text: str, source: Path, input_dir: str | Path) -> Path:
+    """Resolve a saved or staged filename on a mounted input folder when needed."""
+    windows_path = PureWindowsPath(path_text)
+    windows_absolute = windows_path.is_absolute()
+    staged = re.match(r"^inputs[\\/]\d+[\\/]", path_text, re.IGNORECASE)
+    if not windows_path.name or not (windows_absolute or Path(path_text).is_absolute() or staged):
+        return source
+    if not windows_absolute or os.name == "nt":
+        try:
+            if source.exists():
+                return source
+        except OSError:
+            # An unavailable Windows share can raise during the existence check.
+            pass
+    return Path(input_dir) / windows_path.name
 
 
 def excel_number_format_tokens(code):

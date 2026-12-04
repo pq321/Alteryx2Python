@@ -62,12 +62,21 @@ def render_io_adapters() -> dict[str, str]:
                 def run_operation(self, key, *args, **kwargs):
                     return self.operations[key](*args, **kwargs)
             ''').lstrip(),
-        "adapters/_mounted.py": textwrap.dedent('''
+        "adapters/_mounted.py": textwrap.dedent(r'''
             """Shared bindings for mounted files and optional Delta Lake I/O."""
 
+            import re
             from pathlib import Path, PureWindowsPath
 
             from pandas import RangeIndex
+
+
+            def _mounted_filename(value):
+                raw, separator, selector = value.partition("|||")
+                path = PureWindowsPath(raw)
+                if path.is_absolute() or re.match(r"^inputs[\\/]\d+[\\/]", raw, re.IGNORECASE):
+                    return path.name + separator + selector
+                return value
 
 
             def _deltalake():
@@ -109,13 +118,15 @@ def render_io_adapters() -> dict[str, str]:
                         entries = config.get(section, {})
                         entry = entries.get(key, {})
                         path = entry.get("path")
-                        if path and PureWindowsPath(path).is_absolute():
-                            config[section] = {**entries, key: {**entry, "path": PureWindowsPath(path).name}}
+                        if path and (filename := _mounted_filename(path)) != path:
+                            local_entry = {**entry, "path": filename}
+                            local_entry.pop("external_path", None)
+                            config[section] = {**entries, key: local_entry}
                         parameter = entry.get("parameter")
                         parameters = config.get("parameters", {})
                         value = parameters.get(parameter)
-                        if value and PureWindowsPath(str(value)).is_absolute():
-                            config["parameters"] = {**parameters, parameter: PureWindowsPath(str(value)).name}
+                        if isinstance(value, str) and value and (filename := _mounted_filename(value)) != value:
+                            config["parameters"] = {**parameters, parameter: filename}
                     return config
 
                 def read_table(self, section, key, label):
@@ -324,7 +335,7 @@ def render_runner_py(
         """).strip())
     if "dynamic" in operation_helpers:
         blocks.append(textwrap.dedent(f"""
-            def _read_dynamic(entry, input_dir, parameters, frame, field):
+            def _read_dynamic(entry, input_dir, parameters, frame, field, *, runtime=None):
                 template = parameters.get(entry.get("parameter"), entry["template"])
                 if Path(template.partition("|||")[0]).suffix.lower() != entry["expected_suffix"]:
                     raise ValueError("Dynamic Input template must keep its configured file format")
@@ -343,6 +354,7 @@ def render_runner_py(
                     action=entry["action"], path_aliases=aliases,
                     schema_reference=entry.get("schema_reference"),
                     filename_mode=entry.get("filename_mode", "none"),
+                    fallback_to_input_dir=bool((runtime or {{}}).get("fallback_to_input_dir")),
                 )
         """).strip())
     if "file_exists" in operation_helpers:
@@ -356,8 +368,11 @@ def render_runner_py(
         """).strip())
     if "blob_input" in operation_helpers:
         blocks.append(textwrap.dedent(f"""
-            def _read_blob(entry, input_dir, frame):
-                return {operation_helpers['blob_input']}(frame, input_dir, *entry["options"])
+            def _read_blob(entry, input_dir, frame, *, runtime=None):
+                return {operation_helpers['blob_input']}(
+                    frame, input_dir, *entry["options"],
+                    fallback_to_input_dir=bool((runtime or {{}}).get("fallback_to_input_dir")),
+                )
         """).strip())
     if "command" in operation_helpers:
         blocks.append(textwrap.dedent(f"""
@@ -442,7 +457,8 @@ def render_runner_py(
         '        elif adapter_kind != "local_fs":',
         '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
         '    if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):',
-        '        runtime = {**runtime, "input_dir": adapter.input_dir, "output_dir": adapter.output_dir}',
+        '        runtime = {**runtime, "input_dir": adapter.input_dir, "output_dir": adapter.output_dir,',
+        '                   "fallback_to_input_dir": True}',
     ])
     if spec.operations:
         lines.extend(["", '    input_dir = Path(runtime.get("input_dir", "."))'])
@@ -450,9 +466,9 @@ def render_runner_py(
             if key.startswith("directory_"):
                 call = "_list_directory, entry, input_dir"
             elif key.startswith("dynamic_input_"):
-                call = "_read_dynamic, entry, input_dir, parameters"
+                call = "_read_dynamic, entry, input_dir, parameters, runtime=runtime"
             elif key.startswith("blob_input_"):
-                call = "_read_blob, entry, input_dir"
+                call = "_read_blob, entry, input_dir, runtime=runtime"
             else:
                 call = "_run_command, entry, runtime, input_dir"
             lines.extend([

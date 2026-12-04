@@ -8,13 +8,17 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.table_files import mounted_input_path
 
 
-def resolve_blob_path(path_text: str, base_dir: str | Path) -> Path:
+def resolve_blob_path(path_text: str, base_dir: str | Path, *, fallback_to_input_dir: bool = False) -> Path:
     path = Path(path_text.replace("\\", "/"))
-    if path.is_absolute() or PureWindowsPath(path_text).is_absolute():
-        return path
-    return (Path(base_dir) / path).resolve()
+    absolute = path.is_absolute() or PureWindowsPath(path_text).is_absolute()
+    source = path if absolute else Path(base_dir) / path
+    if fallback_to_input_dir:
+        resolved = mounted_input_path(path_text, source, base_dir)
+        return resolved if resolved == source and absolute else resolved.resolve()
+    return source if absolute else source.resolve()
 
 
 def blob_filename_options(config, *, implicit_field=False):
@@ -93,7 +97,7 @@ def blob_input_options(config):
 
 
 def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
-                   *, path_aliases=None):
+                   *, path_aliases=None, fallback_to_input_dir: bool = False):
     if frame is not None and not isinstance(frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
     # Existing generated packages may supply the original short method names.
@@ -118,7 +122,7 @@ def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, spl
             path_text = blob_modified_path(file_name, value, method) if value is not None else ""
         if not path_text and stop_on_error:
             raise ValueError(f"Blob Input observed an empty path in {field!r}")
-        path = resolve_blob_path(path_text, base_dir) if path_text else None
+        path = resolve_blob_path(path_text, base_dir, fallback_to_input_dir=fallback_to_input_dir) if path_text else None
         read_path = Path((path_aliases or {}).get(str(path), path)) if path else None
         blob = _read_blob(read_path, stop_on_error) if read_path else b""
         for chunk_index, chunk in enumerate(_chunks(blob, chunk_size) if split else [blob], 1):

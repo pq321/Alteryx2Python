@@ -67,8 +67,14 @@ def csv_field_length(config: dict) -> int:
     return value
 
 
-def target_read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output):
-    output = read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output)
+def target_read_blob_rows(
+    frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
+    *, fallback_to_input_dir: bool = False,
+):
+    output = read_blob_rows(
+        frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
+        fallback_to_input_dir=fallback_to_input_dir,
+    )
     if native_output:
         for declaration in output.attrs["alteryx_schema"]:
             if declaration["name"] == "Blob":

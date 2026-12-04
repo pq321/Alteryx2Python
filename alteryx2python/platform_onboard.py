@@ -10,7 +10,7 @@ import json
 import os
 import re
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from textwrap import dedent
 from typing import Any
 from uuid import uuid4
@@ -35,6 +35,8 @@ _DEFAULT_OPTIONS = {
 }
 _COMMON_OPTIONS = {"input_subdir": "", "output_subdir": "", "write_mode": "overwrite"}
 _ADAPTERS = {"fabric": "fabric_onelake", "databricks": "databricks"}
+_WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]|^\\\\[^\\]+\\")
+_REQUIRED_INPUTS_DOC = "REQUIRED_INPUTS.md"
 _VERSION = re.compile(
     r"(?:[1-9][0-9]*!)?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*))*"
     r"(?:(?:a|b|rc)(?:0|[1-9][0-9]*))?(?:\.post(?:0|[1-9][0-9]*))?"
@@ -73,6 +75,136 @@ def _json_object(path: Path) -> dict[str, Any]:
 def _write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _flat_filename(value: str, *, preserve_selector: bool = False) -> str:
+    raw, separator, selector = value.partition("|||")
+    filename = PureWindowsPath(raw).name or PurePosixPath(raw).name
+    return filename + (separator + selector if preserve_selector else "")
+
+
+def _clean_platform_paths(config: dict[str, Any]) -> list[str]:
+    warnings = []
+    inputs = config.get("inputs", {})
+    outputs = config.get("outputs", {})
+    operations = config.get("operations", {})
+    for entry in inputs.values():
+        entry["path"] = _flat_filename(entry["path"])
+        entry.pop("external_path", None)
+    for entry in outputs.values():
+        if path := entry.get("path"):
+            entry["path"] = _flat_filename(path) or entry.get("filename", "")
+    for key, entry in operations.items():
+        if key.startswith("dynamic_input_") and (template := entry.get("template")):
+            entry["template"] = _flat_filename(template, preserve_selector=True)
+        elif key.startswith("directory_") and (directory := entry.get("directory")):
+            if PureWindowsPath(directory).is_absolute() or PurePosixPath(directory).is_absolute():
+                entry["directory"] = "."
+                warnings.append(f"Directory {key} used `{directory}`. It now scans the INPUT_SUBDIR root.")
+        elif key.startswith("blob_input_"):
+            options = entry.get("options")
+            if isinstance(options, list) and options and isinstance(options[0], str) and options[0]:
+                options[0] = _flat_filename(options[0])
+
+    bound_parameters = {
+        entry["parameter"] for section in (inputs, outputs, operations)
+        for entry in section.values() if entry.get("parameter")
+    }
+    parameters = config.get("parameters", {})
+    for key, value in parameters.items():
+        if not isinstance(value, str) or not value:
+            continue
+        if key in bound_parameters:
+            raw = value.partition("|||")[0]
+            if "/" in raw or "\\" in raw or PureWindowsPath(raw).drive:
+                parameters[key] = _flat_filename(value, preserve_selector=True)
+        elif _WINDOWS_PATH.match(value):
+            warnings.append(f"Unbound parameter {key!r} keeps its Windows path `{value}`. Review its use in the workflow.")
+    return warnings
+
+
+def _reference_path_warnings(references: list[Path]) -> list[str]:
+    warnings = []
+    for path in references:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.reader(stream)
+            columns = next(reader, [])
+            hits: dict[int, tuple[int, int, str]] = {}
+            for row_number, row in enumerate(reader, start=1):
+                for index, value in enumerate(row):
+                    if _WINDOWS_PATH.match(value):
+                        count, sample_row, sample = hits.get(index, (0, row_number, value))
+                        hits[index] = (count + 1, sample_row, sample)
+            for index, (count, sample_row, sample) in hits.items():
+                column = columns[index] if index < len(columns) else f"#{index + 1}"
+                warnings.append(
+                    f"{path.name}, column {column!r}, has Windows paths in {count} data row(s) "
+                    f"(row {sample_row}: `{sample}`). DynamicInput and BlobInput fall back to "
+                    "`INPUT_SUBDIR / <basename>` when the original path is unavailable."
+                )
+    return warnings
+
+
+def _write_required_inputs(
+    staging: Path, package: Path, config: dict[str, Any], references: list[Path], warnings: list[str],
+) -> list[dict[str, Any]]:
+    required: dict[str, dict[str, Any]] = {}
+    handoffs = []
+    parameters = config.get("parameters", {})
+    for key, entry in config.get("inputs", {}).items():
+        filename = entry["path"]
+        if producer := entry.get("generated_from_output"):
+            handoffs.append(f"- `{filename}` for `{key}` is generated at runtime by `{producer}`. Do not upload.")
+            continue
+        if (answer := parameters.get(entry.get("parameter"))) and isinstance(answer, str):
+            filename = _flat_filename(answer)
+        item = required.setdefault(filename, {
+            "filename": filename, "formats": [], "sheet_names": [], "wildcard": any(c in filename for c in "*?"),
+            "input_keys": [],
+        })
+        if (file_format := entry.get("format")) and file_format not in item["formats"]:
+            item["formats"].append(file_format)
+        sheet_name = entry.get("sheet_name")
+        if sheet_name is not None and sheet_name not in item["sheet_names"]:
+            item["sheet_names"].append(sheet_name)
+        item["input_keys"].append(key)
+
+    uploads = []
+    for item in required.values():
+        details = [*item["formats"]]
+        if item["sheet_names"]:
+            details.append("Excel sheets " + ", ".join(f"`{name}`" for name in item["sheet_names"]))
+        if item["wildcard"]:
+            details.append("wildcard pattern, upload matching files")
+        details.append("inputs " + ", ".join(f"`{key}`" for key in item["input_keys"]))
+        uploads.append(f"- `{item['filename']}` ({', '.join(details)})")
+
+    operations = []
+    for key, entry in config.get("operations", {}).items():
+        if key.startswith("dynamic_input_"):
+            operations.append(f"- `{key}` (DynamicInput) uses template `{entry.get('template', '')}`.")
+        elif key.startswith("directory_"):
+            operations.append(f"- `{key}` (Directory) scans `{entry['directory']}` for `{entry['file_spec']}`.")
+        elif key.startswith("blob_input_"):
+            filename = (entry.get("options") or [""])[0]
+            source = f"uses `{filename}`" if filename else "takes its filename from incoming rows"
+            operations.append(f"- `{key}` (BlobInput) {source}.")
+
+    sections = [
+        ("Upload to `input/`", uploads),
+        ("Runtime-generated handoffs", handoffs),
+        ("Dynamic file operations", operations),
+        ("Bundled TextInput references", [
+            f"- `{(package / 'references' / path.name).as_posix()}` is bundled. Do not upload it to `input/`."
+            for path in references
+        ]),
+        ("Path warnings", [f"- {warning}" for warning in warnings]),
+    ]
+    lines = ["# Required inputs"]
+    for heading, items in sections:
+        lines.extend(["", f"## {heading}", "", *(items or ["None."])])
+    (staging / _REQUIRED_INPUTS_DOC).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return list(required.values())
 
 
 def _workflow_name(package_dir: Path) -> str:
@@ -147,10 +279,18 @@ def _notebook_cells(
     defaults = {name: effective_options[key] for name, key in profile_parameters.items()}
     defaults.update(ADAPTER_OVERRIDE="", PACKAGE_SEARCH_DIR=search_dir, CONFIG_PATH="", RUN_PARAMS_JSON="{}", AS_OF="")
     storage = _DEFAULT_OPTIONS[platform]["default_format"]
+    root_parameter = next(iter(_PROFILE_PARAMETERS[platform]))
     comments = {
+        "INPUT_SUBDIR": f"  # Relative to {root_parameter}. Omit the root folder prefix.",
+        "OUTPUT_SUBDIR": f"  # Relative to {root_parameter}. Omit the root folder prefix.",
         "STORAGE_MODE": f'  # "{storage}" for files or "delta" for tables',
         "ADAPTER_OVERRIDE": f'  # Leave empty for {_ADAPTERS[platform]} or use "local_fs" for a local run',
     }
+    if platform == "fabric":
+        comments["INPUT_SUBDIR"] = "  # Relative to FILES_ROOT. Do not prefix with Files/."
+        comments["OUTPUT_SUBDIR"] = (
+            "  # Relative to FILES_ROOT. Omit Files/ and use a writable sibling for a read-only Shortcut."
+        )
     parameters = "\n".join(
         f"{name} = {json.dumps(value, ensure_ascii=False)}{comments.get(name, '')}"
         for name, value in defaults.items()
@@ -196,7 +336,6 @@ def _notebook_cells(
         f'`STORAGE_MODE` accepts `"{storage}"` or `"delta"`. '
         '`ADAPTER_OVERRIDE = "local_fs"` runs against local paths.\n'
     )
-    root_parameter = next(iter(_PROFILE_PARAMETERS[platform]))
     load = dedent(f'''
         # Load package and config
         import importlib.util
@@ -241,7 +380,12 @@ def _notebook_cells(
         for direction in ("input", "output"):
             runtime_key = f"{{direction}}_dir"
             subdir_name = f"{{direction.upper()}}_SUBDIR"
-            directory = str(storage_root / profile_options[f"{{direction}}_subdir"])
+            subdir_key = f"{{direction}}_subdir"
+            subdir = profile_options[subdir_key].replace("\\\\", "/").strip("/").removeprefix("./")
+            if storage_root.name:
+                subdir = subdir.removeprefix(f"{{storage_root.name}}/")
+            profile_options[subdir_key] = subdir
+            directory = str(storage_root / subdir)
             if root_changed or globals()[subdir_name] != parameter_defaults[subdir_name]:
                 runtime[runtime_key] = directory
             else:
@@ -346,6 +490,7 @@ def onboard_package(
     package_dir: Path, output_dir: Path, *, platform: str,
     workspace: str = "", lakehouse: str = "", files_root: str = FILES_ROOT, tables_root: str = TABLES_ROOT,
     catalog: str = "main", schema: str = "default", volume_root: str = VOLUME_ROOT,
+    input_subdir: str = "", output_subdir: str = "",
     storage_mode: str | None = None, build_wheel: bool = True, package_name: str | None = None,
 ) -> dict[str, Any]:
     """Copy an existing workflow package and produce its platform deployment."""
@@ -358,9 +503,13 @@ def onboard_package(
         {"workspace": workspace, "lakehouse": lakehouse, "files_root": files_root, "tables_root": tables_root}
         if platform == "fabric" else {"catalog": catalog, "schema": schema, "volume_root": volume_root}
     )
-    options = {**platform_options, **_COMMON_OPTIONS, "default_format": _storage_format(platform, storage_mode)}
+    options = {
+        **platform_options, **_COMMON_OPTIONS, "input_subdir": input_subdir, "output_subdir": output_subdir,
+        "default_format": _storage_format(platform, storage_mode),
+    }
     config = _json_object(package_dir / "config.yaml")
     config["profile"] = {"adapter": _ADAPTERS[platform], "options": options}
+    path_warnings = _clean_platform_paths(config)
     workflow_name = _workflow_name(package_dir)
     import_name = _import_name(package_name or workflow_name)
     package = Path("packages") / import_name
@@ -375,6 +524,10 @@ def onboard_package(
     staging.mkdir()
     try:
         shutil.copytree(package_dir, staging / package, ignore=_nested_packages)
+        references = sorted(path for path in (staging / package / "references").glob("*.csv") if path.is_file())
+        path_warnings.extend(_reference_path_warnings(references))
+        (staging / "input").mkdir()
+        required_inputs = _write_required_inputs(staging, package, config, references, path_warnings)
         init_path = staging / package / "__init__.py"
         if not init_path.is_file():
             init_path.write_text(_PACKAGE_INIT, encoding="utf-8")
@@ -397,6 +550,8 @@ def onboard_package(
             "source": str(package_dir), "package": package.as_posix(), "notebook": notebook.as_posix(),
             "notebook_py": notebook_py.as_posix() if notebook_py else None, "wheel": wheel.as_posix() if wheel else None,
             "config": config_path.as_posix(), **{key: config.get(key, {}) for key in ("inputs", "outputs", "parameters")},
+            "input_dir": "input", "required_inputs": required_inputs, "required_inputs_doc": _REQUIRED_INPUTS_DOC,
+            "path_warnings": path_warnings,
         }
         _write_json(staging / "deployment.json", deployment)
         if output_dir.is_dir():
@@ -462,7 +617,7 @@ def onboard_batch(source_dir: Path, output_dir: Path, *, platform: str, **option
         except (OSError, TypeError, ValueError) as error:
             failed.append({"source": str(package), "error": {"type": type(error).__name__, "message": str(error)}})
             continue
-        for key in ("package", "notebook", "notebook_py", "wheel", "config"):
+        for key in ("package", "notebook", "notebook_py", "wheel", "config", "input_dir", "required_inputs_doc"):
             if deployment[key] is not None:
                 deployment[key] = f"{name}/{deployment[key]}"
         workflows.append({**deployment, "deployment": f"{name}/deployment.json"})
