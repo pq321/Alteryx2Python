@@ -39,7 +39,7 @@ def test_cli_scans_nested_archives_and_emits_shareable_counts(tmp_path, capsys):
     assert "CONFIDENTIAL" not in aggregate
     assert "outside" not in aggregate
     summary = json.loads(aggregate)
-    assert summary["waves"] == {"wave_1": 2, "wave_2": 0, "wave_3": 1}
+    assert summary["waves"] == {"wave_1": 2, "wave_2": 0, "wave_3": 0}
     assert summary["workflow_count"] == 2
     assert summary["scan_errors"] == 1
     details = json.loads((output / "local-details.json").read_bytes())["rows"]

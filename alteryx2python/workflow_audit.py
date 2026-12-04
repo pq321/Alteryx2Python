@@ -117,6 +117,281 @@ def audit_events(workflow, context):
         context.record_diagnostic({'kind': 'audit_gap', **gap})
 
 
+_FILE_COMMANDS = frozenset(
+    'copy xcopy robocopy move ren rename del erase mkdir md rmdir rd type dir cp mv rm'.split()
+)
+_ARCHIVE_COMMANDS = {'7z', '7za', 'zip', 'unzip', 'tar', 'winzip'}
+_POWERSHELL_COMMANDS = {'powershell', 'pwsh'}
+_SCRIPT_HOSTS = {'python', 'py', 'cscript', 'wscript'}
+_IO_PATTERN_OPTIONS = ('AppendMap', 'QuoteRecordBreak', 'IgnoreQuotes', 'IgnoreErrors', 'OutputFileName')
+_EMAIL_PATTERN_OPTIONS = ('Cc', 'Bcc', 'FromIsField', 'ToIsField', 'SubjectIsField',
+                          'BodyIsField', 'SMTPAuth', 'Attachments', 'Encryption')
+_RENDER_PATTERN_OPTIONS = ('RenderFormat', 'TempFileType', 'BatchMode', 'ShowHeader', 'ShowFooter', 'PortraitMode')
+OPERATIONAL_PATTERN_SECTIONS = {
+    'run_commands': 'Run commands and workflow events',
+    'app_actions': 'Analytic app actions',
+    'io_formats': 'Input and output formats',
+    'email_and_render': 'Email and render',
+    'python_tool_apis': 'Python Tool APIs',
+    'macros': 'Macros',
+}
+
+
+def _command_pattern(program, arguments, input_file='', output_file='', *, working_dir='', **origin):
+    from alteryx2python.tools.delivery import command_delay_seconds
+
+    effective = program.strip().strip('"')
+    command = PureWindowsPath(effective).name.casefold()
+    shell_arguments = arguments
+    shell_call = False
+    if command in {'cmd', 'cmd.exe', '%comspec%'}:
+        match = re.match(r'^(?:/[dsq]\s+)*/[ck]\s+(.+)', arguments.strip(), re.I)
+        if match:
+            inner = match[1]
+            first_word = re.match(r'^"([^\s"]+)\s', inner)
+            if inner.startswith('""') or (
+                first_word and first_word[1].casefold().removesuffix('.exe')
+                in _FILE_COMMANDS | _ARCHIVE_COMMANDS | _POWERSHELL_COMMANDS | _SCRIPT_HOSTS | {'call'}
+            ):
+                inner = inner[1:].removesuffix('"')
+            token = re.match(r'\s*(call\s+)?(?:"([^"]+)"|([^\s"&|]+))', inner, re.I)
+            if token:
+                shell_call = bool(token[1])
+                effective = token[2] or token[3]
+                shell_arguments = inner[token.end():]
+    executable = PureWindowsPath(effective).name.casefold()
+    stem = executable.removesuffix('.exe')
+    powershell = stem in _POWERSHELL_COMMANDS
+    if not output_file and command_delay_seconds(program, arguments) is not None:
+        pattern_class = 'pure_delay'
+    elif stem in _FILE_COMMANDS:
+        pattern_class = 'file_ops'
+    elif stem in _ARCHIVE_COMMANDS or (powershell and re.search(r'\b(?:Compress|Expand)-Archive\b', shell_arguments, re.I)):
+        pattern_class = 'zip_archive'
+    elif powershell or executable.endswith('.ps1'):
+        pattern_class = 'powershell_script'
+    elif executable.endswith(('.bat', '.cmd')) or (shell_call and '.' not in executable):
+        pattern_class = 'bat_or_cmd_script'
+    elif stem in _SCRIPT_HOSTS or executable.endswith(('.py', '.vbs', '.exe')):
+        pattern_class = 'python_or_exe'
+    else:
+        pattern_class = 'other'
+    return {
+        **origin, 'program_name': program, 'arguments': arguments, 'input_file': input_file,
+        'output_file': output_file, 'pattern_class': pattern_class, 'has_read_results': bool(output_file),
+        **({'working_dir': working_dir} if working_dir else {}),
+        'has_unc_path': any(re.search(r'\\\\[^\\/\s]+[\\/]|(?:^|[\s"])(?://)[^/\s]+/', value)
+                            for value in (program, arguments, input_file, output_file, working_dir)),
+    }
+
+
+def _event_patterns(root):
+    events = root.find('./Properties/Events')
+    if events is None:
+        return
+    enabled = _value(events, 'Enabled', 'True').strip().casefold() in {'true', '1'}
+    for index, event in enumerate(events.findall('Event')):
+        def value(*names):
+            return next((value for name in names if (value := _value(event, name))), '')
+
+        when = value('When', 'EventWhen', 'RunWhen')
+        timing = {'before': 'BeforeRun', 'beforerun': 'BeforeRun', 'after': 'AfterRun', 'afterrun': 'AfterRun'}
+        program = value('cmd_Program', 'Command', 'ProgramName')
+        kind = value('EventType', 'Type', 'name') or 'RunCommand'
+        if value('SendMail').strip().casefold() in {'true', '1'}:
+            kind = 'Email'
+        # Keep saved events even when the runtime cannot interpret their timing or settings.
+        yield _command_pattern(
+            program, value('cmd_CommandArguments', 'cmd_CommandLine', 'Arguments', 'CommandArguments'),
+            value('InputFile'), value('OutputFile'), working_dir=value('cmd_WorkingDir', 'WorkingDir', 'WorkingDirectory'),
+            source=f"Event:{timing.get(when.casefold(), when or 'Unspecified')}", event_id=str(index),
+            event_type=kind, enabled=enabled and (value('Enabled') or 'True').strip().casefold() in {'true', '1'},
+        )
+
+
+def _python_api_patterns(config):
+    from alteryx2python.generator.python_tool import saved_python_script
+    from alteryx2python.generator.source_linker import UnsupportedLowering
+
+    try:
+        script = saved_python_script(config)
+    except UnsupportedLowering:
+        return []
+    try:
+        tree = ast.parse(script)
+    except SyntaxError:
+        # Notebook magics or incomplete code can still contain recognizable API calls.
+        return [f'{owner}.{method}' for owner, method in
+                re.findall(r'\b(Alteryx|Package)\s*\.\s*([A-Za-z_]\w*)\s*\(', script)]
+    aliases = {'Alteryx': 'Alteryx', 'Package': 'Package'}
+    for item in ast.walk(tree):
+        if isinstance(item, ast.ImportFrom) and item.module == 'ayx':
+            aliases.update({name.asname: name.name for name in item.names if name.asname and name.name in aliases})
+    return [
+        f'{aliases[call.func.value.id]}.{call.func.attr}'
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name) and call.func.value.id in aliases
+    ]
+
+
+def _io_pattern(node, config, raw):
+    from alteryx2python.parser.tool_parsers.common import attributes, text
+    from alteryx2python.tools.dbfileinput import _file_attribute
+
+    if node.tool_type == 'DynamicInput':
+        config = config.get('input_configuration', {})
+        raw = raw.get('InputConfiguration', {}).get('Configuration', {})
+    options = config.get('format_specific_options') or {}
+
+    def option(name):
+        item = options.get(name, raw.get(name))
+        return attributes(item).get('value', text(item))
+
+    file_format = str(_file_attribute(config, 'FileFormat') or '').strip()
+    selected = {}
+    for name in _IO_PATTERN_OPTIONS:
+        if name in options or name in raw:
+            selected[name] = option(name) or options.get(name, raw.get(name))
+        elif value := _file_attribute(config, name):
+            selected[name] = value
+    return {
+        'node_id': node.node_id, 'tool_type': node.tool_type,
+        'file_format': int(file_format) if re.fullmatch(r'[0-9]{1,12}', file_format) else file_format or None,
+        'suffix': PureWindowsPath(str(config.get('file') or '').partition('|||')[0]).suffix.lower(),
+        'encoding': option('Encoding') or _file_attribute(config, 'Encoding') or None,
+        'code_page': option('CodePage') or _file_attribute(config, 'CodePage') or None,
+        'options': selected,
+    }
+
+
+def _delivery_pattern(node, configuration):
+    features = {}
+    if configuration is not None:
+        names = _EMAIL_PATTERN_OPTIONS if node.tool_type == 'Email' else _RENDER_PATTERN_OPTIONS
+        for name in names:
+            element = configuration.find(name)
+            if element is None:
+                continue
+            value = _value(configuration, name).strip()
+            if name in {'Cc', 'Bcc', 'Attachments'}:
+                features[name] = bool(
+                    (value and value.casefold() not in {'false', '0'}) or len(element)
+                    or element.get('isField', '').casefold() in {'true', '1'}
+                )
+            elif value.casefold() in {'true', 'false', '1', '0'} and name not in {'RenderFormat', 'TempFileType'}:
+                features[name] = value.casefold() in {'true', '1'}
+            elif value:
+                features[name] = value
+        if node.tool_type == 'Email':
+            for name in ('From', 'To', 'Cc', 'Bcc', 'Subject', 'Body'):
+                element = configuration.find(name)
+                if element is not None and any(
+                    key.casefold() in {'field', 'isfield', 'fromfield'} and value.casefold() in {'true', '1'}
+                    for key, value in element.attrib.items()
+                ):
+                    features[f'{name}IsField'] = True
+    return {'node_id': node.node_id, 'tool_type': node.tool_type, 'features': features}
+
+
+def _macro_pattern(workflow, node, reference):
+    from alteryx2python.parser.tool_catalog import catalog_entry_for_plugin
+    from alteryx2python.tools.crew_macros import crew_macro_type
+
+    basename = PureWindowsPath(reference).name
+    if crew_macro_type(reference) or basename.casefold().startswith('crew_'):
+        kind = 'crew'
+    elif (catalog_entry_for_plugin(reference) or catalog_entry_for_plugin(basename)
+          or 'runtimedata/macros/' in reference.replace('\\', '/').casefold()):
+        kind = 'alteryx_builtin'
+    else:
+        kind = 'custom'
+    embedded = workflow.metadata.get('embedded_macros', {})
+    config = node.config.get('normalized', node.config)
+    try:
+        path = resolve_macro_path(reference, config.get('base_dir', Path(workflow.source_file).parent), embedded)
+    except (OSError, RuntimeError, ValueError):
+        path = None
+    sink_only = False
+    if path is not None:
+        try:
+            macro_xml = embedded.get(str(path))
+            root = ET.fromstring(macro_xml) if macro_xml is not None else ET.parse(path).getroot()
+        except (OSError, ET.ParseError, ValueError):
+            pass
+        else:
+            sink_only = not any(
+                settings.get('Plugin', '').split('.')[-1].casefold() == 'macrooutput'
+                or settings.get('EngineDllEntryPoint', '').casefold() == 'alteryxmacrooutput'
+                for child in root.iter('Node')
+                for settings in (*child.findall('GuiSettings'), *child.findall('EngineSettings'),
+                                 *child.findall('Properties/EngineSettings'))
+            )
+    return {'node_id': node.node_id, 'basename': basename, 'kind': kind,
+            'resolved': path is not None, 'sink_only': sink_only}
+
+
+def collect_operational_patterns(workflow):
+    """Read saved operational settings without lowering or executing them."""
+    patterns = {section: [] for section in OPERATIONAL_PATTERN_SECTIONS}
+    if not workflow.source_xml:
+        return patterns
+    root = ET.fromstring(workflow.source_xml)
+    xml_nodes = {node.get('ToolID'): node for node in root.iter('Node')}
+    by_id = {node.node_id: node for node in workflow.nodes}
+    try:
+        _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
+    except (ValueError, KeyError, NotImplementedError):
+        detour_skips = ()
+
+    patterns['run_commands'].extend(_event_patterns(root))
+    if Path(workflow.source_file).suffix.casefold() == '.yxwz':
+        for action in root.iter():
+            if action.tag not in {'Action', 'Condition'}:
+                continue
+            destination = _value(action, 'Destination')
+            normalized = re.sub(r'^\d+(?:/|$)', '', destination.strip())
+            details = {name: value for name, tag in (
+                ('input_tool', 'InputTool'), ('expression', 'Expression'), ('variable', 'Variable'),
+            ) if (value := _value(action, tag))}
+            patterns['app_actions'].append({
+                'node_id': _value(action, 'ToolId') or None,
+                'action_type': 'Condition' if action.tag == 'Condition' else _value(action, 'Type') or 'Action',
+                'destination_pattern': normalized, 'destination': destination, **details,
+            })
+
+    for node in workflow.nodes:
+        tool = node.tool_type
+        config = node.config.get('normalized', node.config)
+        raw = node.config.get('raw', {})
+        element = xml_nodes.get(node.source_tool_id or node.node_id)
+        if element is not None:
+            for settings in element.findall('EngineSettings') + element.findall('Properties/EngineSettings'):
+                if reference := settings.get('Macro'):
+                    patterns['macros'].append(_macro_pattern(workflow, node, reference))
+                    break
+        if tool == 'RunCommand' and node.node_id not in detour_skips:
+            try:
+                active = None not in container_guards(node, by_id, workflow.edges)
+            except ValueError:
+                active = True
+            if active:
+                patterns['run_commands'].append(_command_pattern(
+                    config.get('program_name', ''), config.get('arguments', ''), config.get('input_file', ''),
+                    config.get('output_file', ''), working_dir=config.get('working_dir', ''),
+                    source='RunCommand', node_id=node.node_id,
+                ))
+        elif tool in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
+            patterns['io_formats'].append(_io_pattern(node, config, raw))
+        elif tool in {'Email', 'PortfolioComposerRender'}:
+            configuration = element.find('Properties/Configuration') if element is not None else None
+            patterns['email_and_render'].append(_delivery_pattern(node, configuration))
+        elif tool == 'JupyterCode':
+            methods = _python_api_patterns(config)
+            patterns['python_tool_apis'].append({'node_id': node.node_id, 'methods': methods})
+    return patterns
+
+
 def _formula_issues(expression, engine, contracts):
     try:
         tokens = tokenize(expression)
@@ -309,10 +584,10 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
             try:
                 validate(config)
             except (ValueError, NotImplementedError) as error:
-                yield {**compiler_blocker(error, 'config_extract', category='io_format_or_connector'),
+                yield {**compiler_blocker(error, 'config_extract', category='delivery_policy'),
                        'code': 'unsupported_format_option_value'}
         if tool == 'Email' and config.get('unsupported_options'):
-            yield {'code': 'unsupported_configuration_value',
+            yield {'code': 'unsupported_configuration_value', 'category': 'delivery_policy', 'stage': 'config_extract',
                    'detail': f"Email configuration needs a template: {config['unsupported_options']}"}
         if app and tool == 'DynamicInput':
             yield {'code': 'app_dynamic_input_preflight'}

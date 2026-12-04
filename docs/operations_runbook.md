@@ -286,9 +286,11 @@ python -m alteryx2python scan-portfolio `
 
 Use an empty or new `--output-dir` to start a scan. To continue after Ctrl+C or a disconnected share, rerun with the same inputs and `--output-dir` plus `--resume`. Sources already in `checkpoint.jsonl` are skipped. `--jobs` accepts `1` to `64`. Add `-v` or `--verbose` for one stderr progress line per completed source. The default reports progress every 10 sources.
 
-Add `--cache-dir "C:\AlteryxCache"` to either command to keep extracted archive definitions and standalone UNC workflows on local disk. Reuse the same cache with fresh report directories. Sources with the same path, size, and modification time reuse their extracted definitions. `cache-index.json` and `catalog.csv` map each archive ID to its workflow names and local paths. To rescan entirely offline, pass `"C:\AlteryxCache\extracted"` as the source. The cache retains earlier extracts and copies of UNC archives.
+Add `--cache-dir "C:\AlteryxCache"` to either command to keep extracted archive definitions and standalone UNC workflows on local disk. Reuse the same cache with fresh report directories. Sources with the same path, size, and modification time reuse their extracted definitions when the XML size limit permits it. `cache-index.json` and `catalog.csv` map each archive ID to its workflow names and local paths. To rescan entirely offline, pass `"C:\AlteryxCache\extracted"` as the source. The cache retains earlier extracts and copies of UNC archives.
 
-Without `--cache-dir`, UNC workflow files and archives are copied sequentially to local temporary storage before parsing or extraction. `checkpoint.jsonl` is flushed after every source. `blocker-summary.md`, `blocker-details.md`, `summary.json`, and `progress.json` refresh every 10 completed sources by default, on Ctrl+C, and at the end. Both commands print aggregate results to stdout and write workflow-level diagnostics to their local report directories.
+Use `--max-xml-mb N` with `scan-portfolio` or `batch-convert` to change the per-definition limit. The default is 128 MiB for standalone and archived XML definitions.
+
+Without `--cache-dir`, UNC workflow files and archives are copied sequentially to local temporary storage before parsing or extraction. `checkpoint.jsonl` is flushed after every source. `blocker-summary.md`, `blocker-details.md`, `pattern-inventory.md`, `pattern-inventory.json`, `summary.json`, and `progress.json` refresh every 10 completed sources by default, on Ctrl+C, and at the end. Both commands print aggregate results to stdout and write workflow-level diagnostics to their local report directories.
 
 ### 5.2 Understanding the Generated Portfolio Reports
 
@@ -301,13 +303,16 @@ Without `--cache-dir`, UNC workflow files and archives are copied sequentially t
 | `workflows.csv` | Excel / triage trackers | Workflow inventory with archive IDs, workflow names, cache paths, waves, and finding codes. |
 | `blocker-summary.md` | Local migration triage | Ranked blocker counts with specific reasons and representative archive and workflow names. |
 | `blocker-details.md` | Local diagnostics | Up to three occurrences per blocker bucket with source paths, node IDs, full error messages, and excerpts from the offending XML. This report contains unredacted workflow data. |
+| `pattern-inventory.md` / `pattern-inventory.json` | Local engineering triage | Ranked operational patterns across parsed workflows, including compiled and blocked workflows. Each bucket reports distinct workflows, total occurrences including duplicate source copies, and up to three unredacted examples. |
 | `portfolio-scan.json` / `local-details.json` | Deep diagnostics | Complete per-workflow JSON including exact tool IDs, finding details, and macro dependency fingerprints. |
+
+Start a fresh report directory to collect patterns for sources checkpointed before the inventory was introduced. You can reuse the extraction cache.
 
 ### 5.3 How to Read Waves & Unlock Curves
 
 - **Wave 1**: Ready-to-migrate candidates — compiles cleanly with no active delivery/tool blockers. Start `batch-convert` or `demo` validation here first.
 - **Wave 2**: Near-ready workflows with reviewable delivery/contract items (e.g., side-effect delivery like `Email`/`RunCommand`/`PortfolioComposerRender`, database connection bindings, or unverified configuration paths).
-- **Wave 3**: Blocked workflows (unsupported tools, unresolved macros, invalid XML, or compiler blockers). Use the `unlock_curve` table in `portfolio-aggregate-summary.md` to prioritize engineering work by highest workflow unlock ROI.
+- **Wave 3**: Blocked workflows (unsupported tools, unresolved macros, or compiler blockers). Use the `unlock_curve` table in `portfolio-aggregate-summary.md` to prioritize engineering work by highest workflow unlock ROI.
 
 ### 5.4 Single-Workflow Deep Audit (Alternative to Full Portfolio Scan)
 

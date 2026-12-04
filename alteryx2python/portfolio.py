@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import csv
 import hashlib
@@ -12,32 +13,39 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
-from shutil import copyfileobj
+from shutil import copyfileobj, rmtree
 import stat
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
+from time import sleep
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZipDecompressionError
 
 from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
-    additional_blockers, attach_blocker_xml, blocker_details_markdown, blocker_summary, blocker_summary_markdown,
-    compiler_blocker, markdown_cell, missing_macro_references, workflow_identity, workflow_label,
+    attach_blocker_xml, blocker_details_markdown, blocker_summary, blocker_summary_markdown,
+    compiler_blocker, deduplicate_blockers, markdown_cell, missing_macro_references, workflow_identity, workflow_label,
 )
 from .generator.macro_sources import portfolio_macro_roots, fingerprint_macro_sources, local_macro_sources
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
 from .tools.registry import TOOL_REGISTRY
-from .workflow_audit import audit_workflow, collect_workflow_inventory, recover_inventory_workflow
+from .workflow_audit import (
+    OPERATIONAL_PATTERN_SECTIONS, audit_workflow, collect_operational_patterns, collect_workflow_inventory,
+    recover_inventory_workflow,
+)
 
 
 WORKFLOWS = {".yxmd", ".yxwz"}
 PACKAGES = {".yxzp", ".zip"}
 SOURCES = WORKFLOWS | PACKAGES
 DEFINITIONS = SOURCES | {".yxmc"}
-MAX_XML_BYTES = 32 * 1024**2
+MAX_XML_BYTES = 128 * 1024**2
+_SCAN_XML_BYTES = ContextVar("scan_xml_bytes", default=None)
+_BATCH_XML_BYTES = None
+_BATCH_XML_LOCK = Lock()
 MAX_PACKAGE_BYTES = 512 * 1024**2
 MAX_PACKAGE_ENTRIES = 10_000
 MAX_DEPTH = 16
@@ -70,7 +78,7 @@ def _error(source, code, error, members=(), *, stage):
     blocker = compiler_blocker(error, stage)
     finding = {**blocker, "code": code, "detail": blocker["message"], "primary": True}
     return {"source": str(source), "members": list(members), **workflow_identity(source, members),
-            "wave": 3, "kind": "scan_error",
+            "kind": "scan_error",
             "findings": [finding], "blockers": [finding]}
 
 
@@ -93,7 +101,7 @@ def stage_remote_source(path: Path, work_dir: Path) -> Path:
     if not _remote(path) or suffix not in DEFINITIONS:
         return path
     archive = suffix in PACKAGES
-    limit = MAX_PACKAGE_BYTES if archive else MAX_XML_BYTES
+    limit = MAX_PACKAGE_BYTES if archive else _xml_limit()
     label = "Archive" if archive else "Workflow definition"
     kind = "package size" if archive else "workflow definition"
     size = path.stat().st_size
@@ -124,15 +132,34 @@ class _BoundedSource:
         return data
 
 
+def _xml_limit():
+    return _SCAN_XML_BYTES.get() or _BATCH_XML_BYTES or MAX_XML_BYTES
+
+
+@contextmanager
+def batch_xml_limit(max_xml_bytes):
+    """Supply the shared readers with the batch CLI limit while its workers run."""
+    global _BATCH_XML_BYTES
+    with _BATCH_XML_LOCK:
+        _BATCH_XML_BYTES = max_xml_bytes
+        try:
+            yield
+        finally:
+            _BATCH_XML_BYTES = None
+
+
 def _read_definition(path, name):
+    limit = _xml_limit()
     size = path.stat().st_size
     label = "Archive member" if name else "Workflow definition"
-    _check_size(label, name or path.name, size, MAX_XML_BYTES, "workflow definition")
+    _check_size(label, name or path.name, size, limit, "workflow definition")
     with path.open("rb") as stream:
-        data = stream.read(MAX_XML_BYTES + 1)
-        if len(data) > MAX_XML_BYTES:
+        data = stream.read(size + 1)
+        if size < len(data) <= limit:
+            data += stream.read(limit + 1 - len(data))
+        if len(data) > limit:
             _check_size(label, name or path.name, max(len(data), os.fstat(stream.fileno()).st_size),
-                        MAX_XML_BYTES, "workflow definition")
+                        limit, "workflow definition")
     return data
 
 
@@ -150,6 +177,7 @@ def _member_path(name):
 
 def _extract_definitions(source, root, budget):
     definitions = []
+    limit = _xml_limit()
     with ZipFile(source) as archive:
         entries = archive.infolist()
         budget.entries += len(entries)
@@ -169,7 +197,7 @@ def _extract_definitions(source, root, budget):
             if suffix in PACKAGES:
                 _check_size("Archive member", entry.filename, entry.file_size, MAX_PACKAGE_BYTES, "package size")
             else:
-                _check_size("Archive member", entry.filename, entry.file_size, MAX_XML_BYTES, "workflow definition")
+                _check_size("Archive member", entry.filename, entry.file_size, limit, "workflow definition")
             _check_size(f"Archive tree size after member {entry.filename!r} (member size {entry.file_size:,} bytes)",
                         None, budget.bytes, MAX_PACKAGE_BYTES, "package size")
             definitions.append((member, entry))
@@ -223,8 +251,22 @@ def _cache_stem(stem):
 
 def _publish_cache_file(path, contents):
     sibling = path.with_name(f'.{path.name}.{uuid4().hex}.tmp')
-    sibling.write_text(contents, encoding='utf-8', newline='')
-    sibling.replace(path)
+    try:
+        sibling.write_text(contents, encoding='utf-8', newline='')
+        _retry_cache_publish(sibling.replace, path)
+    finally:
+        sibling.unlink(missing_ok=True)
+
+
+def _retry_cache_publish(publish, target):
+    for attempt in range(1, 6):
+        try:
+            publish(target)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            sleep(0.15 * attempt)
 
 
 def _cache_archive(path, source, members, directory, budget, inherited=()):
@@ -297,54 +339,64 @@ class _ExtractionCache:
     def get(self, source):
         key = _cache_key(source)
         archive = source.suffix.lower() in PACKAGES
-        info = source.stat()
         with self.lock, _cache_file_lock(self.directory / 'cache.lock'):
+            # Reload after taking the interprocess lock so an already published entry wins.
+            info = source.stat()
             self._load()
             entry = self.entries.get(key)
+            previous_limit = entry.get('max_xml_bytes', 32 * 1024**2) if entry else 0
             if (entry and entry['source_size'] == info.st_size and entry['source_mtime_ns'] == info.st_mtime_ns
+                    and (previous_limit == _xml_limit() or previous_limit < _xml_limit() and not entry['errors'])
                     and Path(entry['local_dir']).is_dir()
                     and all(Path(workflow['local_path']).is_file() for workflow in entry['workflows'])):
                 return entry
 
-            info = source.stat()
             parent = self.extracted if archive else self.extracted / 'standalone'
             parent.mkdir(exist_ok=True)
             build = parent / f'.{uuid4().hex}.tmp'
             build.mkdir()
-            if archive:
-                staged = stage_remote_source(source, self.directory / 'downloads' / uuid4().hex)
-                definitions, errors = _cache_archive(staged, source, (), build / 'definitions', PackageBudget())
-                # Transient archive read/extraction failures should be retried on the next scan.
-                if any(not row['members'] and row['kind'] == 'scan_error'
-                       and row['findings'][0]['code'] == 'archive_unreadable' for row in errors):
-                    return {'workflows': [], 'errors': errors}
-            else:
-                staged = stage_remote_source(source, build)
-                definitions, errors = [(staged, (), (build,))], []
-            after = source.stat()
-            if (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
-                raise ValueError(f'Source changed during extraction: {source}')
+            try:
+                return self._build(source, key, info, archive, parent, build)
+            finally:
+                if build.exists():
+                    rmtree(build, ignore_errors=True)
 
-            stem = _cache_stem(source.stem)
-            target = parent / (f'{stem}__{_cache_stem(definitions[0][0].stem)}' if archive and definitions else stem)
-            if target.exists():
-                target = parent / stem
-            if target.exists():
-                target = parent / f'{stem}__{uuid4().hex}'
-            build.rename(target)
-            entry = {
-                'source_path': str(source), 'archive_name': source.name if archive else None,
-                'archive_stem': source.stem if archive else None, 'source_size': info.st_size,
-                'source_mtime_ns': info.st_mtime_ns, 'local_dir': str(target), 'errors': errors,
-                'workflows': [
-                    {'member': ' / '.join(members) or path.name, 'members': list(members), 'workflow_name': path.name,
-                     'local_path': str(target / path.relative_to(build)),
-                     'macro_roots': [str(target / root.relative_to(build)) for root in roots]}
-                    for path, members, roots in definitions
-                ],
-            }
-            self._publish({**self.entries, key: entry})
-            return entry
+    def _build(self, source, key, info, archive, parent, build):
+        if archive:
+            staged = stage_remote_source(source, self.directory / 'downloads' / uuid4().hex)
+            definitions, errors = _cache_archive(staged, source, (), build / 'definitions', PackageBudget())
+            # Transient archive read/extraction failures should be retried on the next scan.
+            if any(not row['members'] and row['kind'] == 'scan_error'
+                   and row['findings'][0]['code'] == 'archive_unreadable' for row in errors):
+                return {'workflows': [], 'errors': errors}
+        else:
+            staged = stage_remote_source(source, build)
+            definitions, errors = [(staged, (), (build,))], []
+        after = source.stat()
+        if (after.st_size, after.st_mtime_ns) != (info.st_size, info.st_mtime_ns):
+            raise ValueError(f'Source changed during extraction: {source}')
+
+        stem = _cache_stem(source.stem)
+        target = parent / (f'{stem}__{_cache_stem(definitions[0][0].stem)}' if archive and definitions else stem)
+        if target.exists():
+            target = parent / stem
+        if target.exists():
+            target = parent / f'{stem}__{uuid4().hex}'
+        _retry_cache_publish(build.rename, target)
+        entry = {
+            'source_path': str(source), 'archive_name': source.name if archive else None,
+            'archive_stem': source.stem if archive else None, 'source_size': info.st_size,
+            'source_mtime_ns': info.st_mtime_ns, 'max_xml_bytes': _xml_limit(),
+            'local_dir': str(target), 'errors': errors,
+            'workflows': [
+                {'member': ' / '.join(members) or path.name, 'members': list(members), 'workflow_name': path.name,
+                 'local_path': str(target / path.relative_to(build)),
+                 'macro_roots': [str(target / root.relative_to(build)) for root in roots]}
+                for path, members, roots in definitions
+            ],
+        }
+        self._publish({**self.entries, key: entry})
+        return entry
 
 
 def _cached_definitions(entry):
@@ -366,6 +418,7 @@ def _scan_workflow(path, source, members, roots, *, cached=False):
     workflow = None
     data = None
     definition_path = path if members or cached else source
+    patterns = {}
     try:
         data = _read_definition(path, members[-1] if members else None)
         workflow = XmlWorkflowParser().parse_xml(data, definition_path)
@@ -387,6 +440,7 @@ def _scan_workflow(path, source, members, roots, *, cached=False):
         if workflow is not None:
             try:
                 with portfolio_macro_roots(roots):
+                    row["patterns"] = collect_operational_patterns(workflow)
                     inventory, _ = collect_workflow_inventory(workflow, delivery_scan=True, prepare=False)
             except Exception as inventory_error:
                 blocker = compiler_blocker(inventory_error, "inventory", workflow=workflow)
@@ -394,13 +448,14 @@ def _scan_workflow(path, source, members, roots, *, cached=False):
             findings = [item for item in inventory if item["active"]]
             attach_blocker_xml(findings, data, source=workflow.source_file)
             row["findings"].extend(findings)
-            row["blockers"].extend(additional_blockers(row["blockers"][0], findings))
+            row["blockers"] = deduplicate_blockers([*row["blockers"], *findings])
             row["missing_macros"] = missing_macro_references(findings)
         return row
 
     dependencies = None
     try:
         with portfolio_macro_roots(roots):
+            patterns = collect_operational_patterns(workflow)
             audit = audit_workflow(workflow, staged_input_preflight=True, delivery_scan=True)
             try:
                 dependencies = fingerprint_macro_sources(workflow)
@@ -409,7 +464,7 @@ def _scan_workflow(path, source, members, roots, *, cached=False):
                 audit["inventory"].append({**blocker, "code": "audit_failed", "detail": blocker["message"],
                                            "active": True})
     except Exception as error:
-        return _error(source, "audit_failed", error, members, stage="inventory")
+        return {**_error(source, "audit_failed", error, members, stage="inventory"), "patterns": patterns}
 
     findings = [item for item in audit["inventory"] if item["active"]]
     blockers = [item for item in findings if item["category"] is not None]
@@ -420,16 +475,16 @@ def _scan_workflow(path, source, members, roots, *, cached=False):
                     in issue.get("reason", "") else "compiler_blocked")
             compile_findings.append({**issue, "code": code, "detail": issue["message"], "primary": not compile_findings})
         findings.extend(compile_findings)
-        blockers = compile_findings + additional_blockers(compile_findings[0], blockers)
+        blockers = compile_findings + blockers
         wave = 3
     else:
         if not audit["phase_two"]["file_outputs"]:
             findings.append({"code": "no_final_file_output"})
         wave = 2 if findings else 1
-    attach_blocker_xml([*findings, *blockers], data, source=workflow.source_file)
+    attach_blocker_xml(findings, data, source=workflow.source_file)
     return {"source": str(source), "members": list(members), "wave": wave, "kind": "workflow",
             "tools": sorted({node.tool_type for node in workflow.nodes}), "findings": findings,
-            "blockers": blockers, "missing_macros": missing_macro_references(findings),
+            "patterns": patterns, "blockers": deduplicate_blockers(blockers), "missing_macros": missing_macro_references(findings),
             "_identity": (path.name.casefold(), hashlib.sha256(data).hexdigest(), dependencies, wave)
             if dependencies is not None else None}
 
@@ -439,6 +494,8 @@ def _scan_package(path, source, members, work_dir, budget, macro_roots):
         entries = _archive_definitions(path, members, work_dir, budget)
     except (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError) as error:
         return [_error(source, "archive_unreadable", error, members, stage="archive_extract")]
+    roots = (*sorted({work_dir, *(work_dir / member.parent for member in entries if member.suffix.lower() == '.yxmc')}),
+             *macro_roots)
     rows = []
     for index, member in enumerate(entries):
         suffix = member.suffix.lower()
@@ -446,9 +503,9 @@ def _scan_package(path, source, members, work_dir, budget, macro_roots):
         if suffix in PACKAGES:
             rows.extend(_scan_package(work_dir / member, source, location, work_dir.with_name(
                 f"{work_dir.name}-{index}"
-            ), budget, macro_roots))
+            ), budget, roots))
         elif suffix in WORKFLOWS:
-            rows.append(_scan_workflow(work_dir / member, source, location, (work_dir, *macro_roots)))
+            rows.append(_scan_workflow(work_dir / member, source, location, roots))
     if not any(row["kind"] != "skipped_asset" for row in rows):
         if members and all(member.suffix.lower() in PACKAGES for member in entries):
             rows.append({"source": str(source), "members": list(members), "kind": "skipped_asset",
@@ -597,7 +654,7 @@ def _scan_cached(job, macro_roots, cache, cached_path):
 
 def _unlock_curve(blocked, ready):
     """Greedily select the gap with greatest progress across the remaining workflows."""
-    pending = [set(gaps) for gaps in blocked]
+    pending = [set(gaps) for gaps in blocked if gaps]
     curve = []
     while pending:
         scores = Counter()
@@ -620,18 +677,19 @@ def _aggregate(rows, source_count):
     waves, gaps, tools = Counter(), Counter(), Counter()
     blocked = []
     for row in rows:
-        if row["kind"] == "skipped_asset":
+        if row["kind"] != "workflow":
             continue
         waves[f"wave_{row['wave']}"] += 1
         tools.update({tool if tool in known_tools else "UnknownOrCustom" for tool in row.get("tools", ())})
         keys = set()
-        for finding in row["findings"]:
+        findings = [finding for finding in row["findings"] if finding.get("category") is None]
+        for finding in (*findings, *row.get("blockers", ())):
             code = finding["code"] if finding["code"] in PUBLIC_FINDINGS else "other_review"
             if tool := finding.get("tool_type"):
                 code += "/" + (tool if tool in known_tools else "UnknownOrCustom")
             keys.add(code)
         gaps.update(keys)
-        if keys and row["kind"] == "workflow":
+        if keys:
             blocked.append(keys)
     return {"schema_version": 1, "source_count": source_count,
             "skipped_asset_count": sum(row["kind"] == "skipped_asset" for row in rows),
@@ -641,6 +699,52 @@ def _aggregate(rows, source_count):
             "workflows_by_tool": dict(sorted(tools.items())),
             "affected_by_gap": dict(sorted(gaps.items(), key=lambda item: (-item[1], item[0]))),
             "unlock_curve": _unlock_curve(blocked, waves["wave_1"])}
+
+
+def _pattern_items(section, record):
+    if section == 'python_tool_apis':
+        for method in record['methods'] or [None]:
+            yield {'method': method}, {'node_id': record['node_id'], 'method': method}
+        return
+    keys = {
+        'run_commands': ('pattern_class', 'source'),
+        'app_actions': ('action_type', 'destination_pattern'),
+        'io_formats': ('tool_type', 'file_format', 'suffix', 'encoding', 'code_page', 'options'),
+        'email_and_render': ('tool_type', 'features'),
+        'macros': ('basename', 'kind', 'resolved', 'sink_only'),
+    }
+    yield {key: record[key] for key in keys[section]}, record
+
+
+def _pattern_inventory(rows):
+    sections = {section: {} for section in OPERATIONAL_PATTERN_SECTIONS}
+    workflow_count = 0
+    for row in rows:
+        if not row.get('patterns'):
+            continue
+        workflow_count += 1
+        occurrences = row['occurrences']
+        example = workflow_label(next((item for item in occurrences if item['archive_name']), row))
+        for section, records in row['patterns'].items():
+            seen = set()
+            for record in records:
+                for pattern, details in _pattern_items(section, record):
+                    key = json.dumps(pattern, sort_keys=True, ensure_ascii=False)
+                    bucket = sections[section].setdefault(key, {
+                        'pattern': pattern, 'workflow_count': 0, 'occurrences': 0, 'examples': [],
+                    })
+                    bucket['occurrences'] += len(occurrences)
+                    if key not in seen:
+                        seen.add(key)
+                        bucket['workflow_count'] += 1
+                        if len(bucket['examples']) < 3:
+                            bucket['examples'].append({'workflow': example, **details})
+    return {
+        'schema_version': 1, 'workflow_count': workflow_count,
+        **{section: [buckets[key] for key in sorted(
+            buckets, key=lambda key: (-buckets[key]['workflow_count'], -buckets[key]['occurrences'], key)
+        )] for section, buckets in sections.items()},
+    }
 
 
 def _portfolio_summary(rows, source_count):
@@ -660,22 +764,33 @@ def _portfolio_summary(rows, source_count):
         if identity is not None and identity in by_identity:
             by_identity[identity]["occurrences"].append(source)
             continue
+        if "blockers" in row:
+            row["blockers"] = deduplicate_blockers(row["blockers"])
         row["occurrences"] = [source]
         unique.append(row)
         if identity is not None:
             by_identity[identity] = row
     summary = _aggregate(unique, source_count)
     summary["blocker_summary"] = blocker_summary(unique)
+    summary["pattern_inventory"] = _pattern_inventory(unique)
     macro_counts = Counter(reference for row in unique for reference in row.get("missing_macros", ()))
     summary["missing_macros"] = dict(sorted(macro_counts.items(), key=lambda item: (-item[1], item[0].casefold(), item[0])))
     return unique, summary
 
 
+def _scan_with_limit(scan, args, max_xml_bytes):
+    token = _SCAN_XML_BYTES.set(max_xml_bytes)
+    try:
+        return scan(*args)
+    finally:
+        _SCAN_XML_BYTES.reset(token)
+
+
 def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = None,
                    resume: bool = False, verbose: bool = False, refresh_every: int = 10,
-                   cache_dir: Path | None = None):
-    if jobs < 1 or refresh_every < 1:
-        raise ValueError("jobs and refresh_every must be at least 1")
+                   cache_dir: Path | None = None, max_xml_bytes: int = MAX_XML_BYTES):
+    if jobs < 1 or refresh_every < 1 or max_xml_bytes < 1:
+        raise ValueError("jobs, refresh_every and max_xml_bytes must be at least 1")
     checkpoint = SourceCheckpoint(output_dir, resume=resume) if output_dir is not None else None
     in_memory_completed = set()
     completed = checkpoint.records.keys() if checkpoint is not None else in_memory_completed
@@ -729,9 +844,10 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
             try:
                 for job in work:
                     if cache is not None or job[0] in cached_paths:
-                        future = executor.submit(_scan_cached, job, macro_roots, cache, cached_paths.get(job[0]))
+                        future = executor.submit(_scan_with_limit, _scan_cached,
+                                                 (job, macro_roots, cache, cached_paths.get(job[0])), max_xml_bytes)
                     else:
-                        future = executor.submit(_scan, job, macro_roots)
+                        future = executor.submit(_scan_with_limit, _scan, (job, macro_roots), max_xml_bytes)
                     futures[future] = str(job[0])
                 for index, future in enumerate(as_completed(futures), 1):
                     record(futures[future], future.result())
@@ -780,7 +896,29 @@ def _write_live_summary(output, summary):
     atomic_text(output / "blocker-summary.md", "\n".join(blocker_lines) + "\n")
     details = ["# Portfolio blocker details", "", *blocker_details_markdown(summary['blocker_summary'])]
     atomic_text(output / "blocker-details.md", "\n".join(details) + "\n")
-    atomic_json(output / "summary.json", summary)
+    inventory = summary["pattern_inventory"]
+    atomic_json(output / "pattern-inventory.json", inventory)
+    atomic_text(output / "pattern-inventory.md", _pattern_inventory_markdown(inventory))
+    atomic_json(output / "summary.json", {key: value for key, value in summary.items() if key != "pattern_inventory"})
+
+
+def _pattern_inventory_markdown(inventory):
+    def describe(values):
+        return ', '.join(f'{key}={value}' for key, value in values.items() if value is not None and value != '')
+
+    lines = ["# Operational pattern inventory", "", f"Parsed workflows {inventory['workflow_count']}", ""]
+    for section, title in OPERATIONAL_PATTERN_SECTIONS.items():
+        lines.extend([f"## {title}", "", "| Pattern | Workflows | Occurrences | Examples |",
+                      "| --- | ---: | ---: | --- |"])
+        for bucket in inventory[section]:
+            pattern = describe(bucket['pattern']) or 'No observed API calls'
+            examples = '<br>'.join(
+                markdown_cell(f"{example['workflow']} — {describe({key: value for key, value in example.items() if key != 'workflow'})}")
+                for example in bucket['examples']
+            )
+            lines.append(f"| {markdown_cell(pattern)} | {bucket['workflow_count']} | {bucket['occurrences']} | {examples} |")
+        lines.append("")
+    return '\n'.join(lines)
 
 
 def write_portfolio(output, rows, summary, *, exist_ok=False):
@@ -803,7 +941,7 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
                          "archive_name", "workflow_name", "local_cached_path", "workflow"))
         for row in rows:
             codes = ", ".join(sorted({finding["code"] for finding in row.get("findings", ())}))
-            wave = row.get("wave", "")
+            wave = row["wave"] if row["kind"] == "workflow" else ""
             if row["kind"] == "skipped_asset":
                 codes = "skipped_asset"
             for occurrence in row["occurrences"]:
@@ -818,4 +956,8 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
 
 
 def shareable_summary(summary):
-    return {key: value for key, value in summary.items() if key not in {"blocker_summary", "missing_macros"}}
+    public = {
+        "schema_version", "source_count", "skipped_asset_count", "workflow_count", "scan_errors", "waves",
+        "workflows_by_tool", "affected_by_gap", "unlock_curve",
+    }
+    return {key: value for key, value in summary.items() if key in public}

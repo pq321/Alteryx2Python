@@ -68,12 +68,24 @@ _STATIC_CATEGORIES = {
 
 
 def _blocker_category(error, message, stage, tool_type, *, recursive):
-    if isinstance(error, (KeyError, AttributeError, IndexError, TypeError, AssertionError)):
+    if isinstance(error, ET.ParseError) and stage == "parse":
+        return "source_workflow_issue"
+    if isinstance(error, (SyntaxError, ImportError, AttributeError, KeyError, NameError, TypeError,
+                          IndexError, AssertionError)) or any(term in message for term in (
+        'unsupported global:', 'non-literal global:', 'runtime dependency remains:', 'late runtime import:',
+        'malformed node or string', 'ast.literal_eval',
+    )):
         return "internal_compiler_error"
     if stage == "archive_extract" or "workflow definition limit" in message:
         return "archive_limit_or_asset"
     if stage in {"discover", "parse", "validate_ir"}:
         return "source_workflow_issue"
+    if (tool_type in {"Email", "PortfolioComposerRender"}
+            or any(term in message for term in ("email configuration", "portfoliocomposerrender", "render configuration"))):
+        return "delivery_policy"
+    if ("filter operator" in message
+            or ("datetime" in message or tool_type in {"DateTime", "DateTimeNow"}) and "format" in message):
+        return "expression_or_formula"
     if "portable binding" in message or "drive-relative input" in message:
         return "external_path_binding"
     if "unresolved or recursive macro" in message:
@@ -93,18 +105,20 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         return "python_tool"
     if any(term in message for term in (
         "requires file", "requires a filename", "textinput", "cycle", "workflow constant",
-        "workflow variable", "user constant", "requires an input connection",
+        "workflow variable", "user constant", "requires an input connection", "simple filter requires a valid field",
+        "disabled container",
     )):
         return "source_workflow_issue"
     if stage == "app_prepare" or any(term in message for term in (
         "question", "structural parameter", "file parameters", "parameterized excel",
     )):
         return "app_action_or_question"
-    if stage == "config_extract" and tool_type in {"DbFileInput", "DbFileOutput", "DynamicInput"}:
+    if tool_type in {"DbFileInput", "DbFileOutput", "DynamicInput"}:
         return "io_format_or_connector"
     if any(term in message for term in (
         "fileformat", "file format", "suffix", "xlsx", "excel", "sheet", "odbc", "oledb",
         "access database", "sharepoint", "connector", "dynamicinput", "dynamic input", "readstructured",
+        "dbfileinput", "dbfileoutput",
         "codepage", "xml ignoreerrors",
     )):
         return "io_format_or_connector"
@@ -119,7 +133,7 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         "not an executable template", "no deterministic template",
     )):
         return "unsupported_tool"
-    return "source_workflow_issue" if isinstance(error, (ValueError, NotImplementedError, OSError)) else "internal_compiler_error"
+    return "unsupported_tool" if isinstance(error, NotImplementedError) else "internal_compiler_error"
 
 
 def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
@@ -213,6 +227,8 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         "macro_chain": chain,
         "location": location,
     }
+    if macro_reference:
+        blocker["reference"] = str(macro_reference)
     if action is not None and workflow is not None and workflow.source_xml:
         from alteryx2python.runtime.app_config import _value
 
@@ -256,31 +272,92 @@ def missing_macro_references(findings):
 
 
 def additional_blockers(primary, findings):
-    """Omit the static equivalent of a compiler failure when it identifies the same node."""
-    def matches(item):
-        if primary.get("node_id") is None or any(
-            item.get(key) != primary.get(key) for key in ("category", "node_id", "tool_type")
-        ):
-            return False
-        if [PureWindowsPath(path).name for path in item["macro_chain"]] != [
-            PureWindowsPath(path).name for path in primary["macro_chain"]
-        ]:
-            return False
-        return item["message"].casefold() in primary["message"].casefold() or item["code"] in {
-            "unresolved_macro", "recursive_macro", "delivery_profile_required", "unsupported_tool", "python_tool",
-        }
-
-    candidates = [item for item in findings if item["category"] is not None]
-    duplicates = [index for index, item in enumerate(candidates) if matches(item)]
-    if len(duplicates) == 1:
-        candidates.pop(duplicates[0])
-    return candidates
+    """Merge matching audit evidence into the compiler blocker."""
+    merged, *rest = deduplicate_blockers([{**primary, "primary": True}, *findings])
+    primary.update({key: value for key, value in merged.items() if key != "primary"})
+    return rest
 
 
 def _normalized_reason(blocker):
+    message = blocker["message"].strip()
     if blocker["category"] == "internal_compiler_error":
-        return blocker["error_type"]
-    return re.sub(r"(\b(?:Node|Tool|Action|DynamicInput) )#?\d+(?=\s|:|$)", r"\1#", blocker["message"])
+        return blocker.get("error_type") or message
+    category = blocker["category"]
+    if category == "missing_macro" or category == "macro_lowering" and (
+        blocker.get("code") == "recursive_macro" or message.casefold().startswith("unresolved or recursive macro:")
+    ):
+        match = re.search(r'\b(?:unresolved(?: or recursive)?|missing|recursive) macro:\s*(.+)', message, re.I)
+        reference = blocker.get("reference") or (match[1] if match else None)
+        if reference:
+            normalized = reference.strip("\"'").replace("\\", "/")
+            kind = "Unresolved" if category == "missing_macro" else "Recursive"
+            return f"{kind} macro: {normalized}"
+    if category == "delivery_policy":
+        match = re.match(r"^(\w+) requires a delivery profile\b", message, re.I)
+        if match:
+            return match[0]
+    message = re.sub(r"^(?:[\w.]+ )?(?:node |tool )?#\d+:\s*", "", message, flags=re.I)
+    message = re.sub(r"^(?:Node|Tool|Action|DynamicInput) \d+:\s*", "", message, flags=re.I)
+    return re.sub(r"(\b(?:Node|Tool|Action|DynamicInput) )#?\d+(?=\s|:|$)", r"\1#", message, flags=re.I)
+
+
+def _blocker_key(blocker):
+    category = blocker["category"]
+    return (category, _normalized_reason(blocker).casefold(),
+            blocker.get("location") if category == "internal_compiler_error" else None)
+
+
+def _blocker_site(blocker):
+    reference = blocker.get("xml_ref")
+    chain = tuple(PureWindowsPath(path).name.casefold() for path in blocker.get("macro_chain", ()))
+    node = tuple(reference) if reference else blocker.get("node_id")
+    return chain, tuple(blocker.get("macro_call_path", ())), node
+
+
+def _evidence_rank(item):
+    return bool(item.get("primary")), bool(item.get("error_type")), bool(item.get("location"))
+
+
+def _merge_blockers(left, right):
+    preferred, other = (left, right) if _evidence_rank(left) >= _evidence_rank(right) else (right, left)
+    merged = {**other, **preferred}
+    for key in ("node_id", "tool_type", "location", "source", "macro_chain"):
+        if not merged.get(key) and other.get(key):
+            merged[key] = other[key]
+    if snippet := max((left.get("xml_snippet") or "", right.get("xml_snippet") or ""), key=len):
+        merged["xml_snippet"] = snippet
+    return merged
+
+
+def deduplicate_blockers(blockers):
+    """Keep distinct node occurrences and merge unambiguous incomplete compiler evidence."""
+    by_key = {}
+    for item in blockers:
+        if item["category"] is None:
+            continue
+        key = _blocker_key(item)
+        if key[0] == "internal_compiler_error":
+            key = (*key, item["message"])
+        sites = by_key.setdefault(key, {})
+        site = _blocker_site(item)
+        sites[site] = _merge_blockers(sites[site], item) if site in sites else item
+
+    unique = []
+    for sites in by_key.values():
+        for site, item in list(sites.items()):
+            chain, call_path, node = site
+            matches = [
+                other for other in sites if other != site and other[2] is not None
+                and (node is None or other[2] == node)
+                and (not chain or chain == other[0])
+                and (not call_path or call_path == other[1])
+            ]
+            if len(matches) == 1:
+                match = matches[0]
+                sites[match] = _merge_blockers(sites[match], item)
+                del sites[site]
+        unique.extend(sites.values())
+    return sorted(unique, key=lambda item: not item.get("primary", False))
 
 
 def workflow_identity(source, members, cached_path=None):
@@ -385,14 +462,17 @@ def blocker_summary(entries):
         sources = entry.get('occurrences') or [entry]
         names = [workflow_label(item) + (f" ({item['local_cached_path']})" if item.get('local_cached_path') else '')
                  for item in sources]
-        for blocker in entry.get("blockers", ()):
+        for blocker in deduplicate_blockers(entry.get("blockers", ())):
             category = blocker["category"]
             if category is None:
                 continue
             primary = blocker.get("primary", False)
-            signature = (category, _normalized_reason(blocker), blocker["stage"], blocker["location"])
+            signature = _blocker_key(blocker)
             record(categories, (category,), index, names, primary)
             group = record(signatures, signature, index, names, primary)
+            preferred = group.get('blocker')
+            if preferred is None or _evidence_rank(blocker) > _evidence_rank(preferred):
+                group['blocker'] = blocker
             if len(group['representatives']) < 3:
                 group['representatives'].append({
                     **workflow_identity(entry['source'], entry['members'], entry.get('local_cached_path')),
@@ -401,21 +481,23 @@ def blocker_summary(entries):
                     **{key: blocker.get(key) for key in ('node_id', 'tool_type', 'message', 'xml_snippet')},
                 })
 
-    def ranked(groups, keys):
+    def ranked(groups):
         rows = [
-            {**dict(zip(keys, key)), "workflow_count": len(group["workflows"]),
+            {"category": key[0], "workflow_count": len(group["workflows"]),
              "primary_workflow_count": len(group["primary"]), "occurrences": group["occurrences"],
              "examples": group["examples"],
+             **({'reason': _normalized_reason(group['blocker']), 'stage': group['blocker']['stage'],
+                 'location': group['blocker']['location']} if 'blocker' in group else {}),
              **({'representatives': group['representatives']} if group['representatives'] else {})}
             for key, group in groups.items()
         ]
         return sorted(rows, key=lambda row: (
-            -row["workflow_count"], -row["occurrences"], *(row[key] or "" for key in keys)
+            -row["workflow_count"], -row["occurrences"], row["category"], row.get("reason", ""), row.get("location") or ""
         ))
 
     return {
-        "categories": ranked(categories, ("category",)),
-        "signatures": ranked(signatures, ("category", "reason", "stage", "location")),
+        "categories": ranked(categories),
+        "signatures": ranked(signatures),
     }
 
 

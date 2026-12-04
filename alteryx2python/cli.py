@@ -23,6 +23,13 @@ from alteryx2python.support_surfaces import build_support_map
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 
+def _positive_xml_mb(value: str) -> int:
+    megabytes = int(value)
+    if not 1 <= megabytes <= (sys.maxsize - 1) // 1024**2:
+        raise argparse.ArgumentTypeError("XML size limit must be a positive integer in MiB")
+    return megabytes
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         parser = _build_parser()
@@ -150,6 +157,10 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument("-v", "--verbose", action="store_true", help="Print progress for each completed source")
     batch.add_argument("--log")
     batch.set_defaults(func=_batch_convert_command)
+
+    for command in (portfolio, batch):
+        command.add_argument("--max-xml-mb", type=_positive_xml_mb, default=128,
+                             help="Maximum size of each XML workflow definition in MiB (default: 128)")
 
     onboard = subparsers.add_parser("onboard", help="Deploy existing Python packages as platform notebooks and wheels")
     onboard.add_argument("source", type=Path, help="Generated Python package or a folder of generated packages")
@@ -720,7 +731,7 @@ def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], i
     _, summary = scan_portfolio(
         args.sources, jobs=args.jobs, macro_roots=args.macro_root,
         output_dir=args.output_dir, resume=args.resume, verbose=args.verbose,
-        cache_dir=args.cache_dir,
+        cache_dir=args.cache_dir, max_xml_bytes=args.max_xml_mb * 1024**2,
     )
     incomplete = summary["scan_errors"] or not summary["workflow_count"]
     counts = shareable_summary(summary)
@@ -1296,20 +1307,22 @@ def _command_error_report(
 
 def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     from alteryx2python.batch_convert import batch_convert
+    from alteryx2python.portfolio import batch_xml_limit
 
-    report = batch_convert(
-        args.sources,
-        args.output_dir,
-        optimization_level=args.optimization_level,
-        semantics=args.semantics,
-        delivery_profile=args.delivery_profile,
-        macro_roots=tuple(args.macro_root),
-        jobs=args.jobs,
-        verbose=args.verbose,
-        platform=args.platform,
-        resume=args.resume,
-        cache_dir=args.cache_dir,
-    )
+    with batch_xml_limit(args.max_xml_mb * 1024**2):
+        report = batch_convert(
+            args.sources,
+            args.output_dir,
+            optimization_level=args.optimization_level,
+            semantics=args.semantics,
+            delivery_profile=args.delivery_profile,
+            macro_roots=tuple(args.macro_root),
+            jobs=args.jobs,
+            verbose=args.verbose,
+            platform=args.platform,
+            resume=args.resume,
+            cache_dir=args.cache_dir,
+        )
     return report, 0 if report["status"] == "completed" else 1
 
 
