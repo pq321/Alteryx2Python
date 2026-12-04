@@ -8,6 +8,8 @@ sample workflows; no network/database-driver calls are made implicitly.
 
 from __future__ import annotations
 
+from contextlib import closing
+from pathlib import Path
 import sqlite3
 from typing import Any, Callable
 import pandas as pd
@@ -49,8 +51,11 @@ def _db_required(config: dict[str, Any]) -> str:
             "In-DB input/output requires an explicit sqlite connection/database"
         )
     value = str(value)
-    if value != ":memory:" and not value.lower().endswith(
-        (".db", ".sqlite", ".sqlite3")
+    if value != ":memory:" and (
+        not value.lower().endswith((".db", ".sqlite", ".sqlite3"))
+        or value.startswith(("//", "\\\\"))
+        or "://" in value
+        or "=" in value.partition(";")[0]
     ):
         raise ValueError(
             "Only local sqlite databases are supported by the local In-DB adapter"
@@ -58,19 +63,26 @@ def _db_required(config: dict[str, Any]) -> str:
     return value
 
 
-def _input(inputs, config, context):
+def sqlite_input_options(config):
     db = _db_required(config)
     table = _config(config, "table", "Table", "query", "Query")
     if not table:
         raise ValueError("LockInInput requires table or query")
-    with sqlite3.connect(db) as conn:
-        query = str(table)
-        if query.strip().lower().startswith("select"):
-            out = pd.read_sql_query(query, conn)
-        else:
-            safe_table = '"' + query.replace('"', '""') + '"'
-            out = pd.read_sql_query(f"SELECT * FROM {safe_table}", conn)
-    return {"Output": out}
+    if db != ":memory:" and (base_dir := config.get("base_dir")):
+        db = str(Path(base_dir) / db)
+    return db, str(table)
+
+
+def read_sqlite_input(database, query):
+    if not query.strip().lower().startswith("select"):
+        safe_table = '"' + query.replace('"', '""') + '"'
+        query = f"SELECT * FROM {safe_table}"
+    with closing(sqlite3.connect(database)) as conn:
+        return pd.read_sql_query(query, conn)
+
+
+def _input(inputs, config, context):
+    return {"Output": read_sqlite_input(*sqlite_input_options(config))}
 
 
 def _output(inputs, config, context):

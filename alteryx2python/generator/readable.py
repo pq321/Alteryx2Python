@@ -183,8 +183,9 @@ class _Specialize(ast.NodeTransformer):
 
     def visit_Call(self, node):
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            if node.func.value.id == 'config' and node.func.attr == 'get' and node.args:
-                key = ast.literal_eval(node.args[0])
+            if (node.func.value.id == 'config' and node.func.attr == 'get' and node.args
+                    and isinstance(node.args[0], ast.Constant)):
+                key = node.args[0].value
                 if key in self.overrides:
                     return deepcopy(self.overrides[key])
                 if key in self.config:
@@ -623,6 +624,7 @@ class ReadablePythonGenerator:
                     '    result_file = str(input_dir.resolve() / result_file) if result_file else ""',
                     f'return {function}(program, {arguments}, command_working_dir or input_dir / ({directory}), '
                     f'{frame}, source_file, result_file, allowed_commands, '
+                    'timeout=command_timeout_seconds, skip_delays=skip_delay_commands, '
                     f'write_source_options={write_options!r}, '
                     'isolate_write_source=bool(command_working_dir))']
         if kind.startswith('PortfolioComposer') or kind == 'Email':
@@ -728,7 +730,7 @@ class ReadablePythonGenerator:
             'checkpoints', 'config', 'inputs', 'context', 'pd', 'math', 'warnings', 're', 'html', 'os', 'hashlib', 'mimetypes', 'shlex', 'shutil',
             'subprocess', 'argparse', 'logging', 'log_run', 'workflow_error', 'workflow_log', 'as_of', 'deferred_messages',
             'bounded_text', 'nullable_integer', 'declare_field', 'workflow_warnings', 'workflow_errors', 'command_error',
-            'use_workflow_output_paths'}
+            'use_workflow_output_paths', 'command_timeout_seconds', 'skip_delay_commands'}
         import builtins
         reserved_parameters.update(dir(builtins))
         if self.reusable:
@@ -850,7 +852,8 @@ class ReadablePythonGenerator:
                 runtime_arguments = (['as_of'] if node.tool_type in {'DateTimeNow', 'Formula', 'Filter', 'GenerateRows', 'MultiFieldFormula', 'MultiRowFormula', 'Message'} else
                     ['input_dir'] if node.tool_type in {'DbFileInput', 'DynamicInput', 'BlobInput'} else
                     ['input_dir', 'output_dir', 'use_workflow_output_paths'] if node.tool_type == 'BlobOutput' else
-                    ['input_dir', 'command_working_dir', 'allowed_commands'] if node.tool_type == 'RunCommand' else
+                    ['input_dir', 'command_working_dir', 'allowed_commands', 'command_timeout_seconds',
+                     'skip_delay_commands'] if node.tool_type == 'RunCommand' else
                     ['output_dir'] if node.tool_type in {'DbFileOutput', 'Email', 'PortfolioComposerRender'} else [])
                 if node.tool_type == 'DbFileOutput' or (node.tool_type == 'PortfolioComposerRender' and self.profile == 'xlsx-table-v1'):
                     runtime_arguments.extend(['input_dir', 'use_workflow_output_paths'])
@@ -1054,7 +1057,10 @@ class ReadablePythonGenerator:
         self.linker.imports.add('from pathlib import Path')
         header = '"""Editable Python generated with deterministic templates. See the sidecar manifest."""\n'
         parameter_signature = ''.join(f', {item["python_name"]}={item["default"]!r}' for item in self.parameters)
-        pipeline = '\n\ndef run_workflow(*, input_dir=None, output_dir=None, allowed_commands=(), event_working_dir=None, command_working_dir=None, checkpoints=None, as_of=None, use_workflow_output_paths=False' + parameter_signature + '):\n'
+        pipeline = ('\n\ndef run_workflow(*, input_dir=None, output_dir=None, allowed_commands=(), '
+                    'event_working_dir=None, command_working_dir=None, checkpoints=None, as_of=None, '
+                    'use_workflow_output_paths=False, command_timeout_seconds=30, skip_delay_commands=False'
+                    + parameter_signature + '):\n')
         pipeline += '    if use_workflow_output_paths and output_dir is not None:\n'
         pipeline += '        raise ValueError("Choose workflow output paths or an isolated output directory")\n'
         pipeline += '    input_dir = Path(input_dir or Path(__file__).resolve().parent).resolve()\n'
@@ -1176,6 +1182,8 @@ class ReadablePythonGenerator:
             '    parser.add_argument("--use-workflow-output-paths", action="store_true")\n'
             '    parser.add_argument("--event-working-dir", type=Path)\n'
             '    parser.add_argument("--command-working-dir", type=Path)\n'
+            '    parser.add_argument("--command-timeout-seconds", type=float, default=30)\n'
+            '    parser.add_argument("--skip-delay-commands", action="store_true")\n'
             '    parser.add_argument("--allow-command", action="append", default=[])\n'
             '    parser.add_argument("--as-of")\n'
             + ('    parser.add_argument("--workflow-log", type=Path)\n'
@@ -1185,6 +1193,7 @@ class ReadablePythonGenerator:
             + ('    import logging\n    logging.basicConfig(level=logging.INFO)\n' if has_messages else '')
             + (f'    {log_config}(args.workflow_log, args.workflow_log_columns)\n' if has_log else '')
             + '    print(run_workflow(input_dir=args.input_dir, output_dir=args.output_dir, event_working_dir=args.event_working_dir, command_working_dir=args.command_working_dir, allowed_commands=args.allow_command, as_of=args.as_of, use_workflow_output_paths=args.use_workflow_output_paths'
+            + ', command_timeout_seconds=args.command_timeout_seconds, skip_delay_commands=args.skip_delay_commands'
             + ''.join(f', {item["python_name"]}=args.{item["python_name"]}' for item in self.parameters) + '))\n')
         entry_points = self.reusable.render(calls, self.parameters, self.linker) if self.reusable else pipeline + main
         source = header + self.linker.render() + '\n\n' + '\n\n'.join(self.functions) + entry_points

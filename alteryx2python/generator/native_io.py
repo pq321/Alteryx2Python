@@ -301,8 +301,23 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
     ]
 
 
+def lower_sqlite_input(config, linker):
+    from alteryx2python.tools.indb import read_sqlite_input, sqlite_input_options
+
+    try:
+        database, query = sqlite_input_options(config)
+    except ValueError as exc:
+        raise UnsupportedLowering(
+            f"LockInInput requires a supported local SQLite connection and table/query: {exc}"
+        ) from exc
+    reader = linker.function(read_sqlite_input)
+    return [f"return {reader}({database!r}, {query!r})"]
+
+
 def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[str] | None:
     """Return standalone function-body statements, or None for another tool."""
+    if kind == "LockInInput":
+        return lower_sqlite_input(config, compiler.linker)
     if kind not in {"TextInput", "DbFileInput", "DbFileOutput", "DynamicInput", "DateTimeNow", "BlobInput", "BlobOutput"}:
         return None
     try:
@@ -323,11 +338,11 @@ def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[
             parameters = ", ".join(repr(value) for value in target_blob_input_options(config))
             return [f"return {function}({frame}, input_dir, {parameters})"]
         if kind == "DateTimeNow":
-            from alteryx2python.tools.datetimenow import FORMAT_MAP, date_time_frame
+            from alteryx2python.tools.datetime import datetime_tool_format
+            from alteryx2python.tools.datetimenow import date_time_frame
 
             output_format = config.get("output_format", "yyyy-MM-dd")
-            if output_format not in FORMAT_MAP:
-                raise UnsupportedLowering(f"DateTimeNow output format is not supported: {output_format}")
+            datetime_tool_format(output_format)
             function = compiler.linker.function(date_time_frame)
             clock = 'as_of' if compiler.reusable else f"as_of or {config.get('now')!r}"
             return [f"return {function}({clock}, {output_format!r})"]

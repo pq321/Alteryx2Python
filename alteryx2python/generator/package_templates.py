@@ -1262,7 +1262,7 @@ def render_io_utils_py(
             '    path, encoding=entry.get("encoding") or None, delimiter=entry.get("delimiter", ","),\n'
             '    header=header, skiprows=skiprows, nrows=nrows,\n'
             '    field_length=entry["field_length"] if fmt == "csv" else None,\n'
-            '    **{key: entry[key] for key in ("quoting", "quotechar", "on_bad_lines") if key in entry},\n'
+            '    **{key: entry[key] for key in ("quoting", "quotechar", "on_bad_lines", "quote_record_break") if key in entry},\n'
             ')'
         )
         if read_branches:

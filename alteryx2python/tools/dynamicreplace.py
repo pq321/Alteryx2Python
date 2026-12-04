@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from typing import Any
+import warnings
 
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.numeric import formula_truth
 from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
@@ -21,26 +23,69 @@ def _frame(inputs: dict[str, pd.DataFrame], anchor: str, tool_type: str) -> pd.D
     return frame
 
 
-def _passes_expression(expression: str, row: dict[str, Any], context: WorkflowContext) -> bool:
-    if not expression:
-        return True
-    try:
-        return bool(evaluate_expression(parse_expression(expression), row))
-    except Exception as exc:
-        context.record_warning(f"DynamicReplace expression was not evaluated: {expression} ({exc})")
-        return True
+def replacement_rule_rows(expressions, config):
+    field = config.get("field_field_name", "")
+    value = config.get("field_output_value", "")
+    condition = config.get("field_expression") or None
+    columns = [field, value, *([condition] if condition else [])]
+    ensure_fields_exist(expressions, columns)
+    for record in expressions[list(dict.fromkeys(columns))].to_dict("records"):
+        target = record[field]
+        if pd.isna(target) or not str(target):
+            continue
+        test = record.get(condition)
+        replacement = record[value]
+        yield (
+            str(target),
+            None if pd.isna(replacement) else replacement,
+            None if pd.isna(test) or not str(test).strip() else str(test),
+        )
 
 
-def _replacement_values(value: Any, is_expression: bool, output: pd.DataFrame, context: WorkflowContext) -> list[Any]:
-    if not is_expression:
-        return [value for _ in output.index]
-    try:
-        parsed = parse_expression(str(value))
-        field_types = frame_field_types(output)
-        return [evaluate_expression(parsed, row, field_types=field_types) for row in output.to_dict("records")]
-    except Exception as exc:
-        context.record_warning(f"DynamicReplace output expression was not evaluated: {value} ({exc})")
-        return [value for _ in output.index]
+def apply_replacement_rules(frame, rules, *, conditional, expression_count, unmatched_behavior="", on_warning=None):
+    """Apply lowered rules in order. Each callable receives the input record."""
+    output = frame.copy()
+    if not conditional:
+        # Workflows without a Boolean Expression Field use sequential assignments.
+        for field, value, _, replacement in rules:
+            output[field] = (
+                [replacement(row) for row in output.to_dict("records")]
+                if replacement is not None else [value] * len(output)
+            )
+        return output, pd.DataFrame([{"Expressions": expression_count, "Applied": len(rules)}])
+
+    rules_by_field = {}
+    for field, value, condition, replacement in rules:
+        rules_by_field.setdefault(field, []).append((value, condition, replacement))
+    records = frame.to_dict("records")
+    summary = []
+    for field, field_rules in rules_by_field.items():
+        counts = [0] * len(field_rules)
+        unmatched = 0
+        values = []
+        for record in records:
+            row = {**record, "_CurrentField_": record.get(field)}
+            for index, (value, condition, replacement) in enumerate(field_rules):
+                if condition is None or formula_truth(condition(row)):
+                    values.append(value if replacement is None else replacement(row))
+                    counts[index] += 1
+                    break
+            else:
+                values.append(None)
+                unmatched += 1
+        output[field] = values
+        summary.extend((field, rule[0], count) for rule, count in zip(field_rules, counts, strict=True))
+        if unmatched:
+            summary.append((field, None, unmatched))
+            message = f"Dynamic Replace found {unmatched} unmatched values for {field!r}"
+            if unmatched_behavior == "error":
+                raise ValueError(message)
+            if unmatched_behavior == "warn":
+                if on_warning is None:
+                    warnings.warn(message, RuntimeWarning)
+                else:
+                    on_warning(message)
+    return output, pd.DataFrame(summary, columns=["FieldName", "OutputValue", "Count"])
 
 
 def dynamicreplace_tool(
@@ -50,28 +95,31 @@ def dynamicreplace_tool(
 ) -> dict[str, pd.DataFrame]:
     input_frame = _frame(inputs, "Input", "DynamicReplace")
     expressions_frame = _frame(inputs, "Expressions", "DynamicReplace")
-    field_field_name = str(config.get("field_field_name", ""))
-    field_output_value = str(config.get("field_output_value", ""))
-    field_expression = str(config.get("field_expression", ""))
-    ensure_fields_exist(expressions_frame, [field_field_name, field_output_value])
+    field_types = frame_field_types(input_frame)
+    value_is_expression = bool(config.get("value_is_expression"))
 
-    output = input_frame.copy()
-    applied: list[dict[str, Any]] = []
-    for _, expression_row in expressions_frame.iterrows():
-        expression_record = expression_row.to_dict()
-        output_field = str(expression_record[field_field_name])
-        if not output_field or not _passes_expression(str(expression_record.get(field_expression, "")), expression_record, context):
-            continue
-        values = _replacement_values(
-            expression_record[field_output_value],
-            bool(config.get("value_is_expression", False)),
-            output,
-            context,
-        )
-        output[output_field] = values
-        applied.append({"field": output_field, "value": expression_record[field_output_value]})
+    def bind(expression, field):
+        parsed = parse_expression(str(expression))
 
-    counts = pd.DataFrame([{"Expressions": len(expressions_frame.index), "Applied": len(applied)}])
+        def evaluate(row):
+            try:
+                return evaluate_expression(parsed, row, field_types=field_types)
+            except Exception as exc:
+                raise ValueError(f"DynamicReplace expression for {field!r} failed: {expression!r} ({exc})") from exc
+
+        return evaluate
+
+    rules = [
+        (field, value, bind(condition, field) if condition is not None else None,
+         bind(value, field) if value_is_expression else None)
+        for field, value, condition in replacement_rule_rows(expressions_frame, config)
+    ]
+    output, counts = apply_replacement_rules(
+        input_frame, rules, conditional=bool(config.get("field_expression")),
+        expression_count=len(expressions_frame),
+        unmatched_behavior=str(config.get("unmatched_behavior") or "").lower(),
+        on_warning=context.record_warning,
+    )
     outputs = {"Output": output, "Counts": counts}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
@@ -81,8 +129,8 @@ def dynamicreplace_tool(
         outputs=outputs,
         status="success",
         config={
-            "applied": applied,
-            "value_is_expression": bool(config.get("value_is_expression", False)),
+            "rules": [{"field": field, "value": value} for field, value, _, _ in rules],
+            "value_is_expression": value_is_expression,
             "input_schema": snapshot_schema(input_frame),
             "expressions_schema": snapshot_schema(expressions_frame),
             "output_schema": snapshot_schema(output),

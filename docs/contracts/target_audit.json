@@ -17,11 +17,17 @@
         "confidence": "static_only",
         "contract_rule": "jsonparse_mode_resolution"
       }
+    },
+    "Union": {
+      "Configuration/Mode": {
+        "declared": ["ByName", "ByPos", "Custom", "Manual", "ManualDelayed"],
+        "confidence": "static_only"
+      }
     }
   },
   "file_options_implemented": {
     "csv": {
-      "input": ["CodePage", "Delimeter", "FieldLen", "FirstRowData", "HeaderRow", "IgnoreErrors", "IgnoreQuotes", "ImportLine"],
+      "input": ["CodePage", "Delimeter", "FieldLen", "FirstRowData", "HeaderRow", "IgnoreErrors", "IgnoreQuotes", "ImportLine", "QuoteRecordBreak"],
       "output": ["CodePage", "Delimeter", "ForceQuotes", "HeaderRow", "LineEndStyle", "SuppressBlankFile", "WriteBOM"]
     },
     "excel": {

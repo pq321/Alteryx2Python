@@ -101,8 +101,21 @@ def protect_quoted_empty_fields(data, delimiter):
     return fields.sub(lambda field: field[1] + token if field[2] == '""' else field[0], data), token
 
 
+def _end_quotes_at_record_breaks(lines, delimiter, quotechar):
+    for line in lines:
+        if quotechar in line:
+            try:
+                next(csv.reader([line], delimiter=delimiter, quotechar=quotechar, strict=True))
+            except csv.Error as exc:
+                if str(exc) == "unexpected end of data":
+                    record = line.rstrip("\r\n")
+                    line = record + quotechar + line[len(record):]
+        yield line
+
+
 def _parse_delimited_file(path, encoding, options, *, text_fields=False):
     options = {"keep_default_na": False, "na_values": [""], **options}
+    quote_record_break = options.pop("quote_record_break", True)
     if text_fields:
         options.setdefault("dtype", str)
     delimiter = options.get("delimiter", options.get("sep", ","))
@@ -119,9 +132,10 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
     if options.get("engine") in {None, "c"} and "float_precision" not in options:
         options["float_precision"] = "round_trip"
 
+    end_quotes_at_break = not quote_record_break and options.get("quoting") != csv.QUOTE_NONE
     has_header = options.get("header", "infer") is not None
     schema_only = options.get("nrows") == 0
-    if schema_only and (has_header or "names" in options):
+    if schema_only and (has_header or "names" in options) and not end_quotes_at_break:
         try:
             frame = pd.read_csv(path, encoding=encoding, **options)
         except pd.errors.EmptyDataError:
@@ -133,7 +147,10 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
                 frame.columns = names
         return frame
     with open(path, encoding=encoding, newline="") as source:
-        data = source.read()
+        data = (
+            "".join(_end_quotes_at_record_breaks(source, delimiter, options.get("quotechar", '"')))
+            if end_quotes_at_break else source.read()
+        )
     names = None
     if has_header:
         names, header_line = _csv_headers(StringIO(data, newline=""), options)

@@ -33,7 +33,7 @@ def datetime_tool_format(format_name: str) -> str:
         "yyyy": "%Y", "yy": "%y", "Month": "%B", "Mon": "%b",
         "mmmm": "%B", "MMMM": "%B", "mmm": "%b", "MMM": "%b", "MM": "%m",
         "day": "%A", "dy": "%a", "dd": "%d", "HH": "%H", "hh": "%H",
-        "mm": "%m", "ss": "%S",
+        "mm": "%m", "ss": "%S", "d": "%~d", "M": "%~m",
     }
 
     def directive(match):
@@ -42,14 +42,25 @@ def datetime_tool_format(format_name: str) -> str:
         return tokens[match[0]]
 
     pattern = re.sub("|".join(tokens), directive, format_name)
-    if not re.fullmatch(r"(?:%[a-zA-Z]|[^a-zA-Z%]|[TZ])+", pattern):
+    if not re.fullmatch(r"(?:%[a-zA-Z]|%~[dm]|[^a-zA-Z%]|[TZ])+", pattern):
         raise ValueError(f"Unsupported DateTime format: {format_name}")
     return pattern
 
 
+def format_datetime_pattern(formatter, pattern):
+    if "%~" not in pattern:
+        return formatter(pattern)
+    # Mark just the unpadded directives so other fields keep their leading zeros.
+    marked = re.sub(r"%%|%~([dm])", lambda match: f"\x01%{match[1]}\x02" if match[1] else match[0], pattern)
+    formatted = formatter(marked)
+    return None if formatted is None else re.sub(r"\x010?([0-9]{1,2})\x02", r"\1", formatted)
+
+
 def convert_datetime_series(values, pattern, is_from):
-    convert = _datetime_format if is_from else datetime_parse
-    return values.map(lambda value: convert(value, pattern))
+    if is_from:
+        return values.map(lambda value: format_datetime_pattern(lambda fmt: _datetime_format(value, fmt), pattern))
+    pattern = re.sub(r"%%|%~([dm])", lambda match: f"%{match[1]}" if match[1] else match[0], pattern)
+    return values.map(lambda value: datetime_parse(value, pattern))
 
 
 def datetime_tool(

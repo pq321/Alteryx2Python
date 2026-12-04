@@ -35,6 +35,8 @@ def parse_filter_config(raw_config: dict[str, Any], *, amp: bool = False) -> Too
         elif operator in {'IsNull', 'IsNotNull', 'IsEmpty', 'IsNotEmpty'}:
             function = 'IsNull' if 'Null' in operator else 'IsEmpty'
             normalized['expression'] = ('!' if 'Not' in operator else '') + f'{function}([{field}])'
+        elif operator in {'IsTrue', 'IsFalse'}:
+            normalized['expression'] = f'[{field}] = {operator == "IsTrue"}'
         elif operator in {'Contains', 'DoesNotContain', 'NotContains'} and len(operands) == 1:
             negate = '!' if operator != 'Contains' else ''
             normalized['expression'] = f'{negate}Contains([{field}], {_text_operand(operands[0])})'

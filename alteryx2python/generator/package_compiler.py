@@ -986,6 +986,18 @@ class _SubgraphEmitter:
         if kind in {"MacroInput", "MacroBoundaryInput", "MacroOutput"}:
             return ([f"return {frame}.copy()"] if arg_names else ["return pd.DataFrame()"]), imps, params_used, [], bool(arg_names), dict(in_kinds)
 
+        if kind == "TextInput" and self.is_macro:
+            from alteryx2python.generator.native_io import lower_io
+
+            # Private macro reference tables are local to the body; the caller
+            # only supplies frames at the declared macro input anchors.
+            ref_key = self.config_spec.reference_key_by_node[node.node_id]
+            cells = self.config_spec.references[ref_key].get("cell_parameters", {})
+            cfg["_cell_parameters"] = cells
+            params_used.update(cells.values())
+            body = lower_io(kind, cfg, None, self)
+            return body, imps, params_used, [], False, {}
+
         if kind == "Download":
             from alteryx2python.tools.download import download_frame
 
@@ -1065,7 +1077,7 @@ class _SubgraphEmitter:
 
         if kind == "DynamicReplace":
             from alteryx2python.runtime.executor import _normalized_config
-            from alteryx2python.tools.dynamicreplace import apply_replacement_rules
+            from alteryx2python.tools.dynamicreplace import apply_replacement_rules, replacement_rule_rows
             from alteryx2python.tools.textinput import _infer_types
 
             source_id = next(
@@ -1080,54 +1092,57 @@ class _SubgraphEmitter:
             source_config = _normalized_config(source)
             rules = _infer_types(pd.DataFrame(source_config["rows"], columns=source_config["fields"], dtype=object))
             wanted = [cfg.get(key) for key in ("field_field_name", "field_output_value", "field_expression")]
-            field_name, field_value, expression_field = wanted
-            expected = rules[[name for name in wanted if name]].astype("string").fillna("").to_numpy().tolist()
+            columns = list(dict.fromkeys(name for name in wanted if name))
+            try:
+                rule_rows = list(replacement_rule_rows(rules, cfg))
+            except KeyError as exc:
+                raise UnsupportedLowering(f"Dynamic Replace rule table: {exc}") from exc
+            expected = rules[columns].astype("string").fillna("").to_numpy().tolist()
             body = [
-                f"rules_table = {arg_names['Expressions']}[{[name for name in wanted if name]!r}]",
+                f"rules_table = {arg_names['Expressions']}[{columns!r}]",
                 f"if rules_table.astype('string').fillna('').to_numpy().tolist() != {expected!r}:",
                 "    raise ValueError('Dynamic Replace rules changed since compilation')",
-                "rules = {}",
+                "rules = [",
             ]
-            for field, group in rules.groupby(field_name, sort=False):
-                body.append(f"rules[{field!r}] = [")
-                for record in group.to_dict("records"):
-                    value = record[field_value]
-                    condition = record.get(expression_field)
-                    sources = (condition, value if cfg.get("value_is_expression") else None)
-                    lowered = []
-                    for index, expression in enumerate(sources):
-                        if expression is None or (index == 0 and str(expression).strip() in {"", "-1"}):
-                            lowered.append("None")
-                        else:
+            for field, value, condition in rule_rows:
+                lowered = []
+                for expression, enabled in ((condition, condition is not None), (value, cfg.get("value_is_expression"))):
+                    if enabled:
+                        try:
                             parsed = parse_expression(str(expression))
-                            params_used |= self._collect_expr_params(parsed, param_names)
-                            lowered.append("lambda row: " + self._scalar_expression(parsed, param_names, static_consts))
-                    body.append(f"    ({value!r}, {lowered[0]}, {lowered[1]}),")
-                body.append("]")
+                        except UnsupportedExpressionError as exc:
+                            raise UnsupportedLowering(f"Dynamic Replace expression for {field!r}: {exc}") from exc
+                        params_used |= self._collect_expr_params(parsed, param_names)
+                        lowered.append("lambda row: " + self._scalar_expression(parsed, param_names, static_consts))
+                    else:
+                        lowered.append("None")
+                body.append(f"    ({field!r}, {value!r}, {lowered[0]}, {lowered[1]}),")
+            body.append("]")
             helper = self.linker.function(apply_replacement_rules)
-            body.append(f"output, counts = {helper}({arg_names['Input']}, rules)")
             behavior = str(cfg.get("unmatched_behavior") or "").lower()
-            if behavior in {"warn", "error"}:
-                body += [
-                    "for field, _, count in counts.groupby('FieldName', sort=False).tail(1).itertuples(index=False, name=None):",
-                    "    if count:",
-                    "        message = f'Dynamic Replace found {count} unmatched values for {field!r}'",
-                ]
-                if behavior == "error":
-                    body.append("        raise ValueError(message)")
-                else:
-                    imps.add("import warnings")
-                    body.append("        warnings.warn(message, RuntimeWarning)")
+            body.append(
+                f"output, counts = {helper}({arg_names['Input']}, rules, "
+                f"conditional={bool(cfg.get('field_expression'))!r}, "
+                f"expression_count=len(rules_table), unmatched_behavior={behavior!r})"
+            )
             names = {"Output": "output", "Counts": "counts"}
             body.append("return " + ", ".join(names[anchor] for anchor in outputs))
             return body, imps, params_used, [], False, {}
 
+        if kind == "LockInInput":
+            from alteryx2python.generator.native_io import lower_sqlite_input
+
+            return lower_sqlite_input(cfg, self.linker), imps, params_used, [], False, {}
+
         if kind == "DateTimeNow":
-            from alteryx2python.tools.datetimenow import FORMAT_MAP, date_time_frame
+            from alteryx2python.tools.datetime import datetime_tool_format
+            from alteryx2python.tools.datetimenow import date_time_frame
 
             out_fmt = cfg.get("output_format", "yyyy-MM-dd")
-            if out_fmt not in FORMAT_MAP:
-                raise UnsupportedLowering(f"DateTimeNow output format is not supported: {out_fmt}")
+            try:
+                datetime_tool_format(out_fmt)
+            except ValueError as exc:
+                raise UnsupportedLowering(f"DateTimeNow output format is not supported: {out_fmt}") from exc
             h_dt = self.linker.function(date_time_frame)
             as_of_var = param_names.get("__as_of__", "None")
             if "__as_of__" in param_names:
@@ -1248,8 +1263,10 @@ class _SubgraphEmitter:
             imps.add(f"from .macros.{m_key} import {fn_name}")
             if m_spec.kind == "batch":
                 ctrl_anchor = m_spec.control_anchor or ("Control" if "Control" in arg_names else m_spec.control_param or "Control")
-                ctrl_arg = arg_names.get(ctrl_anchor) or next(iter(arg_names.values()))
-                data_args = [v for k, v in arg_names.items() if k != ctrl_anchor]
+                ctrl_arg = arg_names.get(ctrl_anchor)
+                if ctrl_arg is None:
+                    raise UnsupportedLowering(f"Batch macro control input is missing: {ctrl_anchor}")
+                data_args = [arg_names[anchor] for anchor in m_spec.input_anchors]
                 caller_ans = dict(node.metadata.get("macro_call_answers", {}))
                 control_fields = {name: caller_ans.get(name) for name in m_spec.control_parameters}
                 for line in str(caller_ans.get("ControlParams", "")).splitlines():
@@ -1729,16 +1746,13 @@ class _SubgraphEmitter:
                 })
                 continue
 
-            if node.tool_type == "TextInput":
+            if node.tool_type == "TextInput" and not self.is_macro:
                 ref_key = self.config_spec.reference_key_by_node[node_id]
                 var_name = alloc_var(f"{ref_key}_df")
                 var_by_anchor[(node_id, "Output")] = var_name
                 used_io_helpers.add("read_reference_table")
                 tool_lbl = f"TextInput #{node.source_tool_id or node_id}"
-                if self.is_macro:
-                    orchestration_lines.append(f"    {var_name} = read_reference_table(config, {ref_key!r})")
-                else:
-                    orchestration_lines.append(f"    {var_name} = read_table('references', {ref_key!r}, {tool_lbl!r})")
+                orchestration_lines.append(f"    {var_name} = read_table('references', {ref_key!r}, {tool_lbl!r})")
                 orchestration_lines.extend(self._trace_lines(node_id, ("Output",), (var_name,)))
                 ref_dtypes = self.config_spec.references[ref_key].get("dtypes", {})
                 self.column_kinds_by_var[var_name] = {
@@ -2767,7 +2781,7 @@ class ModularPackageGenerator:
             amp_engine=amp_engine,
             semantics=semantics,
         )
-        body_py, _ = sub_emitter.compile_pipeline()
+        body_py, stages = sub_emitter.compile_pipeline()
         in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors] or ["input_df"]
         param_defs = [f"{py_n}={val!r}" for py_n, val in sub_cfg.parameters.items()]
         sig = ", ".join([*in_args, *(["*", *param_defs] if param_defs else [])])
@@ -2779,7 +2793,9 @@ class ModularPackageGenerator:
             "    res = _run_macro_body(cfg, " + ", ".join(in_args) + ")",
             "    return res",
         ]
-        return self._adapt_macro_body_module(body_py, spec.workflow, spec.input_anchors, spec.output_anchors, helper_linker) + "\n".join(wrapper) + "\n"
+        return self._adapt_macro_body_module(
+            body_py, spec.workflow, spec.input_anchors, spec.output_anchors, stages,
+        ) + "\n".join(wrapper) + "\n"
 
     def _render_loop_macro_module(
         self,
@@ -2813,11 +2829,11 @@ class ModularPackageGenerator:
 
             concat_batch = helper_linker.function(concat_batch_frames)
             empty_batch = helper_linker.function(empty_batch_outputs)
-        body_py, _ = sub_emitter.compile_pipeline()
+        body_py, stages = sub_emitter.compile_pipeline()
         all_outs = list(spec.output_anchors)
         if spec.kind == "iterative" and spec.iteration_output and spec.iteration_output not in all_outs:
             all_outs = [spec.iteration_output, *all_outs]
-        adapted = self._adapt_macro_body_module(body_py, spec.workflow, spec.input_anchors, all_outs, helper_linker, as_dict=True)
+        adapted = self._adapt_macro_body_module(body_py, spec.workflow, spec.input_anchors, all_outs, stages, as_dict=True)
 
         in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors]
         if spec.kind == "batch":
@@ -2833,14 +2849,17 @@ class ModularPackageGenerator:
                 columns = _expected_output_columns(schema) or _expected_output_columns(schema.get("Input"))
                 if name in output_columns and columns:
                     output_columns[name] = columns
-            empty_inputs = ", ".join(f"{arg}.iloc[:0].copy()" for arg in in_args)
+            parameters = ["control_df: pd.DataFrame", *(f"{arg}: pd.DataFrame" for arg in in_args)]
+            signature = ", ".join([*parameters, "*", "control_field=None", "control_fields=None"])
+            body_args = ", ".join(["cfg", *in_args])
+            empty_args = ", ".join(["cfg", *(f"{arg}.iloc[:0].copy()" for arg in in_args)])
             loop_fn = textwrap.dedent(
                 f'''
 
-                def run_{spec.macro_key}_batch(control_df: pd.DataFrame, {", ".join(f"{a}: pd.DataFrame" for a in in_args)}, *, control_field=None, control_fields=None):
+                def run_{spec.macro_key}_batch({signature}):
                     if len(control_df) == 0:
                         cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": {sub_cfg.parameters!r}, "runtime": {{}}}}
-                        empty = {empty_batch}({output_columns!r}, lambda: _run_macro_body(cfg, {empty_inputs}))
+                        empty = {empty_batch}({output_columns!r}, lambda: _run_macro_body({empty_args}))
                         results = list(empty.values())
                         return results[0] if len(results) == 1 else tuple(results)
                     parameters = {control_parameters!r}
@@ -2856,7 +2875,7 @@ class ModularPackageGenerator:
                     collected: dict[str, list[pd.DataFrame]] = {{name: [] for name in {spec.output_anchors!r}}}
                     for control_values in control_df[columns].itertuples(index=False, name=None):
                         cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": dict(zip(parameters.values(), control_values)), "runtime": {{}}}}
-                        step_out = _run_macro_body(cfg, {", ".join(in_args)})
+                        step_out = _run_macro_body({body_args})
                         for name in {spec.output_anchors!r}:
                             collected[name].append(step_out[name])
                     results = [{concat_batch}(frames, {spec.output_mode!r}) for frames in collected.values()]
@@ -2902,14 +2921,16 @@ class ModularPackageGenerator:
         macro_wf: WorkflowIR,
         input_anchors: list[str],
         output_anchors: list[str],
-        helper_linker: SourceLinker,
+        stages: list[dict[str, Any]],
         *,
         as_dict: bool = False,
     ) -> str:
         """Rewrite macro body's run_pipeline(config) into _run_macro_body(config, *inputs)."""
         in_nodes = [n for n in macro_wf.nodes if n.tool_type in {"MacroInput", "MacroBoundaryInput"}]
         out_nodes = [n for n in macro_wf.nodes if n.tool_type == "MacroOutput"]
-        in_arg_names = [_ident(a, "input") + "_df" for a in input_anchors] or ["input_df"]
+        in_arg_names = [_ident(a, "input") + "_df" for a in input_anchors]
+        if not as_dict and not in_arg_names:
+            in_arg_names = ["input_df"]
         anchor_to_arg = dict(zip(input_anchors, in_arg_names))
 
         # Map MacroInput stage function name -> corresponding input parameter name
@@ -2948,17 +2969,12 @@ class ModularPackageGenerator:
                     if isinstance(stmt, ast.ImportFrom) and stmt.module in {"helpers", "io_utils"} and stmt.level == 1:
                         stmt.level = 2
 
-        in_fn_defs = [
-            stmt.name
-            for stmt in tree.body
-            if isinstance(stmt, ast.FunctionDef) and stmt.name != "run_pipeline" and len(stmt.args.args) == 0
-        ]
+        stage_by_id = {stage["node_id"]: stage["function"] for stage in stages}
         for idx, m_in in enumerate(in_nodes):
-            in_name = m_in.config.get("normalized", m_in.config).get("name") or (
-                input_anchors[idx] if idx < len(input_anchors) else "Input"
-            )
-            if idx < len(in_fn_defs):
-                fn_by_node_id[in_fn_defs[idx]] = anchor_to_arg.get(in_name, in_arg_names[min(idx, len(in_arg_names) - 1)])
+            if idx >= len(in_arg_names) or m_in.node_id not in stage_by_id:
+                continue
+            in_name = m_in.config.get("normalized", m_in.config).get("name")
+            fn_by_node_id[stage_by_id[m_in.node_id]] = anchor_to_arg.get(in_name, in_arg_names[idx])
 
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name == "run_pipeline":
@@ -2976,22 +2992,20 @@ class ModularPackageGenerator:
                                     frame_var_by_nid[nid_part] = fv.id
 
                 new_body: list[ast.stmt] = []
-                in_idx = 0
                 for stmt in node.body[:-1]:
                     if (
                         isinstance(stmt, ast.Assign)
                         and isinstance(stmt.value, ast.Call)
                         and isinstance(stmt.value.func, ast.Name)
                         and not stmt.value.args
-                        and in_idx < len(in_arg_names)
+                        and stmt.value.func.id in fn_by_node_id
                     ):
-                        mapped_arg = fn_by_node_id.get(stmt.value.func.id, in_arg_names[in_idx])
+                        mapped_arg = fn_by_node_id[stmt.value.func.id]
                         stmt.value = ast.Call(
                             func=ast.Attribute(value=ast.Name(id=mapped_arg, ctx=ast.Load()), attr="copy", ctx=ast.Load()),
                             args=[],
                             keywords=[],
                         )
-                        in_idx += 1
                     new_body.append(stmt)
 
                 out_vars: dict[str, str] = {}
@@ -3017,5 +3031,4 @@ class ModularPackageGenerator:
                 new_body.append(ast.Return(value=ret_expr))
                 node.body = new_body
 
-        del helper_linker
         return ast.unparse(ast.fix_missing_locations(tree)) + "\n"

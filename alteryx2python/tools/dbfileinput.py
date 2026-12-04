@@ -97,7 +97,12 @@ def _encoding(config: dict[str, Any]) -> str | None:
     code_page = _option(config, "CodePage", "").strip().lower()
     if code_page in {"", "0", "auto", "automatic"}:
         return None
-    return {"28591": "iso-8859-1", "65001": "utf-8-sig", "1200": "utf-16",
+    iso_page = code_page.removeprefix("cp")
+    if len(iso_page) == 5 and iso_page.startswith("2859") and iso_page[-1] in "123456789":
+        return f"iso-8859-{iso_page[-1]}"
+    if iso_page == "28605":
+        return "iso-8859-15"
+    return {"65001": "utf-8-sig", "1200": "utf-16",
             "1201": "utf-16-be", "950": "big5", "54936": "gb18030",
             "shift-jis": "cp932", "shift_jis": "cp932"}.get(
                 code_page, f"cp{code_page}" if code_page.isdecimal() else code_page)
@@ -112,6 +117,9 @@ def csv_input_options(config):
         options["quotechar"] = "'"
     if _option(config, "IgnoreErrors", "False").strip().casefold() in {"true", "1"}:
         options["on_bad_lines"] = "warn"
+    record_break = _option(config, "QuoteRecordBreak").strip().casefold()
+    if record_break:
+        options["quote_record_break"] = record_break in {"true", "1"}
     return options
 
 

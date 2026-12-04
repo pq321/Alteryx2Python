@@ -8,13 +8,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-
-
-FORMAT_MAP = {
-    "yyyy-MM-dd": "%Y-%m-%d",
-    "yyyy-MM-dd HH:mm:ss": "%Y-%m-%d %H:%M:%S",
-    "MM/dd/yyyy": "%m/%d/%Y",
-}
+from alteryx2python.tools.datetime import datetime_tool_format, format_datetime_pattern
 
 
 def date_time_frame(now, output_format):
@@ -25,11 +19,12 @@ def date_time_frame(now, output_format):
     if not isinstance(now, datetime):
         raise TypeError("DateTimeNow config 'now' must be a datetime or ISO datetime string")
 
-    strftime_format = FORMAT_MAP.get(output_format)
-    if strftime_format is None:
-        raise NotImplementedError(f"DateTimeNow output format is not supported: {output_format}")
+    try:
+        pattern = datetime_tool_format(output_format)
+    except ValueError as exc:
+        raise NotImplementedError(f"DateTimeNow output format is not supported: {output_format}") from exc
 
-    return pd.DataFrame({"DateTimeNow": [now.strftime(strftime_format)]})
+    return pd.DataFrame({"DateTimeNow": [format_datetime_pattern(now.strftime, pattern)]})
 
 
 def datetimenow_tool(
