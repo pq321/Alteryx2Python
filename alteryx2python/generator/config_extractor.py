@@ -28,6 +28,7 @@ from alteryx2python.tools.dbfileinput import (
     _record_limit,
     _option as input_option,
     _split_alteryx_file_reference,
+    csv_input_options,
     excel_selection_options,
     input_file_options,
 )
@@ -441,6 +442,7 @@ def extract_config(
             if is_csv:
                 entry["delimiter"] = input_delimiter(cfg)
                 entry["field_length"] = csv_field_length(cfg)
+                entry.update(csv_input_options(cfg))
                 enc = input_encoding(cfg)
                 if enc:
                     entry["encoding"] = enc
@@ -485,12 +487,14 @@ def extract_config(
             except (NotImplementedError, ValueError) as exc:
                 raise UnsupportedLowering(f"DynamicInput #{node.node_id}: {exc}") from exc
             raw, separator, selector = template.partition("|||")
+            filename_mode = options.pop("filename_mode")
             spec.operations[f"dynamic_input_{node.node_id}"] = {
                 "template": _pure_path(raw).as_posix() + separator + selector,
                 "expected_suffix": _pure_path(raw).suffix.lower(),
                 "behaviour": behaviour,
                 "action": cfg["read_list_type"],
                 "read_options": options,
+                "filename_mode": filename_mode,
             }
             if node.node_id in dynamic_template_params:
                 spec.operations[f"dynamic_input_{node.node_id}"]["parameter"] = dynamic_template_params[node.node_id]
@@ -597,8 +601,6 @@ def extract_config(
             limit = _max_records(cfg)
             format_name = target_table_format(file_fmt, suffix)
             if suffix in EXCEL_SUFFIXES and format_name == "excel":
-                if node.node_id in file_param_by_node:
-                    raise UnsupportedLowering("Parameterized Excel output needs a verified binding")
                 sheet, header = xlsx_output_options(cfg, selector)
                 out_entry: dict[str, Any] = {
                     "path": p.as_posix(),

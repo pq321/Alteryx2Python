@@ -4,6 +4,7 @@ from calendar import monthrange
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from hashlib import md5
+from math import copysign, isfinite
 from numbers import Real
 import re
 
@@ -127,6 +128,34 @@ def round_multiple(value, multiple):
         rounded = _round_multiple(-Decimal(str(value)), -step, ROUND_FLOOR, Decimal('0.5'))
         return None if rounded is None else -rounded
     return _round_multiple(value, step, ROUND_FLOOR, Decimal('0.5'))
+
+
+def smart_round(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not isfinite(number):
+        return None
+
+    magnitude = abs(number)
+    scaled = magnitude / 100.0
+    if scaled == 0:
+        return copysign(0.0, number)
+
+    # Designer 2025.1 scales the decimal step around 1, then halves it
+    # until it is at most twice the scaled magnitude.
+    step = 1.0
+    if scaled < 1.0:
+        while step > scaled:
+            step /= 10.0
+    else:
+        while step < scaled:
+            step *= 10.0
+    while step > 2.0 * scaled:
+        step *= 0.5
+    rounded = int(magnitude / step + 0.5) * step
+    return copysign(rounded, number) if isfinite(rounded) else None
 
 
 def _parse_numeric_datetime(text, pattern, has_time):
@@ -286,5 +315,6 @@ VERIFIED_FUNCTIONS = {
     'MD5_ASCII': md5_ascii,
     'REGEX_COUNTMATCHES': regex_count_matches,
     'ROUND': round_multiple,
+    'SMARTROUND': smart_round,
     'SUBSTRING': substring,
 }

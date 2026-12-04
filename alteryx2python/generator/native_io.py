@@ -18,6 +18,7 @@ from alteryx2python.tools.dbfileinput import (
     _option,
     _record_limit,
     _split_alteryx_file_reference,
+    csv_input_options,
     excel_selection_options,
     input_file_options,
     read_csv_text_table,
@@ -220,6 +221,7 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     if csv:
         reader = compiler.linker.function(read_csv_text_table) if compiler is not None else "read_csv_text_table"
         options.update(delimiter=_delimiter(config), encoding=_encoding(config), field_length=csv_field_length(config))
+        options.update(csv_input_options(config))
     else:
         reader = compiler.linker.function(read_excel_table) if compiler is not None else "read_excel_table"
         options = excel_selection_options(selector, options)
@@ -238,19 +240,29 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
     file_format = _file_attribute(config, "FileFormat")
     kind = target_table_format(file_format, path.suffix.lower())
     if path.suffix.lower() in EXCEL_SUFFIXES and kind == "excel":
-        if config.get('_file_parameter'):
-            raise UnsupportedLowering("Parameterized Excel output needs a verified binding")
         sheet, header = xlsx_output_options(config, selector)
         function = compiler.linker.function(write_xlsx)
         limit = _max_records(config)
         output = f"{frame}.head({limit!r})" if limit is not None else frame
         mode = excel_output_mode(config)
         bounds = excel_output_selection(selector)[1]
-        lines = [f"output = {output}"]
+        lines = []
+        sheet_expr = repr(sheet)
+        if not output_parameter and (parameter := config.get("_file_parameter")):
+            selection = compiler.linker.function(excel_output_selection)
+            lines += [
+                f'filename, _, selector = str({parameter} or {raw!r}).partition("|||")',
+                f'if Path(filename).suffix.lower() != {path.suffix.lower()!r}:',
+                '    raise ValueError("File output parameter changes configured format")',
+                f"sheet = {selection}(selector)[0] if selector else {sheet!r}",
+            ]
+            destination = f"{resolve_output}(filename, output_dir, input_dir, use_workflow_output_paths)"
+            sheet_expr = "sheet"
+        lines.append(f"output = {output}")
         if suppress_blank_output(config):
             lines += ["if output.empty:", "    return None"]
         return lines + [
-            f"{function}({destination}, output, {sheet!r}, header={header!r}, mode={mode!r}, "
+            f"{function}({destination}, output, {sheet_expr}, header={header!r}, mode={mode!r}, "
             f"cell_range={bounds!r}, preserve_format={excel_preserve_format(config)!r})",
             "return None",
         ]

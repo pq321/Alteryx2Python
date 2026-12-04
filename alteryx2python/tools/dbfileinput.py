@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import math
 from pathlib import Path
 import re
@@ -102,6 +103,18 @@ def _encoding(config: dict[str, Any]) -> str | None:
                 code_page, f"cp{code_page}" if code_page.isdecimal() else code_page)
 
 
+def csv_input_options(config):
+    options = {}
+    quotes = _option(config, "IgnoreQuotes", "False").strip().casefold()
+    if quotes in {"true", "1"}:
+        options["quoting"] = csv.QUOTE_NONE
+    elif quotes == "singlequotes":
+        options["quotechar"] = "'"
+    if _option(config, "IgnoreErrors", "False").strip().casefold() in {"true", "1"}:
+        options["on_bad_lines"] = "warn"
+    return options
+
+
 def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.DataFrame:
     options = {"dtype": str} if text_fields else {}
     return read_csv_input(
@@ -111,6 +124,7 @@ def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.Da
         nrows=_record_limit(config),
         encoding=_encoding(config),
         header=0 if _header_row(config) else None,
+        **csv_input_options(config),
         **options,
     )
 

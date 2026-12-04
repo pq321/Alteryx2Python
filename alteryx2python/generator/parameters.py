@@ -15,6 +15,7 @@ from alteryx2python.runtime.app_config import (
     FILE_QUESTIONS, _action_destination, _destination, _file_action_tool, _serialize, _wired_questions,
     action_uses_file_exists, missing_question_defaults, prepare_workflow, question_manifest,
 )
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 
 
 @dataclass(frozen=True)
@@ -242,6 +243,7 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
             ):
                 raise UnsupportedLowering("Conditional/formula/raw-XML Actions require a structural parameter template")
     expressions, specs, bindings = {}, [], []
+    excel_output_paths = {}
     actual = prepared.metadata.get('answers', {})
     for question in questions:
         if dynamic_questions is not None and question.name not in dynamic_questions:
@@ -309,8 +311,11 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
                 elif node.tool_type in {'DbFileInput', 'DbFileOutput'} and path == ('file',):
                     base_path, marker, selector = str(base).partition('|||')
                     changed_path, changed_marker, changed_selector = str(changed).partition('|||')
+                    excel_output = (
+                        node.tool_type == 'DbFileOutput' and PureWindowsPath(base_path).suffix.lower() in EXCEL_SUFFIXES
+                    )
                     workbook_only = (
-                        node.tool_type == 'DbFileInput' and marker == changed_marker == '|||'
+                        (node.tool_type == 'DbFileInput' or excel_output) and marker == changed_marker == '|||'
                         and selector == changed_selector and (absent or base_path == str(value))
                         and changed_path == str(alternate)
                     )
@@ -324,6 +329,11 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
                             raise UnsupportedLowering('Date output Action requires a single date placeholder')
                         binding.update(prefix=before_date, suffix=after_date)
                     bindings.append(binding)
+                    if excel_output:
+                        # Keep the saved worksheet and range as the writer's defaults.
+                        original = root.findtext(f".//Node[@ToolID='{node_id}']/Properties/Configuration/File", "")
+                        if saved_selector := original.partition('|||')[2]:
+                            excel_output_paths[node_id] = f'{base_path}|||{saved_selector}'
                 elif node.tool_type == 'DynamicInput' and path == ('input_configuration', 'file'):
                     if (not absent and base != value) or changed != alternate:
                         raise UnsupportedLowering(f'DynamicInput #{node_id} needs a complete template path binding')
@@ -368,6 +378,9 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
         seen.add(key)
     if bind_for_package:
         prepared = bound
+    for node in prepared.nodes:
+        if path := excel_output_paths.get(node.node_id):
+            node.config.get('normalized', node.config)['file'] = path
     prepared.metadata['parameter_bindings'] = bindings
     for binding in bindings:
         if binding['kind'] == 'disabled':

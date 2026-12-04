@@ -11,10 +11,15 @@ from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import read_csv_input
-from alteryx2python.tools.dbfileinput import _delimiter, _encoding, _header_row, _import_line, _record_limit, read_excel_selection
+from alteryx2python.tools.dbfileinput import (
+    _delimiter, _encoding, _header_row, _import_line, _option, _record_limit,
+    csv_input_options, input_file_options, read_excel_selection,
+)
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename
 
 
 READ_LIST_ACTIONS = {"Path", "Prefix", "Suffix", "FileName"}
+DELIMITED_TEMPLATE_SUFFIXES = {".csv", ".txt", ".tsv"}
 
 
 def read_list_options(config):
@@ -24,25 +29,27 @@ def read_list_options(config):
     template = config.get("input_configuration", {})
     reference = template.get("file", "")
     suffix = Path(reference.partition("|||")[0]).suffix.lower()
-    if suffix not in {".csv", ".xlsx"}:
+    if suffix not in DELIMITED_TEMPLATE_SUFFIXES and suffix not in EXCEL_SUFFIXES:
         raise NotImplementedError(f"Dynamic Input template format is unsupported: {suffix or 'unspecified'}")
-    if suffix == ".xlsx" and action != "Path" and not reference.partition("|||")[2]:
+    if suffix in EXCEL_SUFFIXES and action != "Path" and not reference.partition("|||")[2]:
         raise NotImplementedError("Dynamic Input workbook name actions require a saved worksheet selector")
-    attributes = template.get("file_attributes", {})
-    if attributes.get("OutputFileName") not in {None, "", "None"}:
-        raise NotImplementedError("Dynamic Input template uses an unsupported filename output field")
+    filename_mode, _ = input_file_options(template)
     field = config.get("read_list_field")
     if not field:
         raise ValueError("Dynamic Input requires a ReadList_Field")
     behaviour = (config.get("error_behaviour") or "Error").strip().lower()
     if behaviour not in {"error", "warning"}:
         raise NotImplementedError(f"Unsupported Dynamic Input ErrorBehaviour: {behaviour!r}")
-    return field, reference, behaviour, {
+    options = {
         "header": 0 if _header_row(template) else None,
         "skiprows": max(_import_line(template) - 1, 0),
         "nrows": _record_limit(template),
-        **({"delimiter": _delimiter(template), "encoding": _encoding(template)} if suffix == ".csv" else {}),
+        "filename_mode": filename_mode,
     }
+    if suffix in DELIMITED_TEMPLATE_SUFFIXES:
+        delimiter = "\t" if suffix == ".tsv" and not _option(template, "Delimeter") else _delimiter(template)
+        options.update(delimiter=delimiter, encoding=_encoding(template), **csv_input_options(template))
+    return field, reference, behaviour, options
 
 
 def dynamic_source_reference(value, template, action):
@@ -50,7 +57,7 @@ def dynamic_source_reference(value, template, action):
         return value
     filename, separator, sheet = template.partition("|||")
     path = Path(filename)
-    workbook = path.suffix.lower() == ".xlsx"
+    workbook = path.suffix.lower() in EXCEL_SUFFIXES
     name = sheet.strip("'\x60") if workbook else path.stem
     if action == "Prefix":
         name = value + name
@@ -65,10 +72,13 @@ def dynamic_source_reference(value, template, action):
 
 def read_file_list(
     frame, field, template, read_options, input_dir, behaviour="error", on_warning=None, *,
-    action="Path", path_aliases=None, schema_reference=None,
+    action="Path", path_aliases=None, schema_reference=None, filename_mode="none",
 ):
     template_path, _, template_sheet = template.partition("|||")
     suffix = Path(template_path).suffix.lower()
+    workbook = suffix in EXCEL_SUFFIXES
+    read_options = dict(read_options)
+    filename_mode = read_options.pop("filename_mode", filename_mode)
     if field not in frame:
         raise KeyError(f"Dynamic Input path field is missing: {field!r}")
     frames = []
@@ -76,19 +86,21 @@ def read_file_list(
         if not isinstance(reference, str) or not reference.strip():
             raise ValueError(f"Dynamic Input path in {field!r} must be nonempty text")
         filename, _, sheet = reference.partition("|||")
-        path = Path(input_dir) / filename
+        source = Path(input_dir) / filename
+        path = source
         if path_aliases:
             path = Path(path_aliases.get(str(path.resolve()), path))
         if path.suffix.lower() != suffix:
             raise ValueError(f"Dynamic Input expected {suffix} files, got {path.name!r}")
-        if suffix == ".csv":
+        if not workbook:
             if sheet or template_sheet:
-                raise NotImplementedError("CSV Dynamic Input does not support sheet selectors")
-            return read_csv_input(path, **options)
-        data = read_excel_selection(path, sheet or template_sheet, allow_bare=True, **options)
-        if options["header"] is None:
-            data.columns = [f"F{index}" for index in range(1, len(data.columns) + 1)]
-        return data
+                raise NotImplementedError("Delimited Dynamic Input does not support sheet selectors")
+            data = read_csv_input(path, **options)
+        else:
+            data = read_excel_selection(path, sheet or template_sheet, allow_bare=True, **options)
+            if options["header"] is None:
+                data.columns = [f"F{index}" for index in range(1, len(data.columns) + 1)]
+        return add_input_filename(data, source, filename_mode)
 
     paths = frame[field].tolist()
     valid_paths = {value for value in paths if isinstance(value, str) and value.strip()}
@@ -100,7 +112,7 @@ def read_file_list(
         references.append(None)
     try:
         # A header-only Excel parse can drop trailing blank headers whose columns contain data.
-        schema_options = read_options if suffix == ".xlsx" else {**read_options, "nrows": 0}
+        schema_options = read_options if workbook else {**read_options, "nrows": 0}
         expected_columns = list(read_one(schema_reference or template, schema_options).columns) if references else None
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         # A portable workflow can still use a complete source path when its saved template is unavailable.

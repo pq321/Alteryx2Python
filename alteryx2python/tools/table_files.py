@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-EXCEL_SUFFIXES = frozenset({".xlsx", ".xlsm"})
+EXCEL_SUFFIXES = (".xlsx", ".xlsm")
 FILE_FORMATS = {
     "0": "csv", "6": "excel", "8": "excel", "19": "yxdb", "25": "excel",
     "54": "json", "56": "excel", "59": "parquet",

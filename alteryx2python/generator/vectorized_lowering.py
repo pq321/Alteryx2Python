@@ -535,17 +535,22 @@ def try_lower_vectorized(
                     )
                 return LoweredExpr(f'(("" if pd.isna({a0.code}) else str({a0.code})).replace({pat_arg.code}, {rep_arg.code}))', is_series=False, kind="string", imports=imps)
 
-            if fn == "CONTAINS" and len(args) in {2, 3} and not args[1].is_series:
-                a0, sub_arg = args[0], args[1]
+            if (fn == "CONTAINS" and len(args) in {2, 3}
+                    and isinstance(node.args[1], LiteralExpression) and isinstance(node.args[1].value, str)):
+                a0 = args[0]
                 case_ins = True
                 if len(args) == 3 and isinstance(node.args[2], LiteralExpression):
                     case_ins = bool(node.args[2].value)
                 elif len(args) == 3:
                     return None
                 if a0.is_series:
-                    base = a0.code if a0.kind == "string" else f'{a0.code}.astype("string")'
+                    base = f'{a0.code}.astype("string")'
+                    target = node.args[1].value
+                    if case_ins:
+                        base += ".str.casefold()"
+                        target = target.casefold()
                     return LoweredExpr(
-                        f"{base}.str.contains({sub_arg.code}, case={not case_ins!r}, regex=False, na=False)",
+                        f"{base}.str.contains({target!r}, regex=False, na=False)",
                         is_series=True,
                         kind="bool",
                         imports=imps,

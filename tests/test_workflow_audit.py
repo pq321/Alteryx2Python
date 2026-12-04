@@ -156,7 +156,6 @@ def test_audit_reports_unsupported_format_and_unimplemented_options(tmp_path):
     }
     assert csv_issues == {
         'HeaderRow': ('unsupported_format_option_value', 'static_only'),
-        'IgnoreErrors': ('unimplemented_format_option', 'static_only'),
         'FutureOption': ('unimplemented_format_option', 'unresolved'),
     }
 
@@ -182,12 +181,12 @@ def test_audit_selects_native_engine_boundaries(tmp_path, engine):
 def test_audit_reads_expression_registry_and_explicit_boundaries(tmp_path):
     builder = WorkflowBuilder()
     node = builder.add_formula([
-        ('a', 'Int32', '4', 'SmartRound([x])'),
+        ('a', 'Int32', '4', 'ConvertToCodePage([x], 65001)'),
         ('b', 'Double', '8', '1 / 0'),
         ('c', 'Double', '8', 'Abs([x])'),
     ])
     issues = {item['field']: item for item in _audit_inventory(builder, tmp_path)
               if item['node_id'] == str(node)}
-    assert issues['formula_fields[0].expression']['native_only_functions'] == ['SMARTROUND']
+    assert issues['formula_fields[0].expression']['native_only_functions'] == ['CONVERTTOCODEPAGE']
     assert issues['formula_fields[1].expression']['boundary'] == 'known_runtime_error_boundary'
     assert 'formula_fields[2].expression' not in issues

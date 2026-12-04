@@ -118,23 +118,23 @@ def test_standalone_unc_cache_refreshes_in_new_directory(tmp_path, monkeypatch):
 def test_node_normalization_failure_does_not_hide_later_findings(tmp_path):
     builder, _ = _builder()
     invalid = builder._node('Filter', '<Mode>Simple</Mode><Simple><Operator>=</Operator></Simple>', (0, 0))
-    datetime = builder._node('DateTime', '<Format>yyyy-MM-ddTHH:mm:ss</Format>', (0, 0))
+    datetime = builder._node('DateTime', '<Format>UnsupportedPattern</Format>', (0, 0))
     source = tmp_path / 'malformed-configuration.yxmd'
     source.write_text(builder.render(), encoding='utf-8')
     rows, _ = portfolio.scan_portfolio([source], jobs=1)
     primary, *additional = rows[0]['blockers']
     assert primary['node_id'] == str(invalid) and 'Simple Filter requires' in primary['message']
     assert f'<Node ToolID="{invalid}">' in primary['xml_snippet']
-    assert any(item['node_id'] == str(datetime) and 'yyyy-MM-ddTHH:mm:ss' in item['message'] for item in additional)
+    assert any(item['node_id'] == str(datetime) and 'UnsupportedPattern' in item['message'] for item in additional)
 
 
 def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_private(tmp_path, capsys):
     builder, source = _builder()
     saved_input = builder._node('DbFileInput', '<File FileFormat="0">saved.csv</File>', (0, 0))
     filter_id = builder._node('Filter', '<Mode>Simple</Mode><Simple><Field>Code</Field>'
-                              '<Operator>NotContains</Operator></Simple>', (0, 0))
+                              '<Operator>DateRange</Operator></Simple>', (0, 0))
     builder.connect(source, filter_id)
-    for pattern in ('yyyy-MM-ddTHH:mm:ss', 'UnsupportedPattern'):
+    for pattern in ('Quarter-YYYY', 'UnsupportedPattern'):
         datetime = builder._node('DateTime', f'<Format>{pattern}</Format><InputFieldName>Code</InputFieldName>', (0, 0))
         builder.connect(source, datetime)
     builder._node('DynamicInput', '<Mode>ReadList</Mode><ReadList_Type>Path</ReadList_Type>'
@@ -175,7 +175,7 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
     row, = _read_json(output / 'portfolio-scan.json')['rows']
     assert row['wave'] == 3
     diagnostics = '\n'.join(item['message'] for item in row['blockers'])
-    tokens = ('NotContains', 'yyyy-MM-ddTHH:mm:ss', 'UnsupportedPattern', 'template format is unsupported: .xls',
+    tokens = ('DateRange', 'Quarter-YYYY', 'UnsupportedPattern', 'template format is unsupported: .xls',
               'unknownbehaviour', '@ImportLine', 'Unsupported DbFileInput FileFormat: 23', 'PRIVATEFN', 'OTHERFN',
               'Support/Missing.yxmc', 'Macro has no output: SinkOnly.yxmc', 'Unsupported batch output mode: PrivateMode',
               'Alteryx.firstApi', 'Alteryx.secondApi', 'connected output anchor: Output', 'Desk.SecretTool',
@@ -188,7 +188,7 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
         assert f'{archive.name} :: {name}' in report
         assert row['local_cached_path'] in report
     summary = (output / 'blocker-summary.md').read_text(encoding='utf-8')
-    assert 'NotContains' in summary and 'FileFormat: 23' in summary and 'Missing/@value' in summary
+    assert 'DateRange' in summary and 'FileFormat: 23' in summary and 'Missing/@value' in summary
     details = (output / 'blocker-details.md').read_text(encoding='utf-8')
     assert '<File FileFormat="23">CONFIDENTIAL_SOURCE.txt</File>' in details
     assert raw_action in details

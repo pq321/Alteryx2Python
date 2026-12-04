@@ -342,6 +342,7 @@ def render_runner_py(
                     frame, field, template, options, input_dir, entry["behaviour"],
                     action=entry["action"], path_aliases=aliases,
                     schema_reference=entry.get("schema_reference"),
+                    filename_mode=entry.get("filename_mode", "none"),
                 )
         """).strip())
     if "file_exists" in operation_helpers:
@@ -1091,10 +1092,10 @@ def render_io_utils_py(
                 if entry.get("parameter_required") and not answer:
                     raise ValueError(f"Required input: {param_key}")
                 raw = str(answer or entry["path"])
-                if param_key and "parameter_prefix" in entry:
-                    value = config.get("parameters", {}).get(param_key)
-                    if value:
-                        raw = entry["parameter_prefix"] + str(value) + entry["parameter_suffix"]
+                if answer and "parameter_prefix" in entry:
+                    raw = entry["parameter_prefix"] + str(answer) + entry["parameter_suffix"]
+                if entry.get("format") == "excel":
+                    raw = raw.partition("|||")[0]
                 expected_suffix = entry.get("expected_suffix")
                 if param_key and expected_suffix and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Output file parameter {param_key!r} must have {expected_suffix} extension")
@@ -1124,7 +1125,7 @@ def render_io_utils_py(
     io_linker = SourceLinker()
     from alteryx2python.generator.native_io import read_json_table, read_xml_table
     from alteryx2python.tools.dbfileinput import read_csv_text_table, read_excel_table, read_input_files
-    from alteryx2python.tools.dbfileoutput import prepare_output_frame
+    from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
     from alteryx2python.tools.table_files import read_structured_file, write_structured_file
 
     from alteryx2python.tools.bloboutput import blob_output_destination, write_blob_rows
@@ -1184,6 +1185,7 @@ def render_io_utils_py(
         from alteryx2python.tools.dbfileoutput import write_xlsx
 
         excel_writer = io_linker.function(write_xlsx)
+        output_selection = io_linker.function(excel_output_selection)
     if io_linker.definitions:
         sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
 
@@ -1234,6 +1236,7 @@ def render_io_utils_py(
             '    path, encoding=entry.get("encoding") or None, delimiter=entry.get("delimiter", ","),\n'
             '    header=header, skiprows=skiprows, nrows=nrows,\n'
             '    field_length=entry["field_length"] if fmt == "csv" else None,\n'
+            '    **{key: entry[key] for key in ("quoting", "quotechar", "on_bad_lines") if key in entry},\n'
             ')'
         )
         if read_branches:
@@ -1425,15 +1428,18 @@ def render_io_utils_py(
     if has_excel_out:
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
-                '''
+                f'''
                 if fmt == "excel":
                     path = resolve_output_path(config, entry)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     sheet_name = str(entry.get("sheet_name") or "Sheet1")
+                    answer = config.get("parameters", {{}}).get(entry.get("parameter"))
+                    if answer and (selector := str(answer).partition("|||")[2]):
+                        sheet_name, _ = {output_selection}(selector)
                     has_header = bool(entry.get("has_header", True))
                     seed = entry.get("initial_workbook")
                     if seed:
-                        input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
+                        input_dir = Path(config.get("runtime", {{}}).get("input_dir") or PACKAGE_DIR)
                         seed = input_dir / seed
                     _write_excel(
                         path, out_df, sheet_name, header=has_header,

@@ -2,6 +2,15 @@
   "schema_version": 1,
   "designer_version": "2025.1.2.165",
   "configuration_domains": {
+    "DateTime": {
+      "Configuration/CustomFormat": {}
+    },
+    "Formula": {
+      "Configuration/FormulaFields/FormulaField/@enabled": {
+        "declared": ["true", "false"],
+        "confidence": "static_only"
+      }
+    },
     "JSONParse": {
       "Configuration/Mode": {
         "declared": ["SingleField", "MultiField", "Flatten", "Unnest"],
@@ -12,7 +21,7 @@
   },
   "file_options_implemented": {
     "csv": {
-      "input": ["CodePage", "Delimeter", "FieldLen", "FirstRowData", "HeaderRow", "ImportLine"],
+      "input": ["CodePage", "Delimeter", "FieldLen", "FirstRowData", "HeaderRow", "IgnoreErrors", "IgnoreQuotes", "ImportLine"],
       "output": ["CodePage", "Delimeter", "ForceQuotes", "HeaderRow", "LineEndStyle", "SuppressBlankFile", "WriteBOM"]
     },
     "excel": {

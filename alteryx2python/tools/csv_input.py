@@ -59,12 +59,19 @@ def input_field_names(labels, prefix):
     return names
 
 
+def _csv_rows(source, options):
+    return csv.reader(
+        source, delimiter=options["delimiter"], quoting=options.get("quoting", csv.QUOTE_MINIMAL),
+        quotechar=options.get("quotechar", '"'),
+    )
+
+
 def _csv_headers(source, options):
     start = options.get("skiprows") or 0
     lines = islice(source, start, None)
     for index, line in enumerate(lines, start):
         if line.strip():
-            labels = next(csv.reader(chain((line,), lines), delimiter=options.get("delimiter", ",")))
+            labels = next(_csv_rows(chain((line,), lines), options))
             return input_field_names([label.replace("\t", " ") for label in labels], "Field_"), index
     return [], start
 
@@ -136,7 +143,7 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
             options["skiprows"] = header_line
     else:
         lines = islice(StringIO(data, newline=""), options.get("skiprows") or 0, None)
-        rows = csv.reader(lines, delimiter=delimiter)
+        rows = _csv_rows(lines, options)
         first = next(rows, None)
         has_lines = first is not None
         if not first:
@@ -147,7 +154,9 @@ def _parse_delimited_file(path, encoding, options, *, text_fields=False):
             options.setdefault("names", [0])
         elif first and (schema_only or options.get("skip_blank_lines") is False):
             options.setdefault("names", list(range(len(first))))
-    data, token = protect_quoted_empty_fields(data, delimiter)
+    token = None
+    if options.get("quoting") != csv.QUOTE_NONE and options.get("quotechar", '"') == '"':
+        data, token = protect_quoted_empty_fields(data, delimiter)
     try:
         frame = pd.read_csv(StringIO(data, newline=""), **options)
     except pd.errors.EmptyDataError:

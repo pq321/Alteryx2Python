@@ -22,17 +22,27 @@ FORMAT_MAP = {
 
 
 def datetime_tool_format(format_name: str) -> str:
+    format_name = (format_name or "").strip()
+    if not format_name:
+        return "%Y-%m-%d %H:%M:%S"
     if format_name in FORMAT_MAP:
         return FORMAT_MAP[format_name]
     if format_name.startswith("%"):
         return format_name
     tokens = {
-        "yyyy": "%Y", "yy": "%y", "Month": "%B", "Mon": "%b", "MM": "%m",
+        "yyyy": "%Y", "yy": "%y", "Month": "%B", "Mon": "%b",
+        "mmmm": "%B", "MMMM": "%B", "mmm": "%b", "MMM": "%b", "MM": "%m",
         "day": "%A", "dy": "%a", "dd": "%d", "HH": "%H", "hh": "%H",
-        "mm": "%M", "ss": "%S",
+        "mm": "%m", "ss": "%S",
     }
-    pattern = re.sub("|".join(tokens), lambda match: tokens[match[0]], format_name)
-    if not re.fullmatch(r"(?:%[a-zA-Z]|[^a-zA-Z%])+", pattern):
+
+    def directive(match):
+        if match[0] == "mm" and (format_name[:match.start()].endswith(":") or format_name[match.end():].startswith(":ss")):
+            return "%M"
+        return tokens[match[0]]
+
+    pattern = re.sub("|".join(tokens), directive, format_name)
+    if not re.fullmatch(r"(?:%[a-zA-Z]|[^a-zA-Z%]|[TZ])+", pattern):
         raise ValueError(f"Unsupported DateTime format: {format_name}")
     return pattern
 

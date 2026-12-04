@@ -244,7 +244,8 @@ def _expression_evidence(root: Path):
 
 def expression_contract_issue(tokens, calls, missing, engine: str, root: Path):
     exceptions, registry = _expression_evidence(root)
-    if entry := exceptions.get(tuple(tokens)):
+    entry = exceptions.get(tuple(tokens))
+    if entry and (entry["status"] != "unimplemented" or missing):
         return {"code": "expression_contract_boundary", "case": entry["case"],
                 "boundary": entry["status"], "contract": "expression_semantics"}
     native = registry[engine]

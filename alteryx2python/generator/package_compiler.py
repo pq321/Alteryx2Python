@@ -89,6 +89,11 @@ def _field_name(value: str) -> str:
     return _ident(re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value))
 
 
+def _stage_docstring(summary: str) -> list[str]:
+    clean = " ".join(summary.splitlines()).strip()
+    return [repr(f"{clean}.")] if clean else []
+
+
 def _annotation_name(node: NodeIR) -> str:
     ann = node.metadata.get("annotation", {}).get("Name", "")
     if isinstance(ann, dict):
@@ -2344,12 +2349,7 @@ class _SubgraphEmitter:
             sig_parts.extend(kw_args)
         ret_ann = "pd.DataFrame" if len(op.output_vars) == 1 else ("tuple[" + ", ".join("pd.DataFrame" for _ in op.output_vars) + "]" if op.output_vars else "None")
         header = f"def {op.func_name}({', '.join(sig_parts)}) -> {ret_ann}:"
-        doc_lines: list[str] = []
-        if op.audit_summary:
-            clean_doc = " ".join(op.audit_summary.splitlines()).replace("\\", "\\\\").replace('"""', "'''").strip()
-            if clean_doc:
-                doc_lines.append(f'"""{clean_doc}."""')
-        body = textwrap.indent("\n".join([*doc_lines, *op.body_lines]), "    ")
+        body = textwrap.indent("\n".join([*_stage_docstring(op.audit_summary), *(op.body_lines or ["pass"])]), "    ")
         return f"{header}\n{body}"
 
     def _render_fused_stage(self, group: list[_CompiledOp]) -> tuple[str, str, _CompiledOp]:
@@ -2420,12 +2420,7 @@ class _SubgraphEmitter:
         fused_tools = "->".join(g.tool_type for g in group)
         fused_ids = ",".join(str(g.source_tool_id or g.node_id) for g in group)
         fused_summary = " -> ".join(g.audit_summary for g in group if g.audit_summary)
-        doc_lines: list[str] = []
-        if fused_summary:
-            clean_doc = " ".join(fused_summary.splitlines()).replace("\\", "\\\\").replace('"""', "'''").strip()
-            if clean_doc:
-                doc_lines.append(f'"""{clean_doc}."""')
-        code = f"{header}\n" + textwrap.indent("\n".join([*doc_lines, *body_lines]), "    ")
+        code = f"{header}\n" + textwrap.indent("\n".join([*_stage_docstring(fused_summary), *body_lines]), "    ")
         combined = _CompiledOp(
             node_id=last.node_id,
             source_tool_id=last.source_tool_id,
@@ -2676,7 +2671,14 @@ class ModularPackageGenerator:
         for rel_path, content in files.items():
             if not rel_path.endswith(".py"):
                 continue
-            parsed = ast.parse(content, filename=rel_path)
+            try:
+                parsed = ast.parse(content, filename=rel_path)
+            except SyntaxError as err:
+                source_line = err.text.rstrip("\r\n") if err.text else ""
+                message = f"{rel_path}, line {err.lineno}: {err.msg}"
+                if source_line:
+                    message += f"\n{source_line}"
+                raise SyntaxError(message, (rel_path, err.lineno, err.offset, err.text)) from err
             for item in ast.walk(parsed):
                 mods = (
                     [item.module or ""]
