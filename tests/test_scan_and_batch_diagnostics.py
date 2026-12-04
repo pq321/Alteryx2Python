@@ -183,7 +183,7 @@ def test_size_diagnostics_include_member_observed_bytes_and_limit(tmp_path):
             archive_member = entry["source"].endswith(".yxzp")
             label = "Archive member 'apps/large.yxwz'" if archive_member else "Workflow definition 'large.yxwz'"
             assert oversized["message"] == (
-                f"{label} is {size:,} bytes, exceeding the 33,554,432-byte (32 MiB) workflow definition limit"
+                f"{label} is {size:,} bytes, exceeding the {MAX_XML_BYTES:,}-byte ({MAX_XML_BYTES // 1024**2} MiB) workflow definition limit"
             )
             assert oversized["stage"] == ("archive_extract" if archive_member else "parse")
             assert oversized["category"] == "archive_limit_or_asset"
