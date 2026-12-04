@@ -312,6 +312,8 @@ def render_runner_py(
     imports = ["from functools import partial"] if spec.operations or "file_exists" in operation_helpers else []
     if imports:
         imports.append("from pathlib import Path")
+    if "command" in operation_helpers:
+        imports.extend(["import tempfile", "from contextlib import nullcontext"])
     relative = ["from .audit_utils import create_audit_logger", "from .pipeline import _transform",
                 "from .adapters.base import IOAdapter, RuntimeConfig",
                 "from .adapters.databricks import DatabricksAdapter",
@@ -382,20 +384,28 @@ def render_runner_py(
                 if not Path(program).is_absolute() and (input_dir / program).is_file():
                     program = str((input_dir / program).resolve())
                 isolated = runtime.get("command_working_dir")
-                work_dir = Path(isolated) if isolated else input_dir / entry["working_dir"]
+                mounted = bool(runtime.get("fallback_to_input_dir"))
+                scratch = mounted and not isolated
                 source_file = entry["input_file"]
                 result_file = entry["output_file"]
-                if not isolated:
+                if not isolated and not mounted:
                     source_file = str(input_dir.resolve() / source_file) if source_file else ""
                     result_file = str(input_dir.resolve() / result_file) if result_file else ""
                 kind = entry.get("write_source_kind")
                 limit = entry.get("write_source_limit", -1)
                 write_options = (kind, None if limit == -1 else limit, entry["write_source_arguments"]) if kind else None
-                return {operation_helpers['command']}(
-                    program, entry["arguments"], work_dir, frame, source_file,
-                    result_file, runtime.get("allowed_commands"),
-                    write_source_options=write_options, isolate_write_source=bool(isolated),
-                )
+                if scratch:
+                    directory = tempfile.TemporaryDirectory(prefix="a2p-cmd-")
+                else:
+                    directory = nullcontext(Path(isolated) if isolated else input_dir / entry["working_dir"])
+                with directory as work_dir:
+                    return {operation_helpers['command']}(
+                        program, entry["arguments"], Path(work_dir), frame, source_file,
+                        result_file, runtime.get("allowed_commands"),
+                        timeout=runtime.get("command_timeout_seconds", 300 if mounted else 30),
+                        write_source_options=write_options, isolate_write_source=bool(isolated),
+                        skip_delays=bool(runtime.get("skip_delay_commands", False)), flatten_write_source=scratch,
+                    )
         """).strip())
 
     trace_arg = ", trace_hook=None" if debug_trace else ""

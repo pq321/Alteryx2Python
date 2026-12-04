@@ -592,6 +592,9 @@ AS_OF = ""                   # Optional fixed timestamp "YYYY-MM-DD HH:MM:SS"
 
 Both subdirectories are relative to `FILES_ROOT`. Enter `<workflow-slug>/input` without a `Files/` prefix. If the input is a read-only OneLake Shortcut, point `OUTPUT_SUBDIR` to a writable sibling folder.
 
+Set `runtime.command_timeout_seconds` in `config.fabric.yaml` to override the 300-second external RunCommand timeout. Use `null` for no timeout.
+Set `runtime.skip_delay_commands` to `true` to skip recognized RunCommand delays.
+
 **Passing Analytic App (`.yxwz`) answers in Fabric:**
 Set `RUN_PARAMS_JSON` using the Python parameter names from `config.fabric.yaml` → `parameters`:
 

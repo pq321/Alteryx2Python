@@ -483,7 +483,7 @@ def test_command_delay_classification(program, monkeypatch):
     assert command_delay_seconds(program, "/c timeout /t 20 /nobreak") == 20
     assert command_delay_seconds(program, "/c timeout /t 20 /nobreak & echo extra") is None
     assert command_delay_seconds(program, "/c timeout /t 20 /nobreak\n") is None
-    assert command_delay_seconds(r"C:\Other\cmd.exe", "/c timeout /t 20 /nobreak") is None
+    assert command_delay_seconds(r"C:\Other\custom.exe", "/c timeout /t 20 /nobreak") is None
 
 
 def test_run_command_long_delay_isolates_absolute_write_source(tmp_path, monkeypatch):

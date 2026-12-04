@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import math
 import mimetypes
 import os
 import re
@@ -322,17 +323,79 @@ def command_arguments(arguments):
         release(pointer)
 
 
-def command_delay_seconds(program, arguments):
-    program = str(program)
-    system_root = os.environ.get('SystemRoot')
-    is_system_cmd = system_root and PureWindowsPath(program) == PureWindowsPath(system_root, 'System32', 'cmd.exe')
-    if (program.casefold() not in {'cmd', 'cmd.exe'} and not is_system_cmd) or not isinstance(arguments, str):
+def _strip_delay_redirections(arguments):
+    return re.sub(r'(?:[ \t]+(?:[12]?>[ \t]*nul|2>&1)|>[ \t]*nul)+[ \t]*$', '',
+                  arguments, flags=re.IGNORECASE).strip(' \t')
+
+
+def command_delay_seconds(program, arguments) -> int | float | None:
+    if not isinstance(arguments, str) or re.search(r'[\r\n]', arguments):
         return None
-    match = re.fullmatch(
-        r'[ \t]*/c[ \t]+timeout(?:\.exe)?[ \t]+/t[ \t]+([0-9]{1,5})[ \t]+/nobreak[ \t]*',
-        arguments, re.IGNORECASE,
-    )
-    return int(match.group(1)) if match else None
+    program_base = PureWindowsPath(str(program).strip('"')).name.casefold()
+    arguments = _strip_delay_redirections(arguments)
+    wrapped = program_base in {'cmd', 'cmd.exe', '%comspec%'}
+    if wrapped:
+        match = re.fullmatch(r'(?:/[dsq][ \t]+)*/c[ \t]+(.+)', arguments, re.IGNORECASE)
+        if not match:
+            return None
+        inner = match[1]
+        if inner.startswith('"') and inner.endswith('"'):
+            inner = inner[1:-1]
+        inner = _strip_delay_redirections(inner)
+        tokens = inner.split(None, 1)
+        if len(tokens) != 2:
+            return None
+        program_base, arguments = tokens[0].casefold(), tokens[1]
+        if program_base not in {'timeout', 'timeout.exe', 'ping', 'ping.exe',
+                                'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe'}:
+            return None
+    if re.search(r'[&|;<>]', arguments):
+        return None
+
+    if program_base in {'timeout', 'timeout.exe'}:
+        flag = r'(?:/t[ \t]+)?' if wrapped else r'/t[ \t]+'
+        match = re.fullmatch(rf'{flag}([0-9]+)(?:[ \t]+/nobreak)?|/nobreak[ \t]+{flag}([0-9]+)',
+                             arguments, re.IGNORECASE)
+        return int(match[1] or match[2]) if match else None
+
+    if program_base in {'ping', 'ping.exe'}:
+        loopback = r'(?:127\.0\.0\.1|localhost)'
+        wait = r'-w[ \t]+[0-9]+'
+        count = r'-n[ \t]+([0-9]+)'
+        match = re.fullmatch(
+            rf'(?:{wait}[ \t]+)?(?:{count}(?:[ \t]+{wait})?[ \t]+{loopback}|'
+            rf'{loopback}[ \t]+{count})(?:[ \t]+{wait})?', arguments, re.IGNORECASE,
+        )
+        return max(int(match[1] or match[2]) - 1, 0) if match else None
+
+    number = r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)'
+    divisor = 1
+    if program_base == 'sleep':
+        match = re.fullmatch(rf'({number})s?', arguments)
+        if not match:
+            return None
+        value = match[1]
+    elif program_base in {'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe'}:
+        flags = (r'(?:-noprofile|-noninteractive|-windowstyle[ \t]+(?:normal|minimized|maximized|hidden)|'
+                 r'-executionpolicy[ \t]+(?:allSigned|bypass|default|remoteSigned|restricted|undefined|unrestricted))')
+        prefix = re.match(rf'(?:{flags}[ \t]+)*(?:-(?:command|c)[ \t]+)?', arguments, re.IGNORECASE)
+        script = arguments[prefix.end():]
+        if script[:1] in {'"', "'"} and script.endswith(script[0]):
+            script = script[1:-1].strip(' \t')
+        match = re.fullmatch(rf'Start-Sleep[ \t]+(?:(-Seconds|-s|-Milliseconds|-m)[ \t]+)?({number})',
+                             script, re.IGNORECASE)
+        if not match:
+            return None
+        divisor = 1000 if (match[1] or '').casefold() in {'-milliseconds', '-m'} else 1
+        value = match[2]
+    else:
+        return None
+    if divisor == 1 and value.isdecimal():
+        return int(value)
+    seconds = float(value) / divisor
+    if math.isfinite(seconds):
+        return int(seconds) if seconds.is_integer() else seconds
+    return None
 
 
 def command_source_options(filename, options):
@@ -350,8 +413,9 @@ def command_source_options(filename, options):
 
 
 def run_checked_command(program, arguments, working_dir, input_frame, input_file, output_file, allowed_programs,
-                        timeout=30, *, write_source_options=None, isolate_write_source=False):
-    """Apply the subprocess timeout to external programs and elide isolated pure delays."""
+                        timeout=30, *, write_source_options=None, isolate_write_source=False, skip_delays=False,
+                        flatten_write_source=False):
+    """Execute allowed external programs and handle recognized pure delays in Python."""
     candidate = Path(working_dir) / program
     if not Path(program).is_absolute() and candidate.is_file():
         program = str(candidate.resolve())
@@ -370,8 +434,11 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
             raise KeyError('Run Command Write Source requires Input')
         location = input_file.partition('|||')[0]
         path = PureWindowsPath(location)
-        if seconds is not None and isolate_write_source and (path.anchor or '..' in path.parts):
+        flatten = flatten_write_source or (seconds is not None and isolate_write_source)
+        if flatten and (path.anchor or '..' in path.parts or (flatten_write_source and '\\' in location)):
             location = path.name
+            if location in {'', '..'}:
+                raise ValueError(f'Run Command Write Source requires a filename: {input_file}')
         destination = directory / location
         if write_source_options:
             file_kind, limit, options = write_source_options
@@ -385,7 +452,7 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
             ensure_output_directory(destination.parent)
             input_frame.to_csv(destination, index=False)
     if seconds is not None:
-        if seconds and not isolate_write_source:
+        if not (isolate_write_source or skip_delays):
             time.sleep(seconds)
     else:
         executable = None

@@ -16,6 +16,8 @@ from typing import Any
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from alteryx2python.tools.delivery import command_delay_seconds
+
 
 PLATFORMS = ("fabric", "databricks")
 FILES_ROOT = "/lakehouse/default/Files"
@@ -83,7 +85,13 @@ def _flat_filename(value: str, *, preserve_selector: bool = False) -> str:
     return filename + (separator + selector if preserve_selector else "")
 
 
-def _clean_platform_paths(config: dict[str, Any]) -> list[str]:
+def _operation_delay(entry: dict[str, Any]) -> int | float | None:
+    if entry.get("output_file"):
+        return None
+    return command_delay_seconds(entry.get("program_name", ""), entry.get("arguments", ""))
+
+
+def _clean_platform_paths(config: dict[str, Any], platform: str) -> list[str]:
     warnings = []
     inputs = config.get("inputs", {})
     outputs = config.get("outputs", {})
@@ -105,6 +113,28 @@ def _clean_platform_paths(config: dict[str, Any]) -> list[str]:
             options = entry.get("options")
             if isinstance(options, list) and options and isinstance(options[0], str) and options[0]:
                 options[0] = _flat_filename(options[0])
+        elif key.startswith("command_"):
+            for field in ("input_file", "output_file"):
+                if path := entry.get(field):
+                    entry[field] = _flat_filename(path)
+            if directory := entry.get("working_dir"):
+                if PureWindowsPath(directory).is_absolute() or PurePosixPath(directory).is_absolute():
+                    entry["working_dir"] = ""
+                    warnings.append(f"RunCommand `{key}` used `{directory}` as its working directory. "
+                                    "It now uses local scratch space by default.")
+            program = entry.get("program_name") or ""
+            executable = PureWindowsPath(program.strip('"').casefold())
+            windows_only = (
+                executable.drive or executable.suffix in {".bat", ".cmd", ".exe", ".ps1", ".vbs"}
+                or executable.name in {"cmd", "%comspec%", "powershell", "cscript", "wscript", "mshta"}
+            )
+            if windows_only and _operation_delay(entry) is None:
+                target = "Fabric Linux" if platform == "fabric" else "Databricks Linux"
+                alternatives = "Python, a Linux executable, or a Fabric Data Pipeline" if platform == "fabric" else (
+                    "Python, a Linux executable, or a Databricks job"
+                )
+                warnings.append(f"`{key}` invokes Windows-only command `{program}`, which cannot run on {target}. "
+                                f"Migrate this operation to {alternatives}.")
 
     bound_parameters = {
         entry["parameter"] for section in (inputs, outputs, operations)
@@ -189,11 +219,14 @@ def _write_required_inputs(
             filename = (entry.get("options") or [""])[0]
             source = f"uses `{filename}`" if filename else "takes its filename from incoming rows"
             operations.append(f"- `{key}` (BlobInput) {source}.")
+        elif key.startswith("command_") and (delay := _operation_delay(entry)) is not None:
+            operations.append(f"- `{key}` (RunCommand) uses a pure-Python delay of {delay}s. "
+                              "Set `runtime.skip_delay_commands: true` to skip the wait.")
 
     sections = [
         ("Upload to `input/`", uploads),
         ("Runtime-generated handoffs", handoffs),
-        ("Dynamic file operations", operations),
+        ("Operations", operations),
         ("Bundled TextInput references", [
             f"- `{(package / 'references' / path.name).as_posix()}` is bundled. Do not upload it to `input/`."
             for path in references
@@ -509,7 +542,7 @@ def onboard_package(
     }
     config = _json_object(package_dir / "config.yaml")
     config["profile"] = {"adapter": _ADAPTERS[platform], "options": options}
-    path_warnings = _clean_platform_paths(config)
+    path_warnings = _clean_platform_paths(config, platform)
     workflow_name = _workflow_name(package_dir)
     import_name = _import_name(package_name or workflow_name)
     package = Path("packages") / import_name
