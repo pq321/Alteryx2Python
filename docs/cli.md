@@ -70,15 +70,22 @@ packages. It extracts workflow and Macro definitions to temporary directories.
 The audit compiles the default configuration in memory without executing the
 workflow, reading table data, opening Designer or connecting to databases.
 Use repeatable `--macro-root` options to resolve shared Macro definitions.
+Use `--delivery-profile {html-draft-v1,html-smtp-v1,xlsx-table-v1}` to validate
+the intended delivery configuration. The scan never sends email or writes
+workflow outputs. Omitting the profile leaves a delivery-policy finding;
+implementation blockers are reported independently. Resume with the same
+profile (or omit it again); scans from before profile tracking need a new
+output directory.
 
 | Wave | Meaning |
 | --- | --- |
 | 1 | Pilot candidate. The target package compiles, has a final file output and carries no active static finding. Verify with Designer before batch acceptance. |
-| 2 | The target package compiles. Configuration, environment or delivery checks need review. |
-| 3 | Compilation is blocked or a workflow could not be scanned. |
+| 2 | No implementation blocker was found. Configuration, environment, delivery, or deferred compiler checks need review. |
+| 3 | An implementation blocker was found or a workflow could not be scanned. |
 
 `local-details.json` identifies individual workflows and includes diagnostic
-details. Keep it inside the company environment.
+details. Saved XML password values are redacted in diagnostics; keep local
+reports inside the company environment.
 `shareable-summary.json` and successful scan stdout contain aggregate counts,
 known tool names and fixed diagnostic categories. Unknown tool and Macro names
 are grouped together. The unlock curve estimates how many additional

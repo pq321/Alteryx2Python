@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import codecs
-from copy import copy, deepcopy
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 import re
@@ -11,17 +11,19 @@ import sys
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
+from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, decode_macro_caller_values
 from alteryx2python.audit_contracts import contract_root, expression_contract_issue, node_contract_issues
-from alteryx2python.diagnostics import attach_blocker_xml, compiler_blocker, inventory_finding
+from alteryx2python.diagnostics import (
+    attach_blocker_xml, compiler_blocker, inventory_finding, is_delivery_profile_requirement,
+)
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.parser import SUPPORTED_FUNCTIONS, parse_expression
 from alteryx2python.expressions.lexer import KEYWORDS, tokenize
-from alteryx2python.generator.macro_sources import ordered_macro_outputs, resolve_macro_path
+from alteryx2python.generator.macro_sources import resolve_macro_path
 from alteryx2python.input_bindings import portable_staging_bindings
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import (
-    INTERFACE, SUPPORTED_ACTION_TYPES, VALUE_ACTION_TYPES, _action_destination, _apply_dynamic_action,
-    _destination, _file_action_tool, _value, action_uses_file_exists, prepare_workflow, question_manifest,
+    INTERFACE, _value, bind_answers, prepare_workflow,
 )
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
@@ -91,8 +93,7 @@ def review_message(metadata):
     return replace(metadata, function=execute)
 
 
-def _event_checks(source_xml):
-    from copy import deepcopy
+def _event_checks(source_xml, *, validate_delivery=False, delivery_profile=None):
     from alteryx2python.workflow_events import workflow_events
 
     events = ET.fromstring(source_xml).find('./Properties/Events') if source_xml else None
@@ -109,7 +110,13 @@ def _event_checks(source_xml):
             yield {'code': 'unsupported_workflow_event', 'event_id': str(index), 'message': str(error)}
         else:
             if parsed:
-                yield {'code': 'event_not_run', 'event_id': str(index), 'when': parsed[0]['when']}
+                event = parsed[0]
+                yield {'code': 'event_not_run', 'event_id': str(index), 'when': event['when']}
+                if validate_delivery and event.get('kind') == 'email':
+                    config = {'from': event['sender'], 'to': event['recipient'], 'smtp_port': event['port'],
+                              'encryption': event['security'], 'dcm': event['dcm']}
+                    for finding in _delivery_findings('Email', config, delivery_profile):
+                        yield {**finding, 'tool_type': 'Email', 'event_id': str(index), 'xml_ref': ('Event', index)}
 
 
 def audit_events(workflow, context):
@@ -312,23 +319,8 @@ def _macro_pattern(workflow, node, reference):
         path = resolve_macro_path(reference, config.get('base_dir', Path(workflow.source_file).parent), embedded)
     except (OSError, RuntimeError, ValueError):
         path = None
-    sink_only = False
-    if path is not None:
-        try:
-            macro_xml = embedded.get(str(path))
-            root = ET.fromstring(macro_xml) if macro_xml is not None else ET.parse(path).getroot()
-        except (OSError, ET.ParseError, ValueError):
-            pass
-        else:
-            sink_only = not any(
-                settings.get('Plugin', '').split('.')[-1].casefold() == 'macrooutput'
-                or settings.get('EngineDllEntryPoint', '').casefold() == 'alteryxmacrooutput'
-                for child in root.iter('Node')
-                for settings in (*child.findall('GuiSettings'), *child.findall('EngineSettings'),
-                                 *child.findall('Properties/EngineSettings'))
-            )
     return {'node_id': node.node_id, 'basename': basename, 'kind': kind,
-            'resolved': path is not None, 'sink_only': sink_only}
+            'resolved': path is not None, 'sink_only': False}
 
 
 def collect_operational_patterns(workflow):
@@ -449,73 +441,49 @@ def _input_option_checks(config, family, selector):
         yield 'Excel selector', lambda: excel_selection_options(selector, {})
 
 
-def _io_findings(node, config, engine, contracts):
-    from alteryx2python.generator.native_io import target_table_format
-    from alteryx2python.tools.dbfileinput import _file_attribute
-    from alteryx2python.tools.dbfileoutput import delimited_output_options, excel_output_mode, xlsx_output_options
-    from alteryx2python.tools.dynamicinput import READ_LIST_ACTIONS, read_list_options
-    from alteryx2python.tools.table_files import EXCEL_SUFFIXES
+def _io_findings(node, config):
+    from alteryx2python.file_capabilities import resolve_file_capability
+    from alteryx2python.tools.dynamicinput import read_list_options
 
     tool = node.tool_type
-    if tool == 'DynamicInput':
-        template = config.get('input_configuration', {})
-        valid = {'mode': 'ReadList', 'read_list_type': 'Path', 'read_list_field': '__field__',
-                 'input_configuration': {'file': '__template__.csv'}}
-        action = config.get('read_list_type')
-        probes = (
-            {'mode': config.get('mode'), 'read_list_type': action},
-            {'read_list_type': action if action in READ_LIST_ACTIONS else 'Path',
-             'input_configuration': {'file': template.get('file', '')}},
-            {'input_configuration': {**valid['input_configuration'], 'file_attributes': template.get('file_attributes', {})}},
-            {'read_list_field': config.get('read_list_field')},
-            {'error_behaviour': config.get('error_behaviour')},
-        )
-        for probe in probes:
-            try:
-                read_list_options({**valid, **probe})
-            except (NotImplementedError, ValueError) as error:
-                yield {**compiler_blocker(error, 'config_extract', category='io_format_or_connector'),
-                       'code': 'dynamic_input_configuration'}
-        raw = node.config.get('raw', {}).get('InputConfiguration', {}).get('Configuration', {})
-        nested = replace(node, tool_type='DbFileInput', config={'raw': raw, 'normalized': template})
-        for issue in _io_findings(nested, template, engine, contracts):
-            if issue['code'] != 'missing_file_configuration':
-                yield issue
-        if contracts:
-            for issue in node_contract_issues(nested, engine, contracts):
-                if issue['code'] in {'unsupported_format_option_value', 'unimplemented_format_option',
-                                     'unsupported_engine_configuration', 'target_contract_boundary'}:
-                    yield issue
+    if tool not in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
         return
-    if tool not in {'DbFileInput', 'DbFileOutput'}:
+    if tool == 'DynamicInput':
+        # A broken template can hide independent ReadList settings from the first error.
+        reference = {'mode': 'ReadList', 'read_list_type': 'Path', 'read_list_field': '__field__',
+                     'input_configuration': {'file': 'template.csv'}}
+        messages = set()
+        for probe in (config, {**reference, 'error_behaviour': config.get('error_behaviour')}):
+            try:
+                read_list_options(probe)
+            except (NotImplementedError, ValueError) as error:
+                if str(error) not in messages:
+                    messages.add(str(error))
+                    yield {**compiler_blocker(error, 'config_extract', category='io_format_or_connector'),
+                           'code': 'dynamic_input_configuration'}
+        template = config.get('input_configuration', {})
+        spec = resolve_file_capability(tool, config)
+        yield from _file_input_option_findings(template, spec, tool)
         return
     path = str(config.get('file') or '')
     if not path:
         yield {'code': 'missing_file_configuration', 'detail': f'{tool} config requires file'}
-    elif path.casefold().startswith(('odbc:', 'oledb:', 'dcm:', 'oci:', 'aka:')):
+        return
+    if path.casefold().startswith(('odbc:', 'oledb:', 'dcm:', 'oci:', 'aka:')):
         yield {'code': 'database_connection_binding'}
-    filename, _, selector = path.partition('|||')
-    suffix = PureWindowsPath(filename).suffix.lower()
-    file_format = _file_attribute(config, 'FileFormat')
-    family = target_table_format(file_format, suffix)
-    if (not family and (file_format or suffix)) or (tool == 'DbFileOutput' and (
-        family == 'xml' or family == 'excel' and suffix not in EXCEL_SUFFIXES
-    )):
-        yield _static_finding('unsupported_file_format', value=file_format or suffix,
-                              detail=f'Unsupported {tool} FileFormat: {file_format or suffix}',
+        return
+    spec = resolve_file_capability(tool, config)
+    if not spec.supported:
+        yield _static_finding(spec.reason_code, detail=spec.reason_detail, category='io_format_or_connector',
+                              stage='config_extract', value=spec.format_id or spec.suffix,
                               field='Configuration/File/@FileFormat')
-    checks = []
+        return
     if tool == 'DbFileInput':
-        checks = _input_option_checks(config, family, selector)
-    elif family == 'csv':
-        checks = [('CodePage', lambda: codecs.lookup(delimited_output_options(config)[3]))]
-    elif family == 'excel':
-        checks = [('OutputOption', lambda: excel_output_mode(config)),
-                  ('Excel options', lambda: xlsx_output_options({**config, 'format_specific_options': {
-                      key: val for key, val in (config.get('format_specific_options') or {}).items()
-                      if key != 'OutputOption'
-                  }}, selector))]
-    for field, check in checks:
+        yield from _file_input_option_findings(config, spec, tool)
+
+
+def _file_input_option_findings(config, spec, tool):
+    for field, check in _input_option_checks(config, spec.format_name, spec.selector or ''):
         try:
             check()
         except (LookupError, NotImplementedError, ValueError) as error:
@@ -525,75 +493,80 @@ def _io_findings(node, config, engine, contracts):
 
 
 def _python_tool_issues(workflow, node, config):
-    from alteryx2python.generator.python_tool import lower_python_script, output_anchor, saved_python_script
+    from alteryx2python.generator.python_tool import (
+        inspect_python_output_ports, lower_python_script, matching_python_output_anchors, saved_python_script,
+    )
     from alteryx2python.generator.source_linker import SourceLinker, UnsupportedLowering
     from alteryx2python.runtime.variables import workflow_variables
 
     try:
-        constants = workflow_variables(workflow)
-    except ValueError:
-        constants = {}
-    inputs = {edge.target_anchor: f'_input_{index}' for index, edge in enumerate(workflow.edges)
-              if edge.target_node_id == node.node_id}
-    script = ''
-    try:
         script = saved_python_script(config)
-        _, outputs = lower_python_script(script, inputs, constants, SourceLinker())
+        ports = inspect_python_output_ports(script)
     except UnsupportedLowering as error:
-        failure = compiler_blocker(error, 'lower', category='python_tool')
-        yield {**failure, 'code': 'python_tool'}
-        try:
-            tree = ast.parse(script)
-        except SyntaxError:
-            return
-        imports = [item for item in ast.walk(tree) if isinstance(item, ast.ImportFrom) and item.module == 'ayx']
-        aliases = {'Alteryx', *(name.asname or name.name for item in imports for name in item.names if name.name == 'Alteryx')}
-        outputs = set()
-        seen = {failure['message']}
-        for call in ast.walk(tree):
-            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                    and isinstance(call.func.value, ast.Name) and call.func.value.id in aliases):
-                continue
-            try:
-                probe = '\n'.join(ast.unparse(item) for item in (*imports, call))
-                lower_python_script(probe, inputs, constants, SourceLinker())
-                if call.func.attr == 'write' and isinstance(call.args[1], ast.Constant):
-                    outputs.add(output_anchor(call.args[1].value))
-            except UnsupportedLowering as call_error:
-                if str(call_error) not in seen:
-                    seen.add(str(call_error))
-                    yield {**compiler_blocker(call_error, 'lower', category='python_tool'), 'code': 'python_tool'}
+        yield {**compiler_blocker(error, 'lower', category='python_tool'), 'code': 'python_tool'}
+        return
+    for message in ports.diagnostics:
+        yield _static_finding('python_tool', detail=message)
+
     used = {edge.source_anchor for edge in workflow.edges if edge.source_node_id == node.node_id}
-    for anchor in sorted(used.difference(outputs)):
-        yield _static_finding('python_tool', detail=f'Python Tool does not write connected output anchor: {anchor}')
+    definite = matching_python_output_anchors(ports.written_ports, used)
+    conditional = matching_python_output_anchors(ports.conditional_written_ports, used - definite.keys())
+    for anchor in sorted(conditional):
+        yield _static_finding('python_output_conditional', detail=f'Python Tool conditionally writes connected output anchor: {anchor}')
+    if not ports.diagnostics:
+        for anchor in sorted(used - definite.keys() - conditional.keys()):
+            yield _static_finding('python_tool', detail=f'Python Tool does not write connected output anchor: {anchor}')
+        inputs = {edge.target_anchor: f'_input_{index}' for index, edge in enumerate(workflow.edges)
+                  if edge.target_node_id == node.node_id}
+        try:
+            constants = workflow_variables(workflow)
+        except ValueError:
+            constants = {}
+        try:
+            lower_python_script(script, inputs, constants, SourceLinker())
+        except UnsupportedLowering as error:
+            yield {**compiler_blocker(error, 'lower', category='python_tool'), 'code': 'python_tool'}
+            # Keep independent unmapped APIs without inferring any port writes from probes.
+            for api in dict.fromkeys(_python_api_patterns(config)):
+                if api.startswith('Alteryx.'):
+                    try:
+                        lower_python_script(f'{api}()', inputs, constants, SourceLinker())
+                    except UnsupportedLowering as call_error:
+                        if str(call_error).endswith(f'native mapping: {api}') and str(call_error) != str(error):
+                            yield {**compiler_blocker(call_error, 'lower', category='python_tool'), 'code': 'python_tool'}
+
+
+def _delivery_findings(tool, config, profile):
+    from alteryx2python.generator.config_extractor import validate_delivery_config
+    from alteryx2python.tools.delivery import PROFILE, XLSX_PROFILE
+
+    validation = validate_delivery_config(tool, config, profile)
+    if validation['requires_profile']:
+        # Only Render has a profile that the draft adapter may not support.
+        candidates = [PROFILE]
+        if tool == 'PortfolioComposerRender':
+            candidates = [candidate for candidate in (PROFILE, XLSX_PROFILE)
+                          if not validate_delivery_config(tool, config, candidate)['defects']]
+        yield _static_finding('delivery_profile_required', detail=f'{tool} requires a delivery profile',
+                              preflight_profiles=candidates)
+    for defect in validation['defects']:
+        yield _static_finding('delivery_configuration', detail=defect['detail'], reason_code=defect['code'])
 
 
 def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, app, delivery_profile):
     from alteryx2python.tools.datetime import datetime_tool_format
-    from alteryx2python.tools.delivery import PROFILE, SMTP_PROFILE, XLSX_PROFILE, html_render_filename, xlsx_render_options
 
     tool = node.tool_type
+    if tool in {'Email', 'PortfolioComposerRender'}:
+        yield from _delivery_findings(tool, config, delivery_profile)
+    if tool == 'JupyterCode':
+        yield from _python_tool_issues(workflow, node, config)
     if delivery_scan:
         if tool in {'RunCommand', 'Email', 'PortfolioComposerRender'}:
             yield {'code': 'side_effect_delivery'}
-        profiles = {'Email': {PROFILE, SMTP_PROFILE}, 'PortfolioComposerRender': {PROFILE, SMTP_PROFILE, XLSX_PROFILE}}
-        if tool in profiles and delivery_profile not in profiles[tool]:
-            yield _static_finding('delivery_profile_required', detail=f'{tool} requires a delivery profile')
-        if tool == 'PortfolioComposerRender' and delivery_profile in profiles[tool]:
-            validate = xlsx_render_options if delivery_profile == XLSX_PROFILE else html_render_filename
-            try:
-                validate(config)
-            except (ValueError, NotImplementedError) as error:
-                yield {**compiler_blocker(error, 'config_extract', category='delivery_policy'),
-                       'code': 'unsupported_format_option_value'}
-        if tool == 'Email' and config.get('unsupported_options'):
-            yield {'code': 'unsupported_configuration_value', 'category': 'delivery_policy', 'stage': 'config_extract',
-                   'detail': f"Email configuration needs a template: {config['unsupported_options']}"}
         if app and tool == 'DynamicInput':
             yield {'code': 'app_dynamic_input_preflight'}
-        if tool == 'JupyterCode':
-            yield from _python_tool_issues(workflow, node, config)
-        yield from _io_findings(node, config, engine, contracts)
+        yield from _io_findings(node, config)
     if tool == 'DateTime':
         try:
             datetime_tool_format(config.get('format', ''))
@@ -602,19 +575,28 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
                    'code': 'unsupported_datetime_format'}
     if tool == 'Filter' and (operator := config.get('unsupported_operator')):
         yield _static_finding('unsupported_filter_operator', detail=f'Unsupported Filter operator: {operator}')
-    if contracts:
+    if contracts and tool not in {'Email', 'PortfolioComposerRender'}:
         for issue in node_contract_issues(node, engine, contracts):
-            if not delivery_scan or issue['code'] != 'unsupported_file_format':
-                yield _static_finding(**issue, impact='execution')
+            if delivery_scan and tool in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
+                # Direction, format and options are checked by the compiler's providers.
+                if issue.get('field', '').endswith('/@FileFormat') or '/FormatSpecificOptions/' in issue.get('field', ''):
+                    continue
+            yield _static_finding(**issue, impact='execution')
 
 
-def _macro_output_findings(root, path):
+_MACRO_EFFECT_TOOLS = frozenset({'DbFileOutput', 'PortfolioComposerRender', 'Email', 'BlobOutput', 'RunCommand'})
+
+
+def _macro_output_findings(child, path, has_effects, output_connected):
     from alteryx2python.tools.macro_engine import normalize_batch_output_mode
 
-    if not ordered_macro_outputs(root) and not any(
-        'MacroOutput' in gui.get('Plugin', '') for gui in root.findall('.//Node/GuiSettings')
-    ):
-        yield _static_finding('macro_output_configuration', detail=f'Macro has no output: {path.name}')
+    if not any(node.tool_type == 'MacroOutput' for node in child.nodes):
+        if has_effects and not output_connected:
+            yield _static_finding('effect_only_macro', detail=f'Macro delivers side effects without an output anchor: {path.name}',
+                                  resolved_macro=str(path))
+        else:
+            yield _static_finding('macro_output_configuration', detail=f'Macro has no output: {path.name}')
+    root = ET.fromstring(child.source_xml)
     batch = root.find('./Properties/RuntimeProperties/BatchMacro')
     if batch is not None:
         mode = batch.findtext('OutputMode', 'AllSame')
@@ -622,138 +604,64 @@ def _macro_output_findings(root, path):
             yield _static_finding('macro_output_configuration', detail=f'Unsupported batch output mode: {mode}')
 
 
-def _probe_dynamic_destination(root, action, path):
-    # Exercise the native destination checks with a literal value on a copy of the target.
-    # Saved expressions can refer to files or questions, so evaluate only this literal.
-    probe_root = ET.Element('AlteryxDocument')
-    tool = path.partition('/')[0]
-    if tool.isdecimal() and (target := root.find(f".//Node[@ToolID='{tool}']")) is not None:
-        probe_root.append(deepcopy(target))
-    mapping = _value(action, 'Mapping')
-    probe = ET.Element('Action', ToolId=_value(action, 'ToolId'), Destination=path, Mapping=mapping,
-                       Mode=_value(action, 'Mode'), Expression='"Ascending"' if mapping == 'Update Sort Order' else '"True"')
-    _apply_dynamic_action(probe_root, probe, {})
+def _app_findings(workflow, root, by_id, source, answers, *, delivery_scan):
+    from alteryx2python.generator.action_bindings import lower_action_bindings
 
-
-def _action_destination_findings(root, action, mode, location):
-    path = _value(action, 'Destination')
-    if mode in VALUE_ACTION_TYPES:
-        path = _action_destination(root, action)
-    elif mode in {'UpdateInput', 'UpdateOutput'}:
-        path = f'{_file_action_tool(root, action, mode)}/File'
-    elif mode == 'UpdateSelect':
-        path = path or f"{_value(action, 'SelectTool')}/SelectFields"
-    elif mode not in {'Dynamic', 'UpdateFieldList', 'EditExpression', 'UpdateMap'} and not path:
+    try:
+        analysis = analyze_app_interface(root)
+    except Exception as error:
+        yield {**compiler_blocker(error, 'app_prepare', workflow=workflow, category='app_action_or_question'),
+               **source, 'code': 'app_configuration_failed'}
         return
-    if mode == 'DeleteTool' and path.isdecimal() and root.find(f".//Node[@ToolID='{path}']") is not None:
+    indices = {element: (tag, index) for tag in ('Action', 'Condition')
+               for index, element in enumerate(root.iter(tag))}
+    pending = list(reversed(analysis.actions))
+    reported = set()
+    while pending:
+        write = pending.pop()
+        if not isinstance(write, ActionWrite):
+            pending.extend(reversed((*write.true_writes, *write.false_writes)))
+        elif write.blocker:
+            reported.add(write.blocker)
+            code = 'unsupported_action_destination' if write.destination_error else 'unsupported_action_mode'
+            if write.destination_error and write.mode:
+                detail = f'{write.mode}: {write.blocker}'
+            else:
+                detail = write.blocker
+            yield {**source, **_static_finding(code, detail=detail),
+                   'node_id': write.action_id or None, 'tool_type': 'Action', 'mode': write.mode,
+                   'destination': _value(write.source, 'Destination') or None, 'xml_ref': indices[write.source]}
+    for message in analysis.blockers:
+        if message not in reported:
+            yield {**source, **_static_finding('app_configuration_failed', detail=message)}
+
+    if delivery_scan:
+        for question in analysis.questions:
+            if question.name in analysis.unused_questions and question.kind != 'ControlParam':
+                yield {**source, **_static_finding('unused_question', detail=f'Unused canvas question: {question.name}'),
+                       'node_id': question.node_id or None, 'tool_type': question.kind}
+        unbound = {q.node_id for q in analysis.questions if q.name in analysis.unsupported_questions}
+        for consumer in analysis.data_question_connections:
+            if consumer.source_id not in unbound:
+                continue
+            node = by_id.get(consumer.target_id)
+            metadata = TOOL_REGISTRY._registry.get(node.tool_type) if node is not None else None
+            if metadata is not None and metadata.execution_profile != 'unavailable':
+                yield {**source, **_static_finding('unsupported_question_consumer',
+                       detail=f'Unsupported Question consumer on tool #{node.node_id}: {node.tool_type}'),
+                       'node_id': node.node_id, 'tool_type': node.tool_type}
+    if analysis.blockers or not (analysis.actions or analysis.scoped_scalar_destinations):
         return
     try:
-        if mode == 'Dynamic':
-            _probe_dynamic_destination(root, action, path)
-            return
-        targets, attribute = _destination(root, path)
-        if mode == 'UpdateSelect' and (attribute or len(targets) != 1 or targets[0].tag != 'SelectFields'):
-            raise ValueError('UpdateSelect requires a SelectFields destination')
-        if mode == 'UpdateFieldList' and (attribute or any(not target.tag.endswith('Fields') for target in targets)):
-            raise ValueError('UpdateFieldList requires an explicit Fields destination')
-    except (KeyError, SyntaxError, ValueError, NotImplementedError) as error:
-        yield {**compiler_blocker(error, 'app_prepare', category='app_action_or_question'), **location,
-               'code': 'unsupported_action_destination', 'destination': location['destination'] or path,
-               'detail': f"Unsupported Action destination {location['destination'] or path!r}: {error}"}
-
-
-def _app_findings(root, by_id, source, engine, contracts, *, delivery_scan):
-    from alteryx2python.generator.parameters import _detour_condition
-
-    actions = root.find('./Properties/RuntimeProperties/Actions')
-    question_root = root.find('./Properties/RuntimeProperties/Questions')
-    if question_root is None:
-        question_root = root.find('Questions')
-    indices = {element: (tag, index) for tag in ('Action', 'Condition', 'Question')
-               for index, element in enumerate(root.iter(tag))}
-    questions = []
-    for element in question_root.iter() if question_root is not None and delivery_scan else ():
-        if element.tag != 'Question' and not _value(element, 'Name'):
-            continue
-        probe = ET.Element('AlteryxDocument')
-        isolated = copy(element)
-        isolated[:] = [child for child in element if child.tag not in {'Question', 'Questions'}]
-        ET.SubElement(probe, 'Questions').append(isolated)
-        try:
-            questions.extend((question, element) for question in question_manifest(probe))
-        except Exception as error:
-            yield {**compiler_blocker(error, 'app_prepare', category='app_action_or_question'), **source,
-                   'code': 'unbound_question', 'xml_ref': indices.get(element)}
-
-    by_question_id = {question.node_id: question.name for question, _ in questions if question.node_id}
-    bindings = {}
-    for connection in root.findall('./Connections/Connection'):
-        origin, target = connection.find('Origin'), connection.find('Destination')
-        if (origin is not None and target is not None and origin.get('Connection') == target.get('Connection') == 'Question'
-                and (name := by_question_id.get(origin.get('ToolID')))):
-            bindings.setdefault(target.get('ToolID'), set()).add(name)
-
-    used_questions = set()
-    deferred, detour_actions = set(), set()
-    for owner in actions.iter() if actions is not None else ():
-        if owner.tag not in {'Action', 'Condition'}:
-            continue
-        node_id = _value(owner, 'ToolId') or None
-        node = by_id.get(node_id)
-        location = {**source, 'node_id': node_id, 'tool_type': node.tool_type if node else owner.tag,
-                    'destination': _value(owner, 'Destination') or None, 'impact': 'execution',
-                    'xml_ref': indices[owner]}
-        mode = _value(owner, 'Type')
-        expression = _value(owner, 'Expression').strip().replace('{{INPUT}}', '[__action_input__]')
-        try:
-            if expression:
-                for issue in _formula_issues(expression, engine, contracts):
-                    yield {**location, **issue, 'field': 'RuntimeProperties/Actions/Expression'}
-            used_questions.update(bindings.get(node_id, ()))
-            used_questions.add(_value(owner, 'Variable'))
-            used_questions.update(question.name for question, _ in questions if f'[{question.name}]' in expression)
-            if delivery_scan and action_uses_file_exists(owner):
-                deferred.update(owner.iter())
-            if owner.tag == 'Condition':
-                if delivery_scan and owner not in deferred:
-                    routed = _detour_condition(root, owner, [question for question, _ in questions])
-                    if routed:
-                        detour_actions.update(routed)
-                    else:
-                        yield {**location, **_static_finding('unsupported_action_mode', mode='Condition',
-                               detail='Conditional Actions require a structural parameter template')}
-                continue
-            if mode not in SUPPORTED_ACTION_TYPES or (delivery_scan and mode == 'UpdateRawXml'):
-                yield {**location, **_static_finding('unsupported_action_mode', mode=mode,
-                       detail=f'Unsupported Action mode: {mode or "unspecified"}')}
-            if delivery_scan:
-                if (owner not in deferred and owner not in detour_actions and questions
-                        and (mode in {'Error', 'UpdateFieldList', 'EditExpression', 'UpdateMap', 'DeleteTool'}
-                             or mode == 'Dynamic' and '{{INPUT}}' in _value(owner, 'Expression')
-                             and _value(owner, 'Expression').strip() != '{{INPUT}}')):
-                    yield {**location, 'code': 'unsupported_action_mode', 'mode': mode,
-                           'detail': f'Action mode {mode} requires a structural parameter template'}
-                yield from _action_destination_findings(root, owner, mode, location)
-        except Exception as error:
-            yield {**compiler_blocker(error, 'app_prepare', category='app_action_or_question'), **location,
-                   'code': 'app_configuration_failed'}
-    if questions:
-        # A Question can bind directly inside a data configuration or workflow event.
-        text = ET.tostring(root.find('Nodes'), encoding='unicode') if root.find('Nodes') is not None else ''
-        events = root.find('./Properties/Events')
-        if events is not None:
-            text += ET.tostring(events, encoding='unicode')
-        references = set(re.findall(r'%Question\.([^%]+)%|\[Question\.([^\]]+)\]', text))
-        used_questions.update(first or second for first, second in references)
-        for question, element in questions:
-            if question.name not in used_questions and question.kind != 'ControlParam':
-                yield {**source, 'node_id': question.node_id or None, 'tool_type': question.kind,
-                       'xml_ref': indices.get(element), **_static_finding('unbound_question',
-                       detail=f'Question has no recognized editable action: {question.name}')}
+        _, actual = bind_answers(root, answers, native_value_targets=True, static=True, analysis=analysis)
+        lower_action_bindings(root, analysis, workflow, actual, {q.name for q in analysis.questions})
+    except Exception as error:
+        yield {**compiler_blocker(error, 'app_prepare', workflow=workflow, category='app_action_or_question'),
+               **source, 'code': 'app_configuration_failed'}
 
 
 def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=False, messages_exposed=False, *,
-               delivery_scan=False, app=False, macro_chain=(), delivery_profile=None):
+               delivery_scan=False, app=False, macro_chain=(), delivery_profile=None, answers=None, effects=None):
     by_id = {node.node_id: node for node in workflow.nodes}
     try:
         _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
@@ -762,6 +670,8 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
         yield {**compiler_blocker(error, 'inventory', workflow=workflow), 'code': 'audit_failed', 'active': not inactive}
     for node in workflow.nodes:
         config = node.config.get('normalized', node.config)
+        if effects is not None and node.tool_type in _MACRO_EFFECT_TOOLS:
+            effects.add(node.tool_type)
         location = {'source': workflow.source_file, 'macro_call_path': list(call_path), 'macro_chain': list(macro_chain),
                     'node_id': node.node_id, 'tool_type': node.tool_type, 'active': not inactive}
         try:
@@ -778,7 +688,8 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                 if isinstance(expression, str) and expression.strip():
                     for issue in _formula_issues(expression, engine, contracts):
                         yield {**location, **issue, 'field': field,
-                               'impact': 'diagnostic' if diagnostic_only else 'execution'}
+                               'impact': 'diagnostic' if diagnostic_only else 'execution',
+                               **({'category': None} if diagnostic_only and delivery_scan else {})}
         except Exception as error:
             yield {**compiler_blocker(error, 'inventory', workflow=workflow), **location, 'code': 'audit_failed'}
         if node.tool_type in INTERFACE:
@@ -812,13 +723,28 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                             yield {**issue, 'source': child.source_file, 'macro_chain': list(chain),
                                    'macro_call_path': [*call_path, node.node_id], 'active': location['active']}
                     child.metadata['embedded_macros'] = embedded
-                    if delivery_scan:
-                        for issue in _macro_output_findings(ET.fromstring(child.source_xml), path):
-                            yield {**call_site, **issue}
+                    from alteryx2python.generator.ir_optimizer import _extract_macro_caller_answers
+
+                    try:
+                        decoded = decode_macro_caller_values(_extract_macro_caller_answers(config), child)
+                    except ValueError as error:
+                        yield {**compiler_blocker(error, 'macro_resolve', category='macro_lowering'),
+                               **call_site, 'code': 'macro_caller_configuration'}
+                        child_answers = None
+                    else:
+                        child_answers = decoded.answers
                     exposed = messages_exposed or feeds_control_log(node, by_id, workflow.edges)
+                    child_effects = set()
                     findings = list(_inventory(child, engine, contracts, (*call_path, node.node_id), (*parents, path),
                                                not location['active'], exposed, delivery_scan=delivery_scan, app=app,
-                                               macro_chain=chain, delivery_profile=delivery_profile))
+                                               macro_chain=chain, delivery_profile=delivery_profile,
+                                               answers=child_answers, effects=child_effects))
+                    if effects is not None:
+                        effects.update(child_effects)
+                    if delivery_scan or child_effects:
+                        connected = any(edge.source_node_id == node.node_id for edge in workflow.edges)
+                        for issue in _macro_output_findings(child, path, bool(child_effects), connected):
+                            yield {**call_site, **issue}
                     if delivery_scan:
                         attach_blocker_xml(findings, xml, source=child.source_file)
                     yield from findings
@@ -834,16 +760,17 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
         root = ET.fromstring(workflow.source_xml)
         source = {'source': workflow.source_file, 'macro_call_path': list(call_path),
                   'macro_chain': list(macro_chain), 'active': not inactive}
-        for gap in _event_checks(workflow.source_xml):
-            if delivery_scan or gap['code'] == 'unsupported_workflow_event':
-                if delivery_scan and macro_chain:
+        for gap in _event_checks(workflow.source_xml, validate_delivery=True, delivery_profile=delivery_profile):
+            if delivery_scan or gap['code'] != 'event_not_run':
+                if delivery_scan and macro_chain and gap['code'] == 'event_not_run':
                     gap = {**gap, 'code': 'macro_workflow_event'}
                 yield {**gap, **source}
         record_limit = root.find('./Properties/GlobalRecordLimit')
         if record_limit is not None and record_limit.get('value', '').strip() not in {'', '0'}:
             yield {**source,
                    'code': 'unsupported_runtime_setting', 'field': 'GlobalRecordLimit', 'impact': 'execution'}
-        yield from _app_findings(root, by_id, source, engine, contracts, delivery_scan=delivery_scan)
+        if not workflow.metadata.get('configuration_applied'):
+            yield from _app_findings(workflow, root, by_id, source, answers, delivery_scan=delivery_scan)
 
 
 def recover_inventory_workflow(xml, path, failure):
@@ -886,12 +813,12 @@ def recover_inventory_workflow(xml, path, failure):
 
 
 def collect_workflow_inventory(workflow, *, answers=None, delivery_scan=False, delivery_profile=None, prepare=True):
-    """Inspect original and prepared IR without lowering or running the workflow."""
+    """Inspect original and prepared configurations without executing the workflow."""
     from alteryx2python.runtime.executor import workflow_uses_amp
 
     engine = 'amp' if workflow_uses_amp(workflow.source_xml) else 'classic'
     scan_options = {'delivery_scan': delivery_scan, 'app': Path(workflow.source_file).suffix.lower() == '.yxwz',
-                    'delivery_profile': delivery_profile}
+                    'delivery_profile': delivery_profile, 'answers': answers}
     original = []
     try:
         contracts = contract_root()
@@ -926,9 +853,86 @@ def collect_workflow_inventory(workflow, *, answers=None, delivery_scan=False, d
                                'code': 'audit_failed', 'active': True})
             else:
                 issues.extend(({**item, 'active': False, 'saved_only': True}
-                               if item['code'] not in {'contract_audit_unavailable', 'audit_failed'} else item)
+                               if item['code'] not in {'contract_audit_unavailable', 'audit_failed', 'unused_question',
+                                                       'unsupported_question_consumer', 'app_configuration_failed',
+                                                       'unsupported_action_mode', 'unsupported_action_destination'}
+                               else item)
                               for item in original if item not in issues)
     return [inventory_finding(item) for item in issues], prepared
+
+
+def _compile_with_delivery_preflight(generate, profile, issues):
+    from alteryx2python.tools.delivery import PROFILE, XLSX_PROFILE
+
+    try:
+        return generate(profile), profile
+    except Exception as error:
+        if not is_delivery_profile_requirement(str(error)):
+            raise
+        required = [set(item['preflight_profiles']) for item in issues
+                    if item['active'] and item['code'] == 'delivery_profile_required']
+        common = set.intersection(*required) if required else {PROFILE}
+        probe = XLSX_PROFILE if XLSX_PROFILE in common and PROFILE not in common else PROFILE
+        if probe == profile:
+            raise
+    # This is a compiler-only probe, not an operator's choice or permission to deliver.
+    return generate(probe), probe
+
+
+def _canonical_python_compile_workflow(workflow):
+    """Give pre-canonical compiler callers a graph with the same physical port IDs."""
+    from alteryx2python.generator.python_tool import canonical_python_output_anchor, canonical_python_output_port
+
+    python_ids = {node.node_id for node in workflow.nodes if node.tool_type == 'JupyterCode'}
+    aliases = {}
+    for edge in workflow.edges:
+        if edge.source_node_id in python_ids and (port := canonical_python_output_port(edge.source_anchor)) is not None:
+            anchor = canonical_python_output_anchor(port)
+            if anchor != edge.source_anchor:
+                aliases[edge.source_node_id, edge.source_anchor] = anchor
+    if not aliases:
+        return workflow
+    xml = workflow.source_xml
+    if xml:
+        root = ET.fromstring(xml)
+        for origin in root.findall('./Connections/Connection/Origin'):
+            if anchor := aliases.get((origin.get('ToolID'), origin.get('Connection'))):
+                origin.set('Connection', anchor)
+        xml = ET.tostring(root, encoding='unicode')
+    # Do not change the saved edge spelling in reports or runtime execution.
+    edges = [replace(edge, source_anchor=aliases[edge.source_node_id, edge.source_anchor])
+             if (edge.source_node_id, edge.source_anchor) in aliases else edge for edge in workflow.edges]
+    return replace(workflow, source_xml=xml, edges=edges)
+
+
+def _macro_compile_deferral(error, issues):
+    """Separate known compiler integration gaps from invalid saved macro configurations."""
+    effect_paths = {item['resolved_macro'] for item in issues if item['code'] == 'effect_only_macro'}
+    message = str(error)
+    unknown_answers = 'Unknown question answers: '
+    if not (message.startswith('Macro has no output: ') or message.startswith(unknown_answers)):
+        return None
+    trace = error.__traceback__
+    while trace is not None:
+        frame = trace.tb_frame
+        if frame.f_code.co_name == '_classify_and_process_macros':
+            context = frame.f_locals
+            path = context.get('path')
+            if path is not None and str(path) in effect_paths and message == f'Macro has no output: {path.name}':
+                return f'Package compilation has not verified effect-only macro: {path.name}'
+            if (path is not None and message.startswith(unknown_answers)
+                    and context.get('caller_answers') and context.get('root') is not None):
+                try:
+                    decoded = decode_macro_caller_values(context['caller_answers'], context['root'])
+                    reported = ast.literal_eval(message.removeprefix(unknown_answers))
+                except (ValueError, SyntaxError):
+                    return None
+                if (decoded.input_field_maps and isinstance(reported, list) and reported
+                        and all(isinstance(key, str) and key.startswith('Input.') and key not in decoded.answers
+                                for key in reported)):
+                    return f'Package compilation has not verified Macro Input field maps: {path.name}'
+        trace = trace.tb_next
+    return None
 
 
 def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,
@@ -948,21 +952,30 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
             simulated_inputs = portable_staging_bindings(prepared)
         input_bindings = {**simulated_inputs, **((runtime or {}).get('input_bindings') or {})}
         stage = 'lower'
+        compile_workflow = _canonical_python_compile_workflow(workflow)
         if target_format == 'single-file':
             from alteryx2python.generator.readable import ReadablePythonGenerator
 
-            ReadablePythonGenerator().generate(workflow, answers=answers, parameter_mode=parameter_mode,
+            ReadablePythonGenerator().generate(compile_workflow, answers=answers, parameter_mode=parameter_mode,
                                                delivery_profile=delivery_profile, log_event_ids=log_event_ids,
                                                input_bindings=input_bindings, collect_expression_issues=True)
         else:
-            package = ModularPackageGenerator().generate(
-                workflow, answers=answers, parameter_mode=parameter_mode, delivery_profile=delivery_profile,
-                log_event_ids=log_event_ids, input_bindings=input_bindings,
-            )
+            def generate(profile):
+                return ModularPackageGenerator().generate(
+                    compile_workflow, answers=answers, parameter_mode=parameter_mode, delivery_profile=profile,
+                    log_event_ids=log_event_ids, input_bindings=input_bindings,
+                )
+
             if delivery_scan:
+                package, probe_profile = _compile_with_delivery_preflight(generate, delivery_profile, issues)
                 compilation['file_outputs'] = len(package.config_spec.outputs)
+                if probe_profile != delivery_profile:
+                    compilation['preflight_delivery_profile'] = probe_profile
+            else:
+                generate(delivery_profile)
     except Exception as error:
-        blockers = [
+        deferred = _macro_compile_deferral(error, issues)
+        blockers = [] if deferred else [
             {**issue, **compiler_blocker(error, stage, workflow=prepared or workflow, issue=issue)}
             for issue in getattr(error, 'issues', None) or [{}]
         ]
@@ -976,7 +989,9 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
                     'unregistered_expression_functions', 'expression_needs_review',
                 }
             )
-        compilation.update(status='blocked', issues=blockers)
+        compilation.update(status='deferred' if deferred and not blockers else 'blocked', issues=blockers)
+        if deferred:
+            compilation['deferred_reason'] = deferred
     if simulated_inputs:
         compilation['staged_input_nodes'] = list(simulated_inputs)
 

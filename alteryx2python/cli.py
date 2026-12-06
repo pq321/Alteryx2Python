@@ -31,8 +31,9 @@ def _positive_xml_mb(value: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     try:
-        parser = _build_parser()
+        parser = _build_parser(include_demo=bool(argv and argv[0] == "demo"))
     except SyntaxError as error:
         if not (error.text or "").lstrip().startswith(("<<<<<<<", "=======", ">>>>>>>")):
             raise
@@ -61,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     return exit_code
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     from alteryx2python.platform_onboard import FILES_ROOT, PLATFORMS, TABLES_ROOT, VOLUME_ROOT
 
     parser = argparse.ArgumentParser(prog="alteryx2python")
@@ -133,6 +134,8 @@ def _build_parser() -> argparse.ArgumentParser:
     portfolio.add_argument("--jobs", "--workers", type=int, default=4, help="Concurrent source scans (default: 4)")
     portfolio.add_argument("--macro-root", type=Path, action="append", default=[],
                            help="Additional directory for local shared macros")
+    portfolio.add_argument("--delivery-profile", choices=["html-draft-v1", "html-smtp-v1", "xlsx-table-v1"],
+                           help="Delivery profile to validate without sending email or writing workflow outputs")
     portfolio.add_argument("--resume", action="store_true", help="Reuse completed sources from checkpoint.jsonl")
     portfolio.add_argument("-v", "--verbose", action="store_true", help="Print progress for each completed source")
     portfolio.set_defaults(func=_scan_portfolio_command)
@@ -356,9 +359,13 @@ def _build_parser() -> argparse.ArgumentParser:
     for command_parser in subparsers.choices.values():
         if "--log" not in command_parser._option_string_actions:
             command_parser.add_argument("--log")
-    from alteryx2python.parity.presentation import add_parser
+    # Offline commands do not depend on the Designer presentation stack.
+    if include_demo:
+        from alteryx2python.parity.presentation import add_parser
 
-    add_parser(subparsers, _demo_command)
+        add_parser(subparsers, _demo_command)
+    else:
+        subparsers.add_parser("demo", help="Inspect, run Designer, compare, and present a migration")
     return parser
 
 
@@ -724,15 +731,20 @@ def _audit_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 
 def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from alteryx2python._source_checkpoint import CheckpointCompatibilityError
     from alteryx2python.portfolio import scan_portfolio, shareable_summary
 
     if not 1 <= args.jobs <= 64:
         raise ValueError("--jobs must be between 1 and 64")
-    _, summary = scan_portfolio(
-        args.sources, jobs=args.jobs, macro_roots=args.macro_root,
-        output_dir=args.output_dir, resume=args.resume, verbose=args.verbose,
-        cache_dir=args.cache_dir, max_xml_bytes=args.max_xml_mb * 1024**2,
-    )
+    try:
+        _, summary = scan_portfolio(
+            args.sources, jobs=args.jobs, macro_roots=args.macro_root,
+            output_dir=args.output_dir, resume=args.resume, verbose=args.verbose,
+            cache_dir=args.cache_dir, max_xml_bytes=args.max_xml_mb * 1024**2, delivery_profile=args.delivery_profile,
+        )
+    except CheckpointCompatibilityError as error:
+        print(str(error), file=sys.stderr)
+        raise
     incomplete = summary["scan_errors"] or not summary["workflow_count"]
     counts = shareable_summary(summary)
     return {"command": "scan-portfolio", "status": "incomplete" if incomplete else "completed", **counts}, (
@@ -1273,13 +1285,15 @@ def _result_contract_evidence(result: Any) -> dict[str, Any]:
 
 
 def _error_report(command: str | None, exc: Exception) -> dict[str, Any]:
+    from alteryx2python.diagnostics import redact_diagnostic_xml
+
     return {
         "command": command or "unknown",
         "status": "error",
         "error": {
             "type": type(exc).__name__,
-            "message": str(exc),
-            "traceback": traceback.format_exc().splitlines(),
+            "message": redact_diagnostic_xml(str(exc)),
+            "traceback": redact_diagnostic_xml(traceback.format_exc()).splitlines(),
         },
     }
 

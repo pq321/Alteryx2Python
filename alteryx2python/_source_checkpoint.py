@@ -21,14 +21,33 @@ def atomic_json(path: Path, payload) -> None:
     atomic_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
+class CheckpointCompatibilityError(ValueError):
+    """The saved results cannot be reused with the requested scan options."""
+
+
 class SourceCheckpoint:
-    def __init__(self, output_dir: Path, *, resume: bool):
+    def __init__(self, output_dir: Path, *, resume: bool, compatibility: dict | None = None):
         if output_dir.exists() and (not output_dir.is_dir() or (not resume and any(output_dir.iterdir()))):
             raise FileExistsError(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         self.path = output_dir / "checkpoint.jsonl"
         self.records: dict[str, dict] = {}
         self._lock = Lock()
+        if compatibility is not None:
+            metadata_path = output_dir / "checkpoint-metadata.json"
+            if resume and metadata_path.exists():
+                saved = json.loads(metadata_path.read_text(encoding="utf-8"))
+                for key, value in compatibility.items():
+                    if key not in saved or saved[key] != value:
+                        raise CheckpointCompatibilityError(
+                            f"Checkpoint {key} mismatch: saved {saved.get(key)!r}, requested {value!r}"
+                        )
+            elif resume and self.path.exists() and self.path.stat().st_size:
+                raise CheckpointCompatibilityError(
+                    "Checkpoint has no compatibility metadata; scan into a new output directory"
+                )
+            else:
+                atomic_json(metadata_path, compatibility)
         if resume and self.path.exists():
             self.reload()
         else:

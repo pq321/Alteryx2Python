@@ -39,6 +39,7 @@ _STATIC_CATEGORIES = {
     "app_configuration_failed": ("app_prepare", "app_action_or_question"),
     "unsupported_action_mode": ("app_prepare", "app_action_or_question"),
     "unsupported_action_destination": ("app_prepare", "app_action_or_question"),
+    "unsupported_question_consumer": ("app_prepare", "app_action_or_question"),
     "unbound_question": ("app_prepare", "app_action_or_question"),
     "unresolved_macro": ("macro_resolve", "missing_macro"),
     "unreadable_macro": ("macro_resolve", "macro_lowering"),
@@ -46,6 +47,8 @@ _STATIC_CATEGORIES = {
     "macro_workflow_event": ("ir_optimize", "macro_lowering"),
     "macro_output_configuration": ("ir_optimize", "macro_lowering"),
     "delivery_profile_required": ("config_extract", "delivery_policy"),
+    "delivery_configuration": ("config_extract", "delivery_configuration"),
+    "missing_flat_layout": ("config_extract", "io_format_or_connector"),
     "database_connection_binding": ("config_extract", "io_format_or_connector"),
     "dynamic_input_configuration": ("config_extract", "io_format_or_connector"),
     "unsupported_file_format": ("config_extract", "io_format_or_connector"),
@@ -80,9 +83,15 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         return "archive_limit_or_asset"
     if stage in {"discover", "parse", "validate_ir"}:
         return "source_workflow_issue"
-    if (tool_type in {"Email", "PortfolioComposerRender"}
-            or any(term in message for term in ("email configuration", "portfoliocomposerrender", "render configuration"))):
+    if is_delivery_profile_requirement(message):
         return "delivery_policy"
+    if (tool_type in {"Email", "PortfolioComposerRender"}
+            or any(term in message for term in ("email configuration", "email event", "portfoliocomposerrender",
+                                                "render configuration"))):
+        # Preserve the classification for legacy, unlocated diagnostic strings.
+        if stage == "lower" and tool_type is None and error.__traceback__ is None:
+            return "delivery_policy"
+        return "delivery_configuration"
     if ("filter operator" in message
             or ("datetime" in message or tool_type in {"DateTime", "DateTimeNow"}) and "format" in message):
         return "expression_or_formula"
@@ -99,8 +108,6 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         ))
     ):
         return "macro_lowering"
-    if "profile" in message and any(term in message for term in ("--delivery-profile", "requires", "require an explicit")):
-        return "delivery_policy"
     if any(term in message for term in ("jupytercode", "python tool", "alteryx.", "from ayx import")) or tool_type == "JupyterCode":
         return "python_tool"
     if any(term in message for term in (
@@ -139,7 +146,7 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
 def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
     """Capture the failing checkpoint and the deepest package frame while the exception is live."""
     issue = issue or {}
-    message = issue.get("reason") or str(error) or type(error).__name__
+    message = redact_diagnostic_xml(issue.get("reason") or str(error) or type(error).__name__)
     node_id = issue.get("node_id")
     tool_type = issue.get("tool_type")
     location = None
@@ -169,8 +176,11 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
                     candidate = context.get("node")
                 if isinstance(candidate, NodeIR):
                     node = candidate
-            if module in {"runtime/app_config.py", "generator/parameters.py"}:
+            if module in {"runtime/app_config.py", "generator/parameters.py", "generator/action_bindings.py"}:
                 question_id = context.get("action_id") or getattr(context.get("question"), "node_id", None) or question_id
+                write = context.get("write")
+                if isinstance(getattr(write, "source", None), ET.Element):
+                    action = write.source
                 for key in ('action', 'item', 'group'):
                     owner = context.get(key)
                     if isinstance(owner, ET.Element) and owner.tag in {'Action', 'Condition'}:
@@ -217,6 +227,8 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         macro_reference = macro_reference or node.config.get("normalized", node.config).get("macro_path")
     if macro_reference and (not visited_macros or macro_reference not in visited_macros):
         chain.append(str(macro_reference))
+    message = re.sub(r"^Python Tool #\d+ does not write outputs:",
+                     "Python Tool does not write connected output anchor:", message)
     blocker = {
         "stage": stage,
         "category": category or _blocker_category(error, message.casefold(), stage, tool_type, recursive=recursive),
@@ -293,11 +305,17 @@ def _normalized_reason(blocker):
             kind = "Unresolved" if category == "missing_macro" else "Recursive"
             return f"{kind} macro: {normalized}"
     if category == "delivery_policy":
-        match = re.match(r"^(\w+) requires a delivery profile\b", message, re.I)
+        match = re.match(r"^(.*?) requires? (?:a delivery profile|(?:an? )?explicit html-)", message, re.I)
         if match:
-            return match[0]
+            return f"{match[1]} requires a delivery profile"
     message = re.sub(r"^(?:[\w.]+ )?(?:node |tool )?#\d+:\s*", "", message, flags=re.I)
     message = re.sub(r"^(?:Node|Tool|Action|DynamicInput) \d+:\s*", "", message, flags=re.I)
+    if category == "io_format_or_connector":
+        # Keep existing report buckets while showing the provider's more precise detail.
+        if message.startswith("Flat ASCII input requires a .flat descriptor"):
+            return "Unsupported DbFileInput FileFormat: 21"
+        if message.startswith("Dynamic Input template format is unsupported: "):
+            return message.partition(". ")[0].removesuffix(".")
     return re.sub(r"(\b(?:Node|Tool|Action|DynamicInput) )#?\d+(?=\s|:|$)", r"\1#", message, flags=re.I)
 
 
@@ -377,8 +395,64 @@ def workflow_label(entry):
     return ' :: '.join(filter(None, (archive, workflow))) or PureWindowsPath(entry['source']).name
 
 
-_XML_EVIDENCE_TAGS = {'Node', 'Action', 'Condition', 'Question'}
+_XML_EVIDENCE_TAGS = {'Node', 'Action', 'Condition', 'Question', 'Event'}
 _START_TAG = re.compile(rb'''<[^\s/>]+(?:[^"'>]|"[^"]*"|'[^']*')*>''')
+_XML_MARKUP = re.compile(
+    r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?P<close>/)?(?P<tag>[\w.:-]+)(?:[^"'>]|"[^"]*"|'[^']*')*>""",
+    re.S,
+)
+_XML_ATTRIBUTE = re.compile(r"""(\s+([\w.:-]+)\s*=\s*)(["'])(.*?)\3""", re.S)
+
+
+def is_delivery_profile_requirement(message):
+    return bool(re.match(
+        r"^(?:PortfolioComposerRender requires a delivery profile\b|"
+        r"Email(?: events)? requires? (?:an? )?explicit html-draft-v1 or html-smtp-v1 profile\b)",
+        message, re.I,
+    ))
+
+
+def redact_diagnostic_xml(text):
+    """Redact saved Email credentials without reserializing diagnostic XML."""
+    from alteryx2python.parser.tool_parsers.email_parser import is_email_password_key
+
+    if "password" not in text.casefold():
+        return text
+
+    def redact_attribute(match):
+        if is_email_password_key(match[2]) or (credential and match[2].casefold() == "value"):
+            return f"{match[1]}{match[3]}[REDACTED]{match[3]}"
+        return match[0]
+
+    parts, cursor = [], 0
+    hidden_tag, depth = None, 0
+    for markup in _XML_MARKUP.finditer(text):
+        tag = markup["tag"]
+        if tag is None:  # Comments, CDATA and processing instructions are not credentials.
+            continue
+        if hidden_tag is not None:
+            if tag == hidden_tag:
+                if markup["close"]:
+                    depth -= 1
+                    if depth == 0:
+                        parts.append(markup[0])
+                        cursor, hidden_tag = markup.end(), None
+                elif not markup[0].endswith("/>"):
+                    depth += 1
+            continue
+        if markup["close"]:
+            continue
+        credential = is_email_password_key(tag)
+        rewritten = _XML_ATTRIBUTE.sub(redact_attribute, markup[0])
+        if credential or rewritten != markup[0]:
+            parts.extend((text[cursor:markup.start()], rewritten))
+            cursor = markup.end()
+        if credential and not markup[0].endswith("/>"):
+            parts.append("[REDACTED]")
+            hidden_tag, depth = tag, 1
+    if hidden_tag is None:
+        parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def attach_blocker_xml(items, xml, *, source=None):
@@ -425,7 +499,8 @@ def attach_blocker_xml(items, xml, *, source=None):
         end_offset = opener.end() if opener[0].endswith(b'/>') else data.find(b'>', parser.CurrentByteIndex) + 1
         if end_offset <= offset:
             return
-        snippet = data[offset:min(end_offset, offset + 8001)].decode('utf-8', errors='ignore')
+        # Redact first: cropping through a password element could expose its prefix.
+        snippet = redact_diagnostic_xml(data[offset:end_offset].decode('utf-8'))
         lines = snippet.splitlines(keepends=True)
         cropped = ''.join(lines[:35])[:2000]
         snippets[key] = cropped + ('\n<!-- snippet truncated -->' if len(cropped) < len(snippet) else '')
