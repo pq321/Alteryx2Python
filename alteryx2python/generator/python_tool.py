@@ -3,16 +3,60 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 from alteryx2python.generator.source_linker import UnsupportedLowering
 
 
-def output_anchor(number):
-    if isinstance(number, str) and number.lstrip('#').isdigit():
-        number = int(number.lstrip('#'))
-    if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 5:
+_PYTHON_OUTPUT_ANCHORS = ('Output', 'Output2', 'Output3', 'Output4', 'Output5')
+_PYTHON_OUTPUT_PORTS = {
+    'Output': 1,
+    **{spelling: port for port in range(1, 6) for spelling in (str(port), f'Output{port}')},
+}
+
+
+def canonical_python_output_port(anchor_or_index: str | int) -> int | None:
+    """Resolve a JupyterCode edge spelling or index to its physical output port."""
+    if isinstance(anchor_or_index, str):
+        return _PYTHON_OUTPUT_PORTS.get(anchor_or_index)
+    if isinstance(anchor_or_index, int) and not isinstance(anchor_or_index, bool) and 1 <= anchor_or_index <= 5:
+        return anchor_or_index
+    return None
+
+
+def canonical_python_output_anchor(port: int) -> str:
+    """Return the stable lowering/return anchor for a Python Tool port."""
+    if not isinstance(port, int) or canonical_python_output_port(port) is None:
         raise UnsupportedLowering('Python Tool output must be a literal number from 1 to 5')
-    return 'Output' if number == 1 else f'Output{number}'
+    return _PYTHON_OUTPUT_ANCHORS[port - 1]
+
+
+def matching_python_output_anchors(
+    written_ports: Iterable[int | str], connected_anchors: Iterable[str],
+) -> dict[str, int]:
+    """Map matching edge names to port numbers without changing the edge names."""
+    ports = {canonical_python_output_port(value) for value in written_ports}
+    return {anchor: port for anchor in connected_anchors
+            if (port := canonical_python_output_port(anchor)) is not None and port in ports}
+
+
+def output_anchor(number):
+    """Normalize a saved Alteryx.write literal, including legacy numeric strings."""
+    if isinstance(number, str) and number.lstrip('#').isdecimal():
+        try:
+            number = int(number.lstrip('#'))
+        except ValueError as exc:
+            raise UnsupportedLowering('Python Tool output must be a literal number from 1 to 5') from exc
+    return canonical_python_output_anchor(number)
+
+
+@dataclass(frozen=True, slots=True)
+class PythonOutputPorts:
+    written_ports: frozenset[int]
+    conditional_written_ports: frozenset[int]
+    diagnostics: tuple[str, ...]
 
 
 def saved_python_script(config):
@@ -30,15 +74,18 @@ def saved_python_script(config):
         raise UnsupportedLowering('Invalid saved Python Tool notebook') from exc
 
 
-def lower_python_script(script, inputs, constants=None, linker=None):
-    """Return native statements and output anchors; never execute during compilation."""
+def _parse_python_script(script):
     if not script or not str(script).strip():
         raise UnsupportedLowering('Python Tool has no saved production script')
     try:
-        tree = ast.parse(script)
+        return ast.parse(script)
     except SyntaxError as exc:
         raise UnsupportedLowering(f'Invalid saved Python Tool script: {exc}') from exc
+
+
+def _python_names(tree):
     aliases, packages = {'Alteryx'}, set()
+    bindings = Counter()
     for item in ast.walk(tree):
         if isinstance(item, ast.ImportFrom) and item.module == 'ayx':
             for name in item.names:
@@ -46,14 +93,95 @@ def lower_python_script(script, inputs, constants=None, linker=None):
                     aliases.add(name.asname or name.name)
                 else:
                     packages.add(name.asname or name.name)
-    reserved = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)}
-    rebound = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del))}
-    rebound.update(item.arg for item in ast.walk(tree) if isinstance(item, ast.arg))
-    rebound.update(item.name for item in ast.walk(tree) if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
-    if aliases & rebound:
+                    bindings[name.asname or name.name] += 1
+        elif isinstance(item, (ast.Import, ast.ImportFrom)):
+            bindings.update(name.asname or name.name.split('.')[0] for name in item.names)
+        elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            bindings[item.id] += 1
+        elif isinstance(item, ast.arg):
+            bindings[item.arg] += 1
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and item.name:
+            bindings[item.name] += 1
+        elif isinstance(item, ast.MatchMapping) and item.rest:
+            bindings[item.rest] += 1
+    if aliases.intersection(bindings):
         raise UnsupportedLowering('Python Tool vendor API aliases must not be rebound')
     if any(isinstance(item, (ast.Global, ast.Nonlocal)) for item in ast.walk(tree)):
         raise UnsupportedLowering('Python Tool global/nonlocal statements need a module isolation template')
+    return aliases, packages, bindings
+
+
+def _boundary_method(node, aliases):
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id in aliases):
+        return node.func.attr
+    return None
+
+
+def _inspect_python_writes(tree, aliases, bindings):
+    # Only consider single-binding literal aliases after their module-level
+    # assignment. Branch assignments and names shadowed in any scope are ambiguous.
+    literals = {}
+    write_statements = {}
+    written_ports, conditional_written_ports = set(), set()
+    diagnostics = []
+    for statement in tree.body:
+        expressions = {item.value: item for item in ast.walk(statement) if isinstance(item, ast.Expr)}
+        for call in ast.walk(statement):
+            if _boundary_method(call, aliases) != 'write':
+                continue
+            write = expressions.get(call)
+            if (write is None or len(call.args) not in {2, 3}
+                    or len(call.keywords) > (0 if len(call.args) == 3 else 1)
+                    or any(item.arg != 'columns' for item in call.keywords)
+                    or any(isinstance(arg, ast.Starred) for arg in call.args)):
+                diagnostics.append(f'Python Tool write at line {call.lineno} requires a standalone statement with dataframe and literal output number')
+                continue
+            arg = call.args[1]
+            literal = literals.get(arg.id) if isinstance(arg, ast.Name) else arg
+            if not isinstance(literal, ast.Constant):
+                diagnostics.append(f'Python Tool write at line {call.lineno} has a dynamic output port: {ast.unparse(arg)}; expected a literal number from 1 to 5')
+                continue
+            try:
+                anchor = output_anchor(literal.value)
+            except UnsupportedLowering as exc:
+                diagnostics.append(f'Python Tool write at line {call.lineno}: {exc}')
+                continue
+            port = _PYTHON_OUTPUT_PORTS[anchor]
+            write_statements[write] = port
+            (written_ports if write is statement else conditional_written_ports).add(port)
+
+        if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name) and isinstance(statement.value, ast.Constant)):
+            name = statement.targets[0].id
+            if bindings[name] == 1 and '*' not in bindings:
+                literals[name] = statement.value
+
+    return PythonOutputPorts(frozenset(written_ports), frozenset(conditional_written_ports), tuple(diagnostics)), write_statements
+
+
+def inspect_python_output_ports(script: str) -> PythonOutputPorts:
+    """Inspect writes without executing; ports may occur in both classifications."""
+    tree = _parse_python_script(script)
+    aliases, _, bindings = _python_names(tree)
+    ports, _ = _inspect_python_writes(tree, aliases, bindings)
+    return ports
+
+
+def lower_python_script(script, inputs, constants=None, linker=None, *, connected_anchors: Iterable[str] = ()):
+    """Return native statements and canonical anchors; never execute the script here."""
+    tree = _parse_python_script(script)
+    aliases, packages, bindings = _python_names(tree)
+    ports, write_statements = _inspect_python_writes(tree, aliases, bindings)
+    if ports.diagnostics:
+        raise UnsupportedLowering('; '.join(ports.diagnostics))
+    connected_anchors = tuple(connected_anchors)
+    matches = matching_python_output_anchors(ports.written_ports | ports.conditional_written_ports, connected_anchors)
+    if missing := set(connected_anchors).difference(matches):
+        raise UnsupportedLowering('Python Tool does not write connected output anchor: ' + ', '.join(sorted(missing)))
+
+    reserved = set(bindings) | {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)}
 
     def fresh(base):
         name = base
@@ -65,7 +193,8 @@ def lower_python_script(script, inputs, constants=None, linker=None):
     pandas = fresh('_python_pandas')
     logging = None
     captured_inputs = {anchor: fresh('_python_input') for anchor in inputs}
-    outputs = {}
+    output_ports = sorted(ports.written_ports | ports.conditional_written_ports)
+    outputs = {port: fresh('_python_' + canonical_python_output_anchor(port).lower()) for port in output_ports}
 
     def metadata_helper(name):
         from alteryx2python.tools import python_metadata
@@ -74,7 +203,7 @@ def lower_python_script(script, inputs, constants=None, linker=None):
         return linker.function(getattr(python_metadata, name))
 
     class Boundaries(ast.NodeTransformer):
-        depth = 0
+        scope_outputs = None
 
         def _ensure_body(self, node):
             node = self.generic_visit(node)
@@ -110,29 +239,30 @@ def lower_python_script(script, inputs, constants=None, linker=None):
             return node
 
         def api(self, node):
-            return node.func.attr if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.value.id in aliases else None
+            return _boundary_method(node, aliases)
 
         def visit_FunctionDef(self, node):
-            self.depth += 1
+            outer_outputs, self.scope_outputs = self.scope_outputs, set()
             try:
-                return self._ensure_body(node)
+                node = self._ensure_body(node)
+                if self.scope_outputs:
+                    index = 1 if ast.get_docstring(node) is not None else 0
+                    node.body.insert(index, ast.Nonlocal(names=sorted(self.scope_outputs)))
+                return node
             finally:
-                self.depth -= 1
+                self.scope_outputs = outer_outputs
 
         visit_AsyncFunctionDef = visit_FunctionDef
-        visit_Lambda = visit_FunctionDef
         visit_ClassDef = visit_FunctionDef
 
         def visit_Expr(self, node):
-            if self.api(node.value) != 'write':
+            port = write_statements.get(node)
+            if port is None:
                 return self.generic_visit(node)
             call = node.value
-            if self.depth or len(call.args) not in {2, 3} or any(item.arg != 'columns' for item in call.keywords) or (len(call.args) == 3 and call.keywords):
-                raise UnsupportedLowering('Python Tool write requires a top-level statement with dataframe and literal output number')
-            if not isinstance(call.args[1], ast.Constant):
-                raise UnsupportedLowering('Python Tool write output must be a literal number')
-            anchor = output_anchor(call.args[1].value)
-            name = outputs.setdefault(anchor, fresh('_python_' + anchor.lower()))
+            name = outputs[port]
+            if self.scope_outputs is not None:
+                self.scope_outputs.add(name)
             value = self.visit(call.args[0])
             columns = call.args[2] if len(call.args) == 3 else call.keywords[0].value if call.keywords else None
             if columns is not None and not (isinstance(columns, ast.Constant) and columns.value is None):
@@ -181,15 +311,19 @@ def lower_python_script(script, inputs, constants=None, linker=None):
     residual = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id in aliases | packages}
     if residual:
         raise UnsupportedLowering('Unmapped Python Tool vendor API: ' + ', '.join(sorted(residual)))
-    anchors = sorted(outputs, key=lambda name: 1 if name == 'Output' else int(name[6:]))
+    anchors = tuple(canonical_python_output_anchor(port) for port in output_ports)
     prefix = [ast.Import(names=[ast.alias(name='pandas', asname=pandas)])]
     if logging is not None:
         prefix.append(ast.Import(names=[ast.alias(name='logging', asname=logging)]))
     prefix += [ast.Assign(targets=[ast.Name(id=captured_inputs[anchor], ctx=ast.Store())],
                           value=ast.parse(value + '.copy()', mode='eval').body) for anchor, value in inputs.items()]
-    prefix += [ast.Assign(targets=[ast.Name(id=outputs[name], ctx=ast.Store())], value=ast.Constant(None)) for name in anchors]
-    checks = [ast.parse(f'if not isinstance({outputs[name]}, {pandas}.DataFrame):\n    raise ValueError("Python Tool did not write dataframe to {name}")').body[0] for name in anchors]
-    values = [ast.Name(id=outputs[name], ctx=ast.Load()) for name in anchors]
+    prefix += [ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Constant(None)) for name in outputs.values()]
+    checks = []
+    for port, name in outputs.items():
+        label = ', '.join(sorted(anchor for anchor, matched_port in matches.items() if matched_port == port))
+        message = f'Python Tool did not write dataframe to {label or canonical_python_output_anchor(port)}'
+        checks.append(ast.parse(f'if not isinstance({name}, {pandas}.DataFrame):\n    raise ValueError({message!r})').body[0])
+    values = [ast.Name(id=name, ctx=ast.Load()) for name in outputs.values()]
     returned = values[0] if len(values) == 1 else ast.Tuple(elts=values, ctx=ast.Load()) if values else ast.Constant(None)
     tree.body = prefix + tree.body + checks + [ast.Return(value=returned)]
-    return ast.unparse(ast.fix_missing_locations(tree)).splitlines(), tuple(anchors)
+    return ast.unparse(ast.fix_missing_locations(tree)).splitlines(), anchors
