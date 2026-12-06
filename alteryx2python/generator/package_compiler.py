@@ -23,6 +23,7 @@ from alteryx2python.expressions.ast import FieldReference
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.functions import to_string_series
 from alteryx2python.expressions.parser import parse_expression
+from alteryx2python.generator.action_bindings import BindingExpression, emit_binding_expression
 from alteryx2python.generator.config_extractor import ConfigSpec, extract_config
 from alteryx2python.generator.ir_optimizer import (
     LoopMacroSpec,
@@ -62,6 +63,340 @@ IO_BOUNDARY_TOOLS = frozenset({
     "PortfolioComposerRender",
     "Email",
 })
+
+
+class BindingSourceLinker(SourceLinker):
+    """Link the audited, pure Wave 1 boundary functions omitted by the legacy linker."""
+
+    _EXTRA_HELPERS = {
+        "alteryx2python.app_bindings": {
+            "apply_macro_input_field_map", "parse_action_field_list", "select_field_states", "_field_list",
+        },
+        "alteryx2python.generator.action_bindings": {
+            "apply_select_field_states", "build_action_field_list", "serialize_action_list", "validate_action",
+        },
+    }
+
+    def function(self, function, bindings=None):
+        if bindings or function.__name__ not in self._EXTRA_HELPERS.get(function.__module__, ()):
+            return super().function(function, bindings)
+        name = f"_{function.__module__.rsplit('.', 1)[-1]}_{function.__name__.lstrip('_')}"
+        if name not in self.definitions:
+            source = textwrap.dedent(inspect.getsource(function))
+            tree = strip_annotations(ast.parse(source).body[0])
+            tree.name = name
+            linked = self.bind_globals(tree, function.__globals__)
+            self.definitions[name] = ast.unparse(ast.fix_missing_locations(linked))
+            self.digests[name] = hashlib.sha256(source.encode()).hexdigest()
+        return name
+
+
+def emit_action_code(expression, names, linker):
+    """Link the Wave 1 expression's named helpers into a standalone artifact."""
+    helpers = {}
+    references = {name: f"_action_value_{index}" for index, name in enumerate(names)}
+    code = emit_binding_expression(expression, references, required_helpers=helpers)
+    values = {references[name]: value for name, value in names.items()}
+    aliases = {name: linker.function(function) for name, function in helpers.items()}
+
+    class ResolveBindingNames(ast.NodeTransformer):
+        def visit_Name(self, node):
+            if node.id in values:
+                return ast.copy_location(ast.parse(values[node.id], mode="eval").body, node)
+            if node.id in aliases:
+                return ast.copy_location(ast.Name(aliases[node.id], node.ctx), node)
+            return node
+
+    return ast.unparse(ResolveBindingNames().visit(ast.parse(code, mode="eval")))
+
+
+def action_configuration(config, root, bindings, names, linker):
+    """Emit a single normalized config value with ordered native slot updates."""
+    from alteryx2python.generator.source_linker import UnsupportedLowering
+
+    edits = {tuple(binding["path"][1:]): binding["expression"] for binding in bindings
+             if binding["path"][0] == root}
+
+    def render(value, path):
+        if path in edits:
+            return emit_action_code(edits[path], names, linker)
+        children = [candidate[len(path)] for candidate in edits
+                    if len(candidate) > len(path) and candidate[:len(path)] == path]
+        if not children:
+            return repr(value)
+        if isinstance(value, list):
+            return "[" + ", ".join(render(item, (*path, index)) for index, item in enumerate(value)) + "]"
+        if isinstance(value, dict) or value is None:
+            value = value or {}
+            return "{" + ", ".join(f"{key!r}: {render(value.get(key), (*path, key))}"
+                                   for key in dict.fromkeys((*value, *children))) + "}"
+        raise UnsupportedLowering(f"Cannot bind Action configuration at {(root, *path)!r}")
+
+    return render(config.get(root), ())
+
+
+def lower_action_tabular(compiler, kind, cfg, frame, bindings, names, *, sort_groups=True):
+    """Use the same tabular kernels for runtime-built and statically lowered lists."""
+    roots = {binding["path"][0] for binding in bindings}
+    linker = compiler.linker
+
+    def bound(root):
+        return action_configuration(cfg, root, bindings, names, linker)
+
+    if kind == "Select" and "select_fields" in roots:
+        from alteryx2python.tools.select import _expected_output_columns, project_select
+
+        kernel = linker.function(project_select)
+        expected = _expected_output_columns(cfg.get("expected_output_schema"))
+        return [f"fields = {bound('select_fields')}",
+                f"return {kernel}({frame}, fields, order_changed={cfg.get('order_changed')!r}, "
+                f"saved_columns={expected!r}, semantics={getattr(compiler, 'semantics', 'strict')!r})"]
+    if kind == "Summarize" and "summarize_fields" in roots:
+        from alteryx2python.tools.summarize import summarize_frame
+
+        kernel = linker.function(summarize_frame)
+        return [f"fields = {bound('summarize_fields')}",
+                f"return {kernel}({frame}, fields, {sort_groups!r})"]
+    if kind == "Sort" and roots & {"sort_fields", "sort_locale"}:
+        from alteryx2python.tools.sort import _is_ascending, sort_frame, sort_locale_name
+
+        kernel, ascending, locale = map(linker.function, (sort_frame, _is_ascending, sort_locale_name))
+        return [f"fields = {bound('sort_fields')}",
+                f"return {kernel}({frame}, [field['field'] for field in fields], "
+                f"[{ascending}(field.get('order', 'Ascending')) for field in fields], {locale}({bound('sort_locale')}))"]
+    return None
+
+
+def lower_action_sqlite(cfg, bindings, names, linker):
+    from alteryx2python.generator.native_io import lower_sqlite_input
+
+    query = next((item for item in bindings if item["path"] in (["query"], ["Query"])), None)
+    if query is None:
+        return lower_sqlite_input(cfg, linker)
+    code = action_configuration(cfg, query["path"][0], bindings, names, linker)
+    return [f"bound_query = {code}", *lower_sqlite_input({**cfg, "_query_parameter": "bound_query"}, linker)]
+
+
+def python_anchor_aliases(outputs, connected, node_id):
+    from alteryx2python.generator.python_tool import canonical_python_output_port, matching_python_output_anchors
+
+    matching = matching_python_output_anchors(outputs, connected)
+    if missing := set(connected) - matching.keys():
+        raise UnsupportedLowering(f"Python Tool #{node_id} does not write outputs: {', '.join(sorted(missing))}")
+    by_port = {canonical_python_output_port(anchor): anchor for anchor in outputs}
+    return {alias: by_port[port] for alias, port in matching.items() if alias != by_port[port]}
+
+
+# Emitted only when a package needs per-invocation bindings. The callbacks are
+# owned by the root runner: all scopes share its adapter, audit and email queue.
+_SCOPE_SOURCE = """
+class _BindingScope:
+    def __init__(self, read, write, operations, path=(), probe=False):
+        self.read = read
+        self.write = write
+        self.bound_operations = operations
+        self.path = path
+        self.probe = probe
+
+    def child(self, caller):
+        return _BindingScope(self.read, self.write, self.bound_operations, (*self.path, caller), self.probe)
+
+    def schema_probe(self):
+        return _BindingScope(self.read, self.write, self.bound_operations, self.path, True)
+
+    def key(self, local, operation=False):
+        if not self.path:
+            return local
+        prefix = "macro_" + "__".join(self.path) + "__"
+        if operation:
+            for kind in ("dynamic_input_", "blob_input_", "directory_", "command_"):
+                if local.startswith(kind):
+                    return kind + prefix + local.removeprefix(kind)
+        return prefix + local
+
+    def read_table(self, section, key, label, binding=None):
+        return self.read(section, self.key(key), label, binding)
+
+    def write_table(self, frame, key, label, binding=None):
+        if not self.probe and self.write is not None:
+            return self.write(frame, self.key(key), label, binding)
+
+    def run_operation(self, key, *args, **kwargs):
+        if self.probe and key.startswith("command_"):
+            raise ValueError("A batch schema probe cannot run a command")
+        return self.bound_operations[self.key(key, operation=True)](*args, **kwargs)
+"""
+
+
+def _scoped_binding_key(path, local, *, operation=False):
+    prefix = "macro_" + "__".join(path) + "__"
+    if operation:
+        kind = next(kind for kind in ("dynamic_input_", "blob_input_", "directory_", "command_")
+                    if local.startswith(kind))
+        return kind + prefix + local.removeprefix(kind)
+    return prefix + local
+
+
+def _append_macro_bindings(opt, config, macro_configs):
+    """Expose child bindings to the root adapter without moving physical files."""
+    from alteryx2python.runtime.scheduling import normalize_static_file_path, scheduling_dependencies
+
+    reads, writes, predecessors = [], [], {}
+
+    def visit(workflow, local, path):
+        by_id = {node.node_id: node for node in workflow.nodes}
+        for before, after in scheduling_dependencies(workflow.nodes, workflow.edges):
+            predecessors.setdefault((*path, after), set()).add((*path, before))
+        sources = {key: f"input_{node_id}" for node_id, key in local.input_key_by_node.items()}
+        sinks = {key: f"output_{node_id}" for node_id, key in local.output_key_by_node.items()}
+        aliases = {"inputs": sources, "outputs": sinks, "operations": {}}
+        if path:
+            for section, by_key in aliases.items():
+                for key, entry in getattr(local, section).items():
+                    scoped = _scoped_binding_key(path, by_key.get(key, key), operation=section == "operations")
+                    bound = deepcopy(entry)
+                    if producer := bound.get("generated_from_output"):
+                        bound["generated_from_output"] = _scoped_binding_key(path, sinks[producer])
+                    # The child supplies resolved overrides using its own parameters.
+                    for name in ("parameter", "parameter_required", "parameter_prefix", "parameter_suffix"):
+                        bound.pop(name, None)
+                    getattr(config, section)[scoped] = bound
+        for section, ids, records in (("inputs", local.input_key_by_node, reads),
+                                       ("outputs", local.output_key_by_node, writes)):
+            for node_id, key in ids.items():
+                cfg = by_id[node_id].config.get("normalized", by_id[node_id].config)
+                if physical := normalize_static_file_path(cfg.get("file"), cfg.get("base_dir")):
+                    scoped = _scoped_binding_key(path, aliases[section][key]) if path else key
+                    records.append((path, node_id, physical, scoped))
+        for node in workflow.nodes:
+            macro_key = node.metadata.get("loop_macro_key") or node.metadata.get("reusable_macro_key")
+            if macro_key:
+                macro = opt.loop_macros.get(macro_key) or opt.reusable_macros[macro_key]
+                visit(macro.workflow, macro_configs[macro_key], (*path, node.node_id))
+
+    visit(opt.workflow, config, ())
+    for read_path, read_node, physical, key in reads:
+        same_file = set()
+        for write_path, write_node, candidate, output_key in writes:
+            if physical != candidate or read_path == write_path:
+                continue
+            common = 0
+            for left, right in zip(write_path, read_path):
+                if left != right:
+                    break
+                common += 1
+            before = (*write_path, write_node)[:common + 1]
+            after = (*read_path, read_node)[:common + 1]
+            pending, seen = [after], set()
+            while pending:
+                current = pending.pop()
+                if current == before:
+                    same_file.add(output_key)
+                    break
+                if current not in seen:
+                    seen.add(current)
+                    pending.extend(predecessors.get(current, ()))
+        if same_file:
+            config.inputs[key]["macro_output_predecessors"] = sorted(same_file)
+
+
+def _extend_scoped_runner(source, *, native_email):
+    """Add scoped dispatch at the existing runner's adapter/transform boundary."""
+    old = '    audit.start_pipeline(parameters=parameters)'
+    if source.count(old) != 1:
+        raise ValueError("Generated runner is missing its scoped I/O insertion point")
+    scope_setup = textwrap.dedent("""
+        def scoped_config(section, key, binding):
+            entry = {**config[section][key], **binding}
+            active = {**config, "runtime": runtime, section: {**config[section], key: entry}}
+            if path := entry.pop("_bound_file", None):
+                entry.update(path=path, parameter="_bound_file")
+                entry.pop("parameter_prefix", None)
+                entry.pop("parameter_suffix", None)
+                entry.pop("generated_from_output", None)
+                active["parameters"] = {**parameters, "_bound_file": path}
+            if selection := entry.pop("_input_selection", None):
+                for name in ("sheet_name", "defined_name", "usecols", "sheet_list"):
+                    entry.pop(name, None)
+                entry.update({key: value for key, value in selection.items() if value is not None})
+                entry["skip_rows"] = selection["skiprows"]
+                entry["max_rows"] = selection.get("nrows")
+            return active
+
+        def scoped_adapter(section, key, binding):
+            active = scoped_config(section, key, binding)
+            if isinstance(adapter, LocalFilesystemAdapter):
+                return adapter, {"config_override": active}
+            if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):
+                from copy import copy
+
+                view = copy(adapter)
+                view.config = active
+                return view, {}
+            if hasattr(adapter, "with_bindings"):
+                return adapter.with_bindings(active), {}
+            # Custom adapters that own their own data locations still receive
+            # the namespaced key, never a replacement filesystem adapter.
+            return adapter, {}
+
+        def read_scoped(section, key, label, binding=None):
+            binding = dict(binding or {})
+            if section == "inputs" and not binding:
+                predecessors = config["inputs"][key].get("macro_output_predecessors", ())
+                if predecessors:
+                    for written, path in reversed(list(written_outputs.items())):
+                        if written in predecessors and path is not None:
+                            from pathlib import PureWindowsPath
+
+                            expected = PureWindowsPath(config["inputs"][key]["path"]).name.casefold()
+                            if PureWindowsPath(path).name.casefold() != expected:
+                                continue
+                            binding["_bound_file"] = str(path)
+                            break
+            if not binding:
+                return adapter.read_table(section, key, label)
+            view, options = scoped_adapter(section, key, binding)
+            return view.read_table(section, key, label, **options)
+
+        def write_scoped(frame, key, label, binding=None):
+            __EMAIL__
+            if binding:
+                view, options = scoped_adapter("outputs", key, binding)
+                path = view.write_table(frame, key, label, **options)
+            else:
+                path = adapter.write_table(frame, key, label)
+            if path is not None:
+                # Dict order represents the latest write even when a batch
+                # writes the same sink more than once.
+                written_outputs.pop(key, None)
+                written_outputs[key] = path
+            return path
+
+        macro_scope = _BindingScope(read_scoped, write_scoped, bound_operations)
+    """).strip()
+    email = textwrap.dedent("""
+        if config["outputs"][key]["format"].startswith("email_"):
+            active = scoped_config("outputs", key, binding or {})
+            snapshot = frame.copy()
+
+            def deliver():
+                path = write_output_table(snapshot, active, key, audit=audit, tool_label=label,
+                                          output_paths=written_outputs)
+                if path is not None:
+                    written_outputs[key] = path
+
+            queue_email_delivery(email_queue, deliver)
+            return None
+    """).strip()
+    scope_setup = scope_setup.replace("    __EMAIL__\n", textwrap.indent(email, "    ") + "\n" if native_email else "")
+    source = source.replace(old, textwrap.indent(scope_setup, "    ") + "\n\n" + old)
+    source = source.replace("import _transform\n", "import _BindingScope, _transform\n")
+    return source.replace("bound_operations, run_stage=", "bound_operations, macro_scope=macro_scope, run_stage=")
+
+
+def _normalized_control_anchor(node, spec, arguments):
+    config = node.config.get("normalized", node.config)
+    return config.get("control_anchor") or ("Control" if "Control" in arguments else spec.control_param or "Control")
 
 
 def _declared_field_kind(dtype: str) -> str:
@@ -287,6 +622,7 @@ class _SubgraphEmitter:
         amp_engine: bool | None = None,
         debug_trace: bool = False,
         semantics: str = "strict",
+        macro_configs: dict[str, ConfigSpec] | None = None,
     ) -> None:
         from alteryx2python.ir.canonical import build_canonical_plan
 
@@ -294,10 +630,24 @@ class _SubgraphEmitter:
         self.canonical_plan = build_canonical_plan(opt.workflow, opt.parameter_expressions)
         self.operators = {operator.node_id: operator for operator in self.canonical_plan.operators}
         self.workflow = opt.workflow
+        self.action_bindings: dict[str, list[dict[str, Any]]] = {}
+        for binding in self.workflow.metadata.get("action_bindings", ()):
+            if binding["kind"] != "expression":
+                self.action_bindings.setdefault(binding["node_id"], []).append(binding)
+        self.dynamic_containers = {
+            node.node_id for node in self.workflow.nodes
+            if any(binding["kind"] == "disabled" for binding in self.action_bindings.get(node.node_id, ()))
+        }
         self.config_spec = config_spec
+        self.macro_configs = macro_configs or {}
+        self.uses_scope = is_macro or any(
+            node.tool_type in {"MacroSubgraphCall", "MacroLoopCall"}
+            or (node.tool_type in {"DbFileInput", "DbFileOutput"} and self.action_bindings.get(node.node_id))
+            for node in self.workflow.nodes
+        )
         self.writes_yxdb = any(entry.get("format") == "yxdb" for entry in config_spec.outputs.values())
         self.delivery_profile = delivery_profile
-        self.linker = helper_linker if helper_linker is not None else SourceLinker()
+        self.linker = helper_linker if helper_linker is not None else BindingSourceLinker()
         self.is_macro = is_macro
         self.amp_engine = amp_engine
         self.debug_trace = debug_trace
@@ -606,6 +956,16 @@ class _SubgraphEmitter:
         in_kinds = dict(self.column_kinds_by_var.get(in_var, {}))
         imps: set[str] = set()
         params_used: set[str] = set()
+
+        bindings = self.action_bindings.get(node.node_id, ())
+        dynamic_body = lower_action_tabular(self, kind, cfg, frame, bindings, param_names,
+                                           sort_groups=not self.amp_engine)
+        if dynamic_body is not None:
+            return dynamic_body, imps, self._binding_params(bindings, param_names), [], False, {}
+
+        if kind == "Detour" and (route_binding := node.metadata.get("detour_binding")):
+            test = emit_action_code(route_binding["expression"], param_names, self.linker)
+            return [f"return (None, {frame}.copy()) if {test} else ({frame}.copy(), None)"], imps, self._binding_params([route_binding], param_names), [], False, {}
 
         if kind == "Detour" and (route := node.metadata.get("detour_parameter")):
             param = param_names[route]
@@ -986,15 +1346,20 @@ class _SubgraphEmitter:
         if kind in {"MacroInput", "MacroBoundaryInput", "MacroOutput"}:
             return ([f"return {frame}.copy()"] if arg_names else ["return pd.DataFrame()"]), imps, params_used, [], bool(arg_names), dict(in_kinds)
 
-        if kind == "TextInput" and self.is_macro:
+        if kind == "TextInput" and (self.is_macro or bindings):
             from alteryx2python.generator.native_io import lower_io
 
             # Private macro reference tables are local to the body; the caller
             # only supplies frames at the declared macro input anchors.
             ref_key = self.config_spec.reference_key_by_node[node.node_id]
-            cells = self.config_spec.references[ref_key].get("cell_parameters", {})
-            cfg["_cell_parameters"] = cells
+            cells = dict(self.config_spec.references[ref_key].get("cell_parameters", {}))
             params_used.update(cells.values())
+            for binding in bindings:
+                if binding["kind"] == "cell":
+                    row, column = binding["path"][1:]
+                    cells[f"{row}:{column}"] = emit_action_code(binding["expression"], param_names, self.linker)
+            params_used.update(self._binding_params(bindings, param_names))
+            cfg["_cell_parameters"] = cells
             body = lower_io(kind, cfg, None, self)
             return body, imps, params_used, [], False, {}
 
@@ -1130,9 +1495,7 @@ class _SubgraphEmitter:
             return body, imps, params_used, [], False, {}
 
         if kind == "LockInInput":
-            from alteryx2python.generator.native_io import lower_sqlite_input
-
-            return lower_sqlite_input(cfg, self.linker), imps, params_used, [], False, {}
+            return lower_action_sqlite(cfg, bindings, param_names, self.linker), imps, self._binding_params(bindings, param_names), [], False, {}
 
         if kind == "DateTimeNow":
             from alteryx2python.tools.datetime import datetime_tool_format
@@ -1152,11 +1515,11 @@ class _SubgraphEmitter:
         if kind == "BlobInput":
             if self.amp_engine and cfg.get("native_output") and str(cfg.get("modify_method", "")).casefold() == "none":
                 return ['raise ValueError("AMP Blob Input does not accept ModifyMethod=None")'], imps, params_used, [], False, {}
-            return [f"return operations['blob_input_{node.node_id}']({frame if arg_names else 'None'})"], imps, params_used, ["operations"], False, {}
+            key = f"blob_input_{node.node_id}"
+            dispatch = f"macro_scope.run_operation({key!r}, " if self.is_macro else f"operations[{key!r}]("
+            return [f"return {dispatch}{frame if arg_names else 'None'})"], imps, params_used, ["macro_scope" if self.is_macro else "operations"], False, {}
 
         if kind in {"Directory", "DynamicInput", "RunCommand"}:
-            if self.is_macro:
-                raise UnsupportedLowering(f"{kind} #{node.node_id} needs an external operation binding in a reusable macro")
             if kind == "Directory":
                 key = f"directory_{node.node_id}"
                 call_args = ""
@@ -1167,12 +1530,15 @@ class _SubgraphEmitter:
                 self.needs_commands = True
                 key = f"command_{node.node_id}"
                 args = [frame if arg_names else "None"]
-                for binding in self.opt.parameter_bindings:
-                    if binding.get("kind") == "command" and str(binding["node_id"]) == node.node_id:
-                        parameter = param_names[binding["name"]]
-                        params_used.add(parameter)
-                        args.append(f"{binding['path'][0]}={parameter}")
+                for binding in bindings:
+                    if binding["kind"] == "command":
+                        value = emit_action_code(binding["expression"], param_names, self.linker)
+                        args.append(f"{binding['path'][0]}={value}")
+                params_used.update(self._binding_params(bindings, param_names))
                 call_args = ", ".join(args)
+            if self.is_macro:
+                args = f", {call_args}" if call_args else ""
+                return [f"return macro_scope.run_operation({key!r}{args})"], imps, params_used, ["macro_scope"], False, {}
             return [f"return operations[{key!r}]({call_args})"], imps, params_used, ["operations"], False, {}
 
         if kind in {"PortfolioComposerTable", "PortfolioComposerText", "PortfolioComposerLayout"}:
@@ -1240,45 +1606,48 @@ class _SubgraphEmitter:
         if kind in {"GenerateRows", "MultiFieldFormula", "MultiRowFormula", "Message", "ControlContainer"}:
             return self._lower_special_stateful(node, cfg, arg_names, outputs, param_names, static_consts, in_kinds)
 
-        if kind == "MacroSubgraphCall":
-            m_key = node.metadata["reusable_macro_key"]
-            m_spec = self.opt.reusable_macros[m_key]
-            fn_name = f"run_{m_key}"
-            imps.add(f"from .macros.{m_key} import {fn_name}")
-            ordered_args = [arg_names.get(a) or next(iter(arg_names.values())) for a in m_spec.input_anchors] if arg_names else []
-            caller_ans = node.metadata.get("macro_call_answers", {})
-            kw_parts: list[str] = []
-            for p_entry in m_spec.parameters:
-                p_orig = p_entry["name"]
-                p_py = _ident(p_entry.get("python_name") or p_orig, "param")
-                val = caller_ans.get(p_orig, p_entry.get("default"))
-                kw_parts.append(f"{p_py}={val!r}")
-            all_args = ", ".join([*ordered_args, *kw_parts])
-            return [f"return {fn_name}({all_args})"], imps, params_used, [], False, {}
+        if kind in {"MacroSubgraphCall", "MacroLoopCall"}:
+            from alteryx2python.app_bindings import apply_macro_input_field_map
 
-        if kind == "MacroLoopCall":
-            m_key = node.metadata["loop_macro_key"]
-            m_spec = self.opt.loop_macros[m_key]
-            fn_name = f"run_{m_key}_{m_spec.kind}"
+            loop = kind == "MacroLoopCall"
+            m_key = node.metadata["loop_macro_key" if loop else "reusable_macro_key"]
+            spec = self.opt.loop_macros[m_key] if loop else self.opt.reusable_macros[m_key]
+            fn_name = f"run_{m_key}_{spec.kind}" if loop else f"run_{m_key}"
             imps.add(f"from .macros.{m_key} import {fn_name}")
-            if m_spec.kind == "batch":
-                ctrl_anchor = m_spec.control_anchor or ("Control" if "Control" in arg_names else m_spec.control_param or "Control")
-                ctrl_arg = arg_names.get(ctrl_anchor)
-                if ctrl_arg is None:
-                    raise UnsupportedLowering(f"Batch macro control input is missing: {ctrl_anchor}")
-                data_args = [arg_names[anchor] for anchor in m_spec.input_anchors]
-                caller_ans = dict(node.metadata.get("macro_call_answers", {}))
-                control_fields = {name: caller_ans.get(name) for name in m_spec.control_parameters}
-                for line in str(caller_ans.get("ControlParams", "")).splitlines():
-                    k, sep, f_n = line.partition("=")
-                    if not sep or k not in control_fields or not f_n:
-                        raise UnsupportedLowering(f"Invalid batch control mapping: {line!r}")
-                    control_fields[k] = f_n
-                call_parts = [ctrl_arg, *data_args, f"control_fields={control_fields!r}"]
-                return [f"return {fn_name}({', '.join(call_parts)})"], imps, params_used, [], False, {}
-            else:
-                ordered_args = [arg_names.get(a) or next(iter(arg_names.values())) for a in m_spec.input_anchors] if arg_names else []
-                return [f"return {fn_name}({', '.join(ordered_args)})"], imps, params_used, [], False, {}
+            args = [f"macro_scope.child({node.node_id!r})"]
+            body = []
+            data_args = dict(arg_names)
+            kwargs = []
+            if loop and spec.kind == "batch":
+                anchor = _normalized_control_anchor(node, spec, data_args)
+                if anchor not in data_args:
+                    raise UnsupportedLowering(f"Batch macro control input is missing: {anchor}")
+                control = data_args.pop(anchor)
+                args.append(control)
+                if not spec.output_anchors:
+                    body.extend([f"if len({control}) == 0:", "    return None"])
+                kwargs.append(f"control_fields={node.metadata['macro_control_fields']!r}")
+            input_fields = {
+                (child.config.get("normalized", child.config).get("name") or "Input"):
+                    child.config.get("normalized", child.config).get("fields", ())
+                for child in spec.workflow.nodes if child.tool_type in {"MacroInput", "MacroBoundaryInput"}
+            }
+            for anchor in spec.input_anchors:
+                value = data_args.get(anchor)
+                if value is None and len(spec.input_anchors) == len(data_args) == 1:
+                    value = next(iter(data_args.values()))
+                if value is None:
+                    raise UnsupportedLowering(f"Macro #{node.node_id} input is missing: {anchor}")
+                if binding := node.metadata.get("macro_input_field_maps", {}).get(anchor):
+                    mapper = self.linker.function(apply_macro_input_field_map)
+                    value = f"{mapper}({value}, {binding!r}, {input_fields.get(anchor, ())!r})"
+                args.append(value)
+            if not loop:
+                names = self.macro_configs[m_key].python_param_names
+                answers = node.metadata.get("macro_call_answers", {})
+                kwargs.extend(f"{names[p['name']]}={answers[p['name']]!r}"
+                              for p in spec.parameters if p["name"] in answers)
+            return [*body, f"return {fn_name}({', '.join([*args, *kwargs])})"], imps, params_used, ["macro_scope"], False, {}
 
         return None
 
@@ -1302,11 +1671,14 @@ class _SubgraphEmitter:
                 return ["return None"], imps, params_used, [], False, {}
             from alteryx2python.tools.canvas import control_log_frame
 
-            active = "False" if cfg.get("disabled") else (f"len({arg_names['Control']}.index) > 0" if "Control" in arg_names else "True")
-            if node.metadata.get("disabled_parameter") and node.metadata["disabled_parameter"] in param_names:
-                p_py = param_names[node.metadata["disabled_parameter"]]
-                params_used.add(p_py)
-                active = f"(not {p_py}) and ({active})"
+            active = f"len({arg_names['Control']}.index) > 0" if "Control" in arg_names else "True"
+            disabled = [binding for binding in self.action_bindings.get(node.node_id, ()) if binding["kind"] == "disabled"]
+            if disabled:
+                test = emit_action_code(disabled[0]["expression"], param_names, self.linker)
+                params_used.update(self._binding_params(disabled, param_names))
+                active = f"(not ({test})) and ({active})"
+            elif cfg.get("disabled"):
+                active = "False"
             h_log = self.linker.function(control_log_frame)
             return [f"return {h_log}({node.node_id!r}, {active})"], imps, params_used, [], False, {}
 
@@ -1679,7 +2051,12 @@ class _SubgraphEmitter:
         used_func_names = {"run_pipeline", "transform", "_transform", "_call_stage", "run_stage"}
         used_var_names: set[str] = {"audit", "config", "params", "results", "read_table", "write_result", "operations", "run_stage", "workflow_errors"} | set(param_names.values())
         var_by_anchor: dict[tuple[str, str], str] = {}
-        orchestration_lines: list[str] = []
+        action_names = {name: f"params[{py!r}]" for name, py in param_names.items()}
+        orchestration_lines = [
+            ("    if not macro_scope.probe: " if self.is_macro else "    ")
+            + emit_action_code(validation, action_names, self.linker)
+            for validation in self.workflow.metadata.get("action_validations", ())
+        ]
         mapping_entries: list[dict[str, Any]] = []
         compiled_ops: dict[str, _CompiledOp] = {}
 
@@ -1724,8 +2101,10 @@ class _SubgraphEmitter:
                 var_by_anchor[(node_id, "Output")] = var_name
                 used_io_helpers.add("read_input_table")
                 tool_lbl = f"DbFileInput #{node.source_tool_id or node_id}"
-                read = (f"read_input_table(config, {in_key!r})" if self.is_macro
-                        else f"read_table('inputs', {in_key!r}, {tool_lbl!r})")
+                binding = self._io_binding(node, cfg, "inputs", in_key, action_names)
+                scope_key = f"input_{node_id}" if self.is_macro else in_key
+                read = (f"macro_scope.read_table('inputs', {scope_key!r}, {tool_lbl!r}, {binding})"
+                        if self.uses_scope else f"read_table('inputs', {in_key!r}, {tool_lbl!r})")
                 read_lines = [f"    {var_name} = {read}", *self._trace_lines(node_id, ("Output",), (var_name,))]
                 guards = self._build_guards(node, by_id, var_by_anchor, param_names, container_guards)
                 if guards:
@@ -1746,7 +2125,7 @@ class _SubgraphEmitter:
                 })
                 continue
 
-            if node.tool_type == "TextInput" and not self.is_macro:
+            if node.tool_type == "TextInput" and not self.is_macro and not self.action_bindings.get(node.node_id):
                 ref_key = self.config_spec.reference_key_by_node[node_id]
                 var_name = alloc_var(f"{ref_key}_df")
                 var_by_anchor[(node_id, "Output")] = var_name
@@ -1790,14 +2169,14 @@ class _SubgraphEmitter:
                 if "False" not in guards:
                     sink_keys.append(out_key)
                 tool_lbl = f"{node.tool_type} #{node.source_tool_id or node_id}"
-                write_lines = (
-                    [f"written_outputs[{out_key!r}] = write_output_table({src_var}, config, {out_key!r})"]
-                    if self.is_macro else [
-                        f"results[{out_key!r}] = {src_var}",
-                        "if write_result is not None:",
-                        f"    write_result({src_var}, {out_key!r}, {tool_lbl!r})",
-                    ]
-                )
+                binding = self._io_binding(node, cfg, "outputs", out_key, action_names)
+                write_lines = [] if self.is_macro else [f"results[{out_key!r}] = {src_var}"]
+                if self.uses_scope:
+                    scope_key = f"output_{node_id}" if self.is_macro else out_key
+                    write_lines.append(f"macro_scope.write_table({src_var}, {scope_key!r}, {tool_lbl!r}, {binding})")
+                else:
+                    write_lines.extend(["if write_result is not None:",
+                                        f"    write_result({src_var}, {out_key!r}, {tool_lbl!r})"])
                 if guards:
                     orchestration_lines.append(f"    if {' and '.join(guards)}:")
                     orchestration_lines.extend("        " + line for line in write_lines)
@@ -1837,6 +2216,7 @@ class _SubgraphEmitter:
             consumed = consumed_by_node.get(node_id, set())
             node_consts = node.metadata.get("workflow_constants") or static_consts
             python_body = None
+            aliases = {}
             if node.tool_type in {"MacroSubgraphCall", "MacroLoopCall", "DateTimeNow"}:
                 all_outputs = tuple(a.name for a in node.output_anchors)
             elif node.tool_type == "ControlContainer":
@@ -1850,8 +2230,7 @@ class _SubgraphEmitter:
                 from alteryx2python.generator.python_tool import lower_python_script, saved_python_script
 
                 python_body, all_outputs = lower_python_script(saved_python_script(cfg), arg_names, node_consts, self.linker)
-                if missing_outputs := consumed - set(all_outputs):
-                    raise UnsupportedLowering(f"Python Tool #{node_id} does not write outputs: {', '.join(sorted(missing_outputs))}")
+                aliases = python_anchor_aliases(all_outputs, consumed, node_id)
             elif node.tool_type in {"MacroInput", "MacroBoundaryInput", "MacroOutput"}:
                 all_outputs = ("Output",)
             else:
@@ -1912,8 +2291,8 @@ class _SubgraphEmitter:
                     self.column_kinds_by_var[v_name] = out_kinds
 
             guards = self._build_guards(node, by_id, var_by_anchor, param_names, container_guards)
-            for g_p in self._guard_params(node, by_id, param_names):
-                p_used.add(g_p)
+            for alias, canonical in aliases.items():
+                var_by_anchor[node_id, alias] = var_by_anchor[node_id, canonical]
 
             audit_lbl, audit_sum = self._describe_node_audit(node, cfg)
             op = _CompiledOp(
@@ -1925,7 +2304,7 @@ class _SubgraphEmitter:
                 arg_names=arg_names,
                 output_anchors=eff_outputs,
                 output_vars=out_vars,
-                param_kwargs=sorted(p_used - set(self._guard_params(node, by_id, param_names))),
+                param_kwargs=sorted(p_used),
                 runtime_kwargs=rt_kwargs,
                 body_lines=body_lines,
                 imports=imps,
@@ -1946,10 +2325,10 @@ class _SubgraphEmitter:
         mapping_entries.extend(stage_mappings)
 
         # Collect terminal non-sink frames (for pure-transform workflows & Macro bodies)
+        consumed_vars = {variable for route, variable in var_by_anchor.items() if consumers_count.get(route)}
         terminals = {
-            f"{nid}:{anchor}": var_name
-            for (nid, anchor), var_name in var_by_anchor.items()
-            if not consumers_count.get((nid, anchor))
+            f"{nid}:{anchor}": variable
+            for (nid, anchor), variable in var_by_anchor.items() if variable not in consumed_vars
         }
         terminal_items = ", ".join(f"{key!r}: {var}" for key, var in terminals.items())
 
@@ -1963,12 +2342,17 @@ class _SubgraphEmitter:
             has_sinks = "write_output_table" in used_io_helpers
             trace_arg = ", trace_hook=None" if self.debug_trace else ""
             trace_call = ", trace_hook=trace_hook" if self.debug_trace else ""
+            scope_arg = ", macro_scope=None" if self.uses_scope else ""
+            scope_setup = (["    if macro_scope is None:",
+                            "        macro_scope = _BindingScope(lambda section, key, label, binding: read_table(section, key, label),",
+                            "                                    None, operations)"] if self.uses_scope else [])
             run_lines = [
                 "def _call_stage(func, /, *args, **kwargs):",
                 "    return func(*args, **kwargs)",
                 "",
                 "",
-                f"def _transform(read_table, params, operations, *, run_stage=_call_stage, audit=None, write_result=None{trace_arg}):",
+                f"def _transform(read_table, params, operations, *, run_stage=_call_stage, audit=None, write_result=None{scope_arg}{trace_arg}):",
+                *scope_setup,
                 *(["    results = {}"] if has_sinks else []),
                 *error_setup,
                 *orchestration_lines,
@@ -1996,25 +2380,14 @@ class _SubgraphEmitter:
             io_block = ""
         else:
             run_lines = [
-                "def run_pipeline(config: dict) -> dict:",
-                '    params = config.get("parameters", {})',
+                "def run_pipeline(macro_scope, params):",
             ]
-            if "write_output_table" in used_io_helpers:
-                run_lines.append("    written_outputs = {}")
             run_lines.extend(error_setup)
             run_lines.extend(orchestration_lines)
             run_lines.extend(error_check)
             run_lines.append('    return {"frames": {' + terminal_items + "}}")
 
-        if self.is_macro and io_imports:
-            io_block = (
-                "if __package__:\n"
-                f"    from .io_utils import {', '.join(io_imports)}\n"
-                "else:\n"
-                f"    from io_utils import {', '.join(io_imports)}"
-            )
-        else:
-            io_block = ""
+        io_block = ""
 
         if self.linker.imports:
             all_imports |= {imp for imp in self.linker.imports if not imp.startswith("from __future__")}
@@ -2052,15 +2425,16 @@ class _SubgraphEmitter:
                 header_parts.append(block)
 
         stage_blocks = [code for _, _, code in self.stage_defs]
-        orchestration = [*stage_blocks, "\n".join(run_lines)]
+        scope_blocks = [_SCOPE_SOURCE.strip()] if self.uses_scope and not self.is_macro else []
+        orchestration = [*scope_blocks, *stage_blocks, "\n".join(run_lines)]
         compute_names = set()
         if not self.is_macro:
             compute_stages = [
                 (name, code) for name, node_ids, code in self.stage_defs
-                if all("operations" not in compiled_ops[node_id].runtime_kwargs for node_id in node_ids)
+                if all(not {"operations", "macro_scope"}.intersection(compiled_ops[node_id].runtime_kwargs) for node_id in node_ids)
             ]
             compute_names = {name for name, _ in compute_stages}
-            orchestration = [code for name, _, code in self.stage_defs if name not in compute_names]
+            orchestration = [*scope_blocks, *(code for name, _, code in self.stage_defs if name not in compute_names)]
             orchestration.append("\n".join(run_lines))
             self.transforms_source = self._stage_module(
                 "Workflow computations over in-memory tables.", header_parts[1:], [code for _, code in compute_stages],
@@ -2091,9 +2465,14 @@ class _SubgraphEmitter:
                                   if line.startswith(f"def {name}(")), 1)
 
         if not self.is_macro:
+            if self.uses_scope:
+                io_imports = sorted(set(io_imports) | ({"read_input_table"} if self.config_spec.inputs else set())
+                                    | ({"write_output_table"} if self.config_spec.outputs else set()))
             self.runner_source = render_runner_py(
                 self.config_spec, io_imports, self._link_operations(), debug_trace=self.debug_trace,
             )
+            if self.uses_scope:
+                self.runner_source = _extend_scoped_runner(self.runner_source, native_email=self.needs_email)
             full_source += (
                 '\n\ndef run_pipeline(config, **options):\n'
                 '    """Run the generated workflow with an optional I/O adapter."""\n'
@@ -2130,6 +2509,65 @@ class _SubgraphEmitter:
                 headers.append(_format_import_statement(statement))
         return "\n\n".join(headers) + ("\n\n\n" + body if body else "") + "\n"
 
+    def _io_binding(self, node, cfg, section, key, names):
+        bindings = self.action_bindings.get(node.node_id, ())
+        entry = getattr(self.config_spec, section)[key]
+        fmt = entry.get("format")
+        input_side = section == "inputs"
+        fields = []
+        for binding in bindings:
+            path = binding["path"]
+            value = emit_action_code(binding["expression"], names, self.linker)
+            if binding["kind"] == "file":
+                # Retain the old replay-binding contract for simple root file
+                # parameters; richer expressions and child files resolve here.
+                if not self.is_macro and "parameter" in entry and len(bindings) == 1:
+                    from alteryx2python.generator.action_bindings import ConfigurationBinding, legacy_parameter_binding
+
+                    simple = legacy_parameter_binding(ConfigurationBinding(
+                        binding["node_id"], tuple(path), binding["kind"],
+                        BindingExpression.from_dict(binding["expression"]), binding["native_destination"],
+                    ))
+                    if simple and not simple.get("prefix") and not simple.get("suffix"):
+                        continue
+                from pathlib import PureWindowsPath
+
+                suffix = PureWindowsPath(str(cfg["file"]).partition("|||")[0]).suffix.lower()
+                fields.extend([f"'_bound_file': {value}", f"'expected_suffix': {suffix!r}"])
+                if input_side and fmt == "excel":
+                    from alteryx2python.tools.dbfileinput import excel_selection_options
+
+                    selection = self.linker.function(excel_selection_options)
+                    options = {"skiprows": entry.get("skip_rows", 0), "nrows": entry.get("max_rows"),
+                               "header": 0 if entry.get("has_header", True) else None}
+                    fields.append(f"'_input_selection': {selection}(str({value}).partition('|||')[2], {options!r}) "
+                                  f"if '|||' in str({value}) else None")
+            elif binding["kind"] == "option":
+                option = path[1]
+                boolean = f"str({value}).strip().casefold() in ('true', '1')"
+                if path[0] == "file_attributes" and option in {"RecordLimit", "MaxRecords"}:
+                    fields.append(f"'max_rows': int({value}) if {value} else None")
+                elif option == "SuppressBlankFile" and not input_side:
+                    fields.append(f"'suppress_blank_file': {boolean}")
+                elif option == "PreserveFormat" and fmt == "excel" and not input_side:
+                    fields.append(f"'preserve_format': {boolean}")
+                elif option in {"HeaderRow", "FirstRowData"}:
+                    fields.append(f"'has_header': {'not (' + boolean + ')' if option == 'FirstRowData' else boolean}")
+                elif option == "ImportLine" and input_side:
+                    fields.append(f"'skip_rows': max(int({value} or 1) - 1, 0)")
+                elif option == "Delimeter" and fmt == "csv":
+                    fields.append(f"'delimiter': '\\t' if {value} == r'\\t' else ({value} or ',')")
+                elif option == "OutputOption" and fmt == "excel" and not input_side:
+                    from alteryx2python.tools.dbfileoutput import excel_output_mode
+
+                    mode = self.linker.function(excel_output_mode)
+                    fields.append(f"'excel_mode': {mode}({{'format_specific_options': {{'OutputOption': {value}}}}})")
+                elif option == "ForceQuotes" and fmt == "csv" and not input_side:
+                    fields.append(f"'quote_mode': str({value}).strip().casefold()")
+                else:
+                    raise UnsupportedLowering(f"Unsupported dynamic {node.tool_type} option at {binding['native_destination']}")
+        return "{" + ", ".join(fields) + "}" if fields else "None"
+
     def _link_operations(self) -> dict[str, str]:
         from alteryx2python.tools.delivery import run_checked_command
         from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_file_list
@@ -2146,7 +2584,8 @@ class _SubgraphEmitter:
             from alteryx2python.generator.native_io import target_read_blob_rows
 
             helpers["blob_input"] = self.linker.function(target_read_blob_rows)
-        if self.needs_commands:
+        if self.needs_commands or any(key.startswith("command_") for key in self.config_spec.operations):
+            self.needs_commands = True
             helpers["command"] = self.linker.function(run_checked_command)
         if self.needs_file_exists:
             from alteryx2python.expressions.functions import _file_exists
@@ -2208,22 +2647,21 @@ class _SubgraphEmitter:
             return "list_directory_files"
         return kind.lower()
 
-    def _guard_params(self, node: NodeIR, by_id: dict[str, NodeIR], param_names: dict[str, str]) -> list[str]:
-        found: list[str] = []
-        parent = node.config.get("container_id") or node.config.get("normalized", {}).get("container_id")
-        while parent and parent in by_id:
-            container = by_id[parent]
-            dp = container.metadata.get("disabled_parameter")
-            if dp and dp in param_names:
-                found.append(param_names[dp])
-            parent = container.config.get("container_id") or container.config.get("normalized", {}).get("container_id")
-        return found
+    @staticmethod
+    def _binding_params(bindings, names):
+        return {names[key] for binding in bindings
+                for key in BindingExpression.from_dict(binding["expression"]).parameters}
 
     def _detour_guards(self, param_names):
         from alteryx2python.runtime.scheduling import detour_exclusions
 
-        routes = {node.node_id: node.metadata["detour_parameter"] for node in self.workflow.nodes
-                  if "detour_parameter" in node.metadata}
+        names = {name: f"params[{py!r}]" for name, py in param_names.items()}
+        routes = {}
+        for node in self.workflow.nodes:
+            if binding := node.metadata.get("detour_binding"):
+                routes[node.node_id] = emit_action_code(binding["expression"], names, self.linker)
+            elif parameter := node.metadata.get("detour_parameter"):
+                routes[node.node_id] = names[parameter]
         self.detour_anchors = {(node, anchor) for node in routes for anchor in ("Left", "Right")}
         guards = {}
         for node_id, parameter in routes.items():
@@ -2231,7 +2669,7 @@ class _SubgraphEmitter:
                 nodes = [replace(node, config={"detour_right": right}) if node.node_id == node_id else node
                          for node in self.workflow.nodes]
                 _, skipped = detour_exclusions(nodes, self.workflow.edges, dynamic_detours=routes.keys() - {node_id})
-                check = f"params[{param_names[parameter]!r}]"
+                check = f"({parameter})"
                 for target in skipped:
                     guards.setdefault(target, []).append(f"not {check}" if right else check)
         return guards
@@ -2244,7 +2682,7 @@ class _SubgraphEmitter:
         param_names: dict[str, str],
         container_guards_fn,
     ) -> list[str]:
-        guards = container_guards_fn(node, by_id, self.workflow.edges)
+        guards = container_guards_fn(node, by_id, self.workflow.edges, dynamic_containers=self.dynamic_containers)
         if None in guards:
             return ["False"]
         conds = []
@@ -2253,8 +2691,14 @@ class _SubgraphEmitter:
                 source, anchor = guard
                 raise UnsupportedLowering(f"Control input {source}/{anchor} for node #{node.node_id} is unavailable")
             conds.append(f"not {var_by_anchor[guard]}.empty")
-        for gp in self._guard_params(node, by_id, param_names):
-            conds.append(f'not params[{gp!r}]')
+        parent = node.config.get("container_id")
+        names = {name: f"params[{py!r}]" for name, py in param_names.items()}
+        while parent:
+            for binding in self.action_bindings.get(parent, ()):
+                if binding["kind"] == "disabled":
+                    test = emit_action_code(binding["expression"], names, self.linker)
+                    conds.append(f"not ({test})")
+            parent = by_id[parent].config.get("container_id")
         return [*conds, *self.detour_guards.get(node.node_id, ())]
 
     def _emit_grouped_stages(
@@ -2568,11 +3012,11 @@ class ModularPackageGenerator:
             from alteryx2python.input_bindings import apply_input_bindings
 
             apply_input_bindings(prepared, input_bindings)
-            prepared.metadata["parameter_bindings"] = [
-                item
-                for item in prepared.metadata.get("parameter_bindings", [])
-                if item["kind"] != "file" or item["node_id"] not in input_bindings
-            ]
+            for key in ("parameter_bindings", "action_bindings"):
+                prepared.metadata[key] = [
+                    item for item in prepared.metadata.get(key, [])
+                    if item["kind"] != "file" or item["node_id"] not in input_bindings
+                ]
 
         opt = optimize_workflow_ir(
             prepared,
@@ -2610,10 +3054,21 @@ class ModularPackageGenerator:
             log_event_ids=log_event_ids,
         )
 
+        macro_specs = {**opt.reusable_macros, **opt.loop_macros}
+        macro_configs = {
+            key: extract_config(OptimizationResult(
+                workflow=spec.workflow,
+                parameters=spec.parameters,
+                parameter_bindings=spec.workflow.metadata.get("parameter_bindings", []),
+            ), delivery_profile=delivery_profile)
+            for key, spec in macro_specs.items()
+        }
+        _append_macro_bindings(opt, config_spec, macro_configs)
+
         from alteryx2python.runtime.executor import workflow_uses_amp
 
         amp_engine = workflow_uses_amp(original.source_xml) if original.source_xml else None
-        helper_linker = SourceLinker()
+        helper_linker = BindingSourceLinker()
         emitter = _SubgraphEmitter(
             opt,
             config_spec,
@@ -2622,7 +3077,12 @@ class ModularPackageGenerator:
             amp_engine=amp_engine,
             debug_trace=debug_trace,
             semantics=semantics,
+            macro_configs=macro_configs,
         )
+        formats = {entry.get("format", "") for entry in config_spec.outputs.values()}
+        emitter.needs_render_html = "render_html" in formats
+        emitter.needs_render_xlsx = "render_xlsx" in formats
+        emitter.needs_email = any(fmt.startswith("email_") for fmt in formats)
         pipeline_py, node_mappings = emitter.compile_pipeline()
 
         # Emit macro modules ONLY when reusable or loop macros exist
@@ -2631,10 +3091,10 @@ class ModularPackageGenerator:
             macro_files["macros/__init__.py"] = '"""Reusable and iterative/batch macro modules."""\n'
             for m_key, r_spec in sorted(opt.reusable_macros.items()):
                 macro_files[f"macros/{m_key}.py"] = self._render_reusable_macro_module(
-                    r_spec, helper_linker, delivery_profile, amp_engine, opt, semantics=semantics)
+                    r_spec, helper_linker, delivery_profile, amp_engine, opt, macro_configs, semantics=semantics)
             for m_key, l_spec in sorted(opt.loop_macros.items()):
                 macro_files[f"macros/{m_key}.py"] = self._render_loop_macro_module(
-                    l_spec, helper_linker, delivery_profile, amp_engine, opt, semantics=semantics)
+                    l_spec, helper_linker, delivery_profile, amp_engine, opt, macro_configs, semantics=semantics)
 
         config_toml = config_spec.to_toml()
         import tomllib
@@ -2761,6 +3221,7 @@ class ModularPackageGenerator:
         delivery_profile: str | None,
         amp_engine: bool,
         available: OptimizationResult,
+        macro_configs: dict[str, ConfigSpec],
         *,
         semantics: str = "strict",
     ) -> str:
@@ -2771,27 +3232,25 @@ class ModularPackageGenerator:
             reusable_macros=available.reusable_macros,
             loop_macros=available.loop_macros,
         )
-        sub_cfg = extract_config(sub_opt, delivery_profile=delivery_profile)
+        sub_cfg = macro_configs[spec.macro_key]
         sub_emitter = _SubgraphEmitter(
             sub_opt,
             sub_cfg,
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
             is_macro=True,
+            macro_configs=macro_configs,
             amp_engine=amp_engine,
             semantics=semantics,
         )
         body_py, stages = sub_emitter.compile_pipeline()
-        in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors] or ["input_df"]
+        in_args = [f"_macro_input_{index}" for index in range(len(spec.input_anchors))]
         param_defs = [f"{py_n}={val!r}" for py_n, val in sub_cfg.parameters.items()]
-        sig = ", ".join([*in_args, *(["*", *param_defs] if param_defs else [])])
-
-        # Find boundary inputs or first consumers in macro workflow
+        sig = ", ".join(["macro_scope", *in_args, *(["*", *param_defs] if param_defs else [])])
+        local_params = "{" + ", ".join(f"{py_n!r}: {py_n}" for py_n in sub_cfg.parameters) + "}"
         wrapper = [
             f"\n\ndef run_{spec.macro_key}({sig}):",
-            "    cfg = {'inputs': {}, 'outputs': {}, 'parameters': {" + ", ".join(f"{py_n!r}: {py_n}" for py_n in sub_cfg.parameters) + "}, 'runtime': {}}",
-            "    res = _run_macro_body(cfg, " + ", ".join(in_args) + ")",
-            "    return res",
+            "    return _run_macro_body(" + ", ".join(["macro_scope", local_params, *in_args]) + ")",
         ]
         return self._adapt_macro_body_module(
             body_py, spec.workflow, spec.input_anchors, spec.output_anchors, stages,
@@ -2804,6 +3263,7 @@ class ModularPackageGenerator:
         delivery_profile: str | None,
         amp_engine: bool,
         available: OptimizationResult,
+        macro_configs: dict[str, ConfigSpec],
         *,
         semantics: str = "strict",
     ) -> str:
@@ -2814,17 +3274,18 @@ class ModularPackageGenerator:
             reusable_macros=available.reusable_macros,
             loop_macros=available.loop_macros,
         )
-        sub_cfg = extract_config(sub_opt, delivery_profile=delivery_profile)
+        sub_cfg = macro_configs[spec.macro_key]
         sub_emitter = _SubgraphEmitter(
             sub_opt,
             sub_cfg,
             delivery_profile=delivery_profile,
             helper_linker=helper_linker,
             is_macro=True,
+            macro_configs=macro_configs,
             amp_engine=amp_engine,
             semantics=semantics,
         )
-        if spec.kind == "batch":
+        if spec.kind == "batch" and spec.output_anchors:
             from alteryx2python.tools.macro_engine import concat_batch_frames, empty_batch_outputs
 
             concat_batch = helper_linker.function(concat_batch_frames)
@@ -2835,7 +3296,7 @@ class ModularPackageGenerator:
             all_outs = [spec.iteration_output, *all_outs]
         adapted = self._adapt_macro_body_module(body_py, spec.workflow, spec.input_anchors, all_outs, stages, as_dict=True)
 
-        in_args = [_ident(a, "input") + "_df" for a in spec.input_anchors]
+        in_args = [f"_macro_input_{index}" for index in range(len(spec.input_anchors))]
         if spec.kind == "batch":
             from alteryx2python.tools.select import _expected_output_columns
 
@@ -2849,39 +3310,50 @@ class ModularPackageGenerator:
                 columns = _expected_output_columns(schema) or _expected_output_columns(schema.get("Input"))
                 if name in output_columns and columns:
                     output_columns[name] = columns
-            parameters = ["control_df: pd.DataFrame", *(f"{arg}: pd.DataFrame" for arg in in_args)]
+            parameters = ["macro_scope", "control_df: pd.DataFrame", *(f"{arg}: pd.DataFrame" for arg in in_args)]
             signature = ", ".join([*parameters, "*", "control_field=None", "control_fields=None"])
-            body_args = ", ".join(["cfg", *in_args])
-            empty_args = ", ".join(["cfg", *(f"{arg}.iloc[:0].copy()" for arg in in_args)])
-            loop_fn = textwrap.dedent(
-                f'''
-
-                def run_{spec.macro_key}_batch({signature}):
-                    if len(control_df) == 0:
-                        cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": {sub_cfg.parameters!r}, "runtime": {{}}}}
-                        empty = {empty_batch}({output_columns!r}, lambda: _run_macro_body({empty_args}))
-                        results = list(empty.values())
-                        return results[0] if len(results) == 1 else tuple(results)
-                    parameters = {control_parameters!r}
-                    if control_fields is None:
-                        if len(parameters) != 1:
-                            raise ValueError("Batch macro requires explicit control fields")
-                        control_fields = {{next(iter(parameters)): control_field}}
-                    columns = [control_fields[name] for name in parameters]
-                    if columns == [None] and len(control_df.columns) == 1:
-                        columns = list(control_df.columns)
-                    if any(column not in control_df for column in columns):
-                        raise ValueError("Batch macro requires a valid control field for each parameter")
-                    collected: dict[str, list[pd.DataFrame]] = {{name: [] for name in {spec.output_anchors!r}}}
-                    for control_values in control_df[columns].itertuples(index=False, name=None):
-                        cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": dict(zip(parameters.values(), control_values)), "runtime": {{}}}}
-                        step_out = _run_macro_body({body_args})
-                        for name in {spec.output_anchors!r}:
-                            collected[name].append(step_out[name])
-                    results = [{concat_batch}(frames, {spec.output_mode!r}) for frames in collected.values()]
-                    return results[0] if len(results) == 1 else tuple(results)
-                '''
-            )
+            body_args = ", ".join(["macro_scope", "bound_parameters", *in_args])
+            empty_args = ", ".join(["macro_scope.schema_probe()", repr(sub_cfg.parameters),
+                                    *(f"{arg}.iloc[:0].copy()" for arg in in_args)])
+            if all_outs:
+                empty_return = [
+                    f"empty = {empty_batch}({output_columns!r}, lambda: _run_macro_body({empty_args}))",
+                    "return next(iter(empty.values())) if len(empty) == 1 else tuple(empty.values())",
+                ]
+                start = [f"collected = {{name: [] for name in {spec.output_anchors!r}}}"]
+                invoke = [
+                    f"step_out = _run_macro_body({body_args})",
+                    "for name, frames in collected.items():",
+                    "    frames.append(step_out[name])",
+                ]
+                end = [f"results = [{concat_batch}(frames, {spec.output_mode!r}) for frames in collected.values()]",
+                       "return results[0] if len(results) == 1 else tuple(results)"]
+            else:
+                empty_return = ["return None"]
+                start = []
+                invoke = [f"_run_macro_body({body_args})"]
+                end = ["return None"]
+            lines = [
+                f"def run_{spec.macro_key}_batch({signature}):",
+                "    if len(control_df) == 0:",
+                *(f"        {line}" for line in empty_return),
+                f"    parameters = {control_parameters!r}",
+                "    if control_fields is None:",
+                "        if len(parameters) != 1:",
+                '            raise ValueError("Batch macro requires explicit control fields")',
+                "        control_fields = {next(iter(parameters)): control_field}",
+                "    columns = [control_fields.get(name) for name in parameters]",
+                "    if columns == [None] and len(control_df.columns) == 1:",
+                "        columns = list(control_df.columns)",
+                "    if any(column not in control_df for column in columns):",
+                '        raise ValueError("Batch macro requires a valid control field for each parameter")',
+                *(f"    {line}" for line in start),
+                "    for control_values in control_df[columns].itertuples(index=False, name=None):",
+                f"        bound_parameters = {{**{sub_cfg.parameters!r}, **dict(zip(parameters.values(), control_values))}}",
+                *(f"        {line}" for line in invoke),
+                *(f"    {line}" for line in end),
+            ]
+            loop_fn = "\n\n" + "\n".join(lines) + "\n"
             return adapted + loop_fn
 
         iter_in_idx = spec.input_anchors.index(spec.iteration_input) if spec.iteration_input in spec.input_anchors else 0
@@ -2889,13 +3361,12 @@ class ModularPackageGenerator:
         loop_fn = textwrap.dedent(
             f'''
 
-            def run_{spec.macro_key}_iterative({", ".join(f"{a}: pd.DataFrame" for a in in_args)}):
+            def run_{spec.macro_key}_iterative({", ".join(["macro_scope", *(f"{a}: pd.DataFrame" for a in in_args)])}):
                 collected: dict[str, list[pd.DataFrame]] = {{name: [] for name in {spec.output_anchors!r}}}
                 current = {iter_var}.copy()
                 for _ in range({spec.iteration_limit}):
                     {iter_var} = current
-                    cfg = {{"inputs": {{}}, "outputs": {{}}, "parameters": {{}}, "runtime": {{}}}}
-                    step_out = _run_macro_body(cfg, {", ".join(in_args)})
+                    step_out = _run_macro_body({", ".join(["macro_scope", repr(sub_cfg.parameters), *in_args])})
                     for name in {spec.output_anchors!r}:
                         if name in step_out:
                             collected[name].append(step_out[name])
@@ -2925,12 +3396,10 @@ class ModularPackageGenerator:
         *,
         as_dict: bool = False,
     ) -> str:
-        """Rewrite macro body's run_pipeline(config) into _run_macro_body(config, *inputs)."""
+        """Bind a generated macro computation to its caller's frames and scope."""
         in_nodes = [n for n in macro_wf.nodes if n.tool_type in {"MacroInput", "MacroBoundaryInput"}]
         out_nodes = [n for n in macro_wf.nodes if n.tool_type == "MacroOutput"]
-        in_arg_names = [_ident(a, "input") + "_df" for a in input_anchors]
-        if not as_dict and not in_arg_names:
-            in_arg_names = ["input_df"]
+        in_arg_names = [f"_macro_input_{index}" for index in range(len(input_anchors))]
         anchor_to_arg = dict(zip(input_anchors, in_arg_names))
 
         # Map MacroInput stage function name -> corresponding input parameter name
@@ -2991,8 +3460,7 @@ class ModularPackageGenerator:
                                     nid_part = str(fk.value).split(":", 1)[0]
                                     frame_var_by_nid[nid_part] = fv.id
 
-                new_body: list[ast.stmt] = []
-                for stmt in node.body[:-1]:
+                for stmt in ast.walk(node):
                     if (
                         isinstance(stmt, ast.Assign)
                         and isinstance(stmt.value, ast.Call)
@@ -3006,17 +3474,17 @@ class ModularPackageGenerator:
                             args=[],
                             keywords=[],
                         )
-                    new_body.append(stmt)
-
                 out_vars: dict[str, str] = {}
                 for o_name in output_anchors:
                     nid = out_name_to_id.get(o_name)
                     if nid and nid in frame_var_by_nid:
                         out_vars[o_name] = frame_var_by_nid[nid]
-                    elif frame_var_by_nid:
-                        out_vars[o_name] = next(iter(frame_var_by_nid.values()))
+                    else:
+                        raise UnsupportedLowering(f"Unmapped macro output anchor {o_name!r} in {macro_wf.source_file}")
 
-                if as_dict:
+                if not out_vars:
+                    ret_expr = ast.Constant(value=None)
+                elif as_dict:
                     ret_expr = ast.Dict(
                         keys=[ast.Constant(k) for k in out_vars],
                         values=[ast.Name(id=v, ctx=ast.Load()) for v in out_vars.values()],
@@ -3028,7 +3496,6 @@ class ModularPackageGenerator:
                         elts=[ast.Name(id=v, ctx=ast.Load()) for v in out_vars.values()],
                         ctx=ast.Load(),
                     )
-                new_body.append(ast.Return(value=ret_expr))
-                node.body = new_body
+                node.body[-1] = ast.Return(value=ret_expr)
 
         return ast.unparse(ast.fix_missing_locations(tree)) + "\n"

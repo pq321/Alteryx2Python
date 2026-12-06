@@ -14,7 +14,10 @@ import textwrap
 from xml.etree import ElementTree as ET
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
-from alteryx2python.generator.source_linker import SourceLinker, UnsupportedLowering, strip_annotations, RemoveTracing, simplify_template
+from alteryx2python.generator.package_compiler import (
+    BindingSourceLinker, emit_action_code, lower_action_sqlite, lower_action_tabular, python_anchor_aliases,
+)
+from alteryx2python.generator.source_linker import UnsupportedLowering, strip_annotations, RemoveTracing, simplify_template
 from alteryx2python.generator.vectorized_lowering import expression_literal
 from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 from alteryx2python.tools.crew_macros import BARRIER_TYPES, barrier_routes, ensure_fields, ordered_anchors
@@ -35,7 +38,7 @@ SPECIAL_TEMPLATES = frozenset({'Formula', 'Filter', 'BlockUntilDone', 'ToolConta
     'GenerateRows', 'MultiFieldFormula', 'MultiRowFormula',
     'TextBox', 'HtmlBox', 'BrowseV2', 'Message', 'RunCommand', 'Email', 'PortfolioComposerText',
     'PortfolioComposerTable', 'PortfolioComposerLayout', 'PortfolioComposerRender',
-    'MacroBoundaryInput', 'MacroOutput', 'MacroResult', 'ControlContainer', 'JupyterCode',
+    'MacroBoundaryInput', 'MacroOutput', 'MacroResult', 'MacroBatchEffect', 'ControlContainer', 'JupyterCode',
     'WaitASecond', 'WaitSeconds', 'CReWWaitASecond', 'CReWEnsureFields', 'FrequencyTable'} | BARRIER_TYPES)
 
 
@@ -256,7 +259,7 @@ class ReadableArtifact:
 
 class ReadablePythonGenerator:
     def __init__(self):
-        self.linker = SourceLinker()
+        self.linker = BindingSourceLinker()
         self.functions = []
         self.mapping = []
         self.profile = None
@@ -264,6 +267,7 @@ class ReadablePythonGenerator:
         self.parameters = []
         self.parameter_names = {}
         self.reusable = None
+        self.effect_batches = {}
 
     def expression(self, expression, literal_names=None):
         from alteryx2python.generator.parameters import ParameterExpression
@@ -335,6 +339,9 @@ class ReadablePythonGenerator:
         raise UnsupportedLowering(f'Unsupported expression AST: {type(expression).__name__}')
 
     def _expand_macros(self, workflow, stack=()):
+        from alteryx2python.app_bindings import decode_macro_caller_values
+        from alteryx2python.generator.ir_optimizer import _extract_macro_caller_answers
+        from alteryx2python.generator.macro_effects import summarize_macro_effects
         from alteryx2python.generator.macro_sources import resolve_macro_path
         from alteryx2python.parser.xml_parser import XmlWorkflowParser
         from alteryx2python.runtime.app_config import prepare_workflow
@@ -353,21 +360,43 @@ class ReadablePythonGenerator:
             from alteryx2python.workflow_events import workflow_events
             if workflow_events(xml):
                 raise UnsupportedLowering(f'Macro-local workflow events require a dedicated template: {raw}')
-            if root.find('.//BatchMacro') is not None or root.find('.//IterativeMacro') is not None:
-                raise UnsupportedLowering(f'Batch/iterative macro needs a dedicated verified template: {raw}')
-            answers = dict(config.get('macro_answers', {}))
-            values = config.get('Value', [])
-            for value in values if isinstance(values, list) else [values]:
-                if isinstance(value, dict):
-                    attrs = value.get('attributes', value.get('@attributes', {}))
-                    if attrs.get('name'):
-                        answers[attrs['name']] = value.get('text', value.get('#text', ''))
-            child = prepare_workflow(XmlWorkflowParser().parse_xml(xml, path), answers, static=True)
+            parsed = XmlWorkflowParser().parse_xml(xml, path)
+            parsed.metadata["embedded_macros"] = embedded
+            decoded = decode_macro_caller_values(_extract_macro_caller_answers(config), parsed)
+            effects = summarize_macro_effects(parsed, embedded, stack=(*stack, str(path)))
+            boundaries = {node.node_id: root.findtext(f".//Node[@ToolID='{node.node_id}']/Properties/Configuration/Name")
+                          for node in parsed.nodes if node.tool_type in {'MacroInput', 'MacroOutput'}}
+            has_outputs = any(node.tool_type == 'MacroOutput' for node in parsed.nodes)
+            if not has_outputs:
+                if connected := sorted({edge.source_anchor for edge in result.edges if edge.source_node_id == parent.node_id}):
+                    raise UnsupportedLowering(f"Macro {path.name} has no MacroOutput anchor; connected outputs: {connected}")
+                if not effects.has_effects:
+                    raise UnsupportedLowering(f"Macro {path.name} has neither a MacroOutput boundary nor side effects")
+            if root.find('./Properties/RuntimeProperties/IterativeMacro') is not None:
+                raise UnsupportedLowering(f'Iterative macro needs package export: {raw}')
+            if root.find('./Properties/RuntimeProperties/BatchMacro') is not None:
+                if has_outputs:
+                    raise UnsupportedLowering(f'Use package export for a batch macro with data outputs: {raw}')
+                if decoded.macro_settings.get("BatchMacroGroupBy"):
+                    raise UnsupportedLowering("Batch macro group-by bindings are unsupported")
+                from alteryx2python.runtime.app_config import question_manifest
+
+                controls = [q.name for q in question_manifest(root) if q.kind == "ControlParam"]
+                if not controls:
+                    raise UnsupportedLowering(f"Batch macro has no ControlParam: {raw}")
+                self.effect_batches[id(parent)] = (parsed, tuple(controls), decoded, boundaries, (*stack, str(path)))
+                parent.tool_type = 'MacroBatchEffect'
+                parent.output_anchors = []
+                from dataclasses import asdict
+
+                parent.metadata["macro_effects"] = asdict(effects)
+                continue
+            child = prepare_workflow(parsed, decoded.answers, static=True)
             from alteryx2python.runtime.variables import bind_workflow_variables
             child = bind_workflow_variables(child)
             child.metadata['embedded_macros'] = embedded
             child = self._expand_macros(child, (*stack, str(path)))
-            names = {node.get('ToolID'): node.findtext('Properties/Configuration/Name', 'Input') for node in root.iter('Node')}
+            names = boundaries
             prefix = parent.node_id + '__'
             incoming = [edge for edge in result.edges if edge.target_node_id == parent.node_id]
             result.edges = [edge for edge in result.edges if edge.target_node_id != parent.node_id]
@@ -377,13 +406,18 @@ class ReadablePythonGenerator:
                 node.node_id = prefix + original
                 if node.config.get('container_id'):
                     node.config['container_id'] = prefix + node.config['container_id']
+                elif parent.config.get('container_id'):
+                    node.config['container_id'] = parent.config['container_id']
                 if node.config.get('child_node_ids'):
                     node.config['child_node_ids'] = [prefix + value for value in node.config['child_node_ids']]
                 node.metadata.setdefault('macro_source', str(path))
                 node.metadata['macro_parent'] = prefix + node.metadata['macro_parent'] if node.metadata.get('macro_parent') else parent.node_id
                 if node.tool_type == 'MacroInput':
                     node.tool_type = 'MacroBoundaryInput'
-                    matches = [edge for edge in incoming if edge.target_anchor == names[original]]
+                    name = names[original] or "Input"
+                    if field_map := decoded.input_field_maps.get(name):
+                        node.metadata["macro_input_field_map"] = field_map
+                    matches = [edge for edge in incoming if edge.target_anchor == name]
                     if not matches and len(incoming) == 1:
                         matches = incoming
                     if len(matches) != 1:
@@ -391,7 +425,7 @@ class ReadablePythonGenerator:
                     edge = replace(matches[0], target_node_id=node.node_id, target_anchor='Input')
                     result.edges.append(edge)
                 elif node.tool_type == 'MacroOutput' and original in names:
-                    name = names[original]
+                    name = names[original] or "Output"
                     outputs.append(name)
                     result.edges.append(EdgeIR(prefix + 'return_' + original, node.node_id, 'Output', parent.node_id, name))
                 result.nodes.append(node)
@@ -399,7 +433,8 @@ class ReadablePythonGenerator:
                 result.edges.append(replace(edge, edge_id=prefix + edge.edge_id,
                     source_node_id=prefix + edge.source_node_id, target_node_id=prefix + edge.target_node_id))
             if not outputs:
-                raise UnsupportedLowering(f'Macro has no output: {path}')
+                result.nodes.remove(parent)
+                continue
             parent.tool_type = 'MacroResult'
             from alteryx2python.generator.macro_sources import ordered_macro_outputs
             ordered = ordered_macro_outputs(root)
@@ -591,6 +626,11 @@ class ReadablePythonGenerator:
             result = ', '.join('out.copy()' for _ in outputs) if len(outputs) > 1 else 'out'
             return [f'out = {function}({frame}, {value!r})', f'return {result}']
         if kind in {'MacroBoundaryInput', 'MacroOutput'}:
+            if field_map := node.metadata.get("macro_input_field_map"):
+                from alteryx2python.app_bindings import apply_macro_input_field_map
+
+                mapper = self.linker.function(apply_macro_input_field_map)
+                return [f"return {mapper}({frame}, {field_map!r}, {config.get('fields', ())!r})"]
             return [f'return {frame}.copy()']
         if kind == 'MacroResult':
             return ['return ' + ', '.join(arguments[anchor] for anchor in outputs)]
@@ -599,9 +639,11 @@ class ReadablePythonGenerator:
                 return ['return None']
             from alteryx2python.tools.canvas import control_log_frame
 
-            active = 'False' if config.get('disabled') else (f'len({arguments["Control"]}.index) > 0' if 'Control' in arguments else 'True')
+            active = f'len({arguments["Control"]}.index) > 0' if 'Control' in arguments else 'True'
             if config.get('_disabled_parameter'):
-                active = f'(not {config["_disabled_parameter"]}) and ({active})'
+                active = f'(not ({config["_disabled_parameter"]})) and ({active})'
+            elif config.get('disabled'):
+                active = 'False'
             log = self.linker.function(control_log_frame)
             return [f'return {log}({config["node_id"]!r}, {active})']
         if kind in {'ToolContainer', 'TextBox', 'HtmlBox', 'BrowseV2'}:
@@ -681,15 +723,79 @@ class ReadablePythonGenerator:
             if kind == 'Email':
                 if config.get('unsupported_options'):
                     raise UnsupportedLowering(f"Email configuration needs a template: {config['unsupported_options']}")
-                function = self.linker.function(delivery.send_email if self.profile == delivery.SMTP_PROFILE else delivery.draft_email)
-                attachments = '[output_dir / name for name in ' + repr([Path(value).name for value in config.get('attachments', [])]) + ']'
-                destination = '' if self.profile == delivery.SMTP_PROFILE else f', output_dir / {"email-" + node.node_id + ".eml"!r}'
-                return [f'{function}({frame}, {config.get("from", "")!r}, {config.get("to", "")!r}, {config.get("subject", "")!r}, '
-                        f'{config.get("body") or "Report"!r}, {attachments}{destination})', 'return None']
+                send = self.linker.function(delivery.deliver_native_email)
+                queue = self.linker.function(delivery.queue_email_delivery)
+                spec = {key: value for key, value in config.items() if key not in {"base_dir", "expected_output_schema"}}
+                draft = f'output_dir / {"email-" + node.node_id + ".eml"!r}' if self.profile == delivery.PROFILE else "None"
+                return [f"snapshot = {frame}.copy()",
+                        f"{queue}(email_queue, lambda: {send}(snapshot, {spec!r}, {self.profile!r}, "
+                        f"input_dir, output_dir, destination={draft}))", "return None"]
         raise UnsupportedLowering(f'No deterministic template for {kind}')
 
+    def _batch_effect_body(self, node, arguments):
+        from alteryx2python.app_bindings import apply_macro_input_field_map
+
+        child, controls, decoded, boundaries, stack = self.effect_batches[id(node)]
+        node_cfg = node.config.get("normalized", node.config)
+        control_anchor = node_cfg.get("control_anchor") or ("Control" if "Control" in arguments else controls[0])
+        if control_anchor not in arguments:
+            raise UnsupportedLowering(f"Batch macro control input is missing: {control_anchor}")
+        data_args = {key: value for key, value in arguments.items() if key != control_anchor}
+        macro_inputs = {}
+        mapped_inputs = []
+        for boundary in child.nodes:
+            if boundary.tool_type != "MacroInput":
+                continue
+            name = boundaries[boundary.node_id] or "Input"
+            value = data_args.get(name)
+            if value is None and len(data_args) == 1 and sum(n.tool_type == "MacroInput" for n in child.nodes) == 1:
+                value = next(iter(data_args.values()))
+            if value is None:
+                raise UnsupportedLowering(f"Batch macro data input is missing: {name}")
+            if field_map := decoded.input_field_maps.get(name):
+                declared = boundary.config.get("normalized", boundary.config).get("fields", ())
+                mapper = self.linker.function(apply_macro_input_field_map)
+                value = f"{mapper}({value}, {field_map!r}, {declared!r})"
+            param = "macro_input_" + boundary.node_id
+            macro_inputs[boundary.node_id] = param
+            mapped_inputs.append(f"{param}={value}")
+        artifact = ReadablePythonGenerator().generate(
+            child, answers=decoded.answers, delivery_profile=self.profile, _macro_inputs=macro_inputs,
+            _macro_stack=stack, _dynamic_questions=set(controls),
+        )
+        control_names = {param["name"]: param["python_name"] for param in artifact.manifest["parameters"]}
+        control_columns = [decoded.control_fields.get(name) for name in controls]
+        if len(controls) == 1 and "control_field" in node_cfg:
+            control_columns = [node_cfg["control_field"]]
+        # Localize the already lowered body, not a second graph/expression runtime.
+        tree = ast.parse(artifact.source)
+        setup = [statement for statement in tree.body
+                 if not isinstance(statement, ast.If)
+                 and not (isinstance(statement, ast.ImportFrom) and statement.module == "__future__")
+                 and not isinstance(statement, ast.Expr)]
+        frame = arguments[control_anchor]
+        options = ["input_dir", "allowed_commands", "command_working_dir",
+                   "use_workflow_output_paths", "command_timeout_seconds", "skip_delay_commands", "as_of"]
+        inputs = [*(f"{key}={key}" for key in options), *mapped_inputs,
+                  "output_dir=None if use_workflow_output_paths else output_dir", "email_queue=email_queue"]
+        inputs.append("**dict(zip(" + repr([control_names[key] for key in controls]) + ", values))")
+        return [
+            f"if len({frame}) == 0:",
+            "    return None",
+            f"columns = {control_columns!r}",
+            f"if columns == [None] and len({frame}.columns) == 1:",
+            f"    columns = list({frame}.columns)",
+            f"if any(column not in {frame} for column in columns):",
+            "    raise ValueError('Batch macro requires a valid control field for each parameter')",
+            *ast.unparse(ast.Module(body=setup, type_ignores=[])).splitlines(),
+            f"for values in {frame}[columns].itertuples(index=False, name=None):",
+            f"    run_workflow({', '.join(inputs)})",
+            "return None",
+        ]
+
     def generate(self, workflow, *, answers=None, constants=None, parameter_mode='dynamic', delivery_profile=None,
-                 log_event_ids=(), input_bindings=None, collect_expression_issues=False):
+                 log_event_ids=(), input_bindings=None, collect_expression_issues=False,
+                 _macro_inputs=None, _macro_stack=(), _dynamic_questions=None):
         # Generator instances are reusable without leaking previous helpers/configuration.
         self.__init__()
         self.profile = delivery_profile
@@ -700,7 +806,8 @@ class ReadablePythonGenerator:
         from alteryx2python.tools.registry import TOOL_REGISTRY
         original = deepcopy(workflow)
         if parameter_mode in {'dynamic', 'reusable'}:
-            prepared, self.parameter_expressions, self.parameters = prepare_parameters(workflow, answers, constants)
+            prepared, self.parameter_expressions, self.parameters = prepare_parameters(
+                workflow, answers, constants, dynamic_questions=_dynamic_questions)
         elif parameter_mode == 'specialized':
             from alteryx2python.runtime.app_config import prepare_workflow
             prepared = prepare_workflow(deepcopy(workflow), answers, static=True)
@@ -722,15 +829,16 @@ class ReadablePythonGenerator:
             from alteryx2python.input_bindings import apply_input_bindings
 
             apply_input_bindings(prepared, input_bindings)
-            prepared.metadata['parameter_bindings'] = [
-                item for item in prepared.metadata.get('parameter_bindings', [])
-                if item['kind'] != 'file' or item['node_id'] not in input_bindings
-            ]
+            for key in ('parameter_bindings', 'action_bindings'):
+                prepared.metadata[key] = [
+                    item for item in prepared.metadata.get(key, [])
+                    if item['kind'] != 'file' or item['node_id'] not in input_bindings
+                ]
         reserved_parameters = {'input_dir', 'output_dir', 'allowed_commands', 'event_working_dir', 'command_working_dir',
             'checkpoints', 'config', 'inputs', 'context', 'pd', 'math', 'warnings', 're', 'html', 'os', 'hashlib', 'mimetypes', 'shlex', 'shutil',
             'subprocess', 'argparse', 'logging', 'log_run', 'workflow_error', 'workflow_log', 'as_of', 'deferred_messages',
             'bounded_text', 'nullable_integer', 'declare_field', 'workflow_warnings', 'workflow_errors', 'command_error',
-            'use_workflow_output_paths', 'command_timeout_seconds', 'skip_delay_commands'}
+            'use_workflow_output_paths', 'command_timeout_seconds', 'skip_delay_commands', 'email_queue'}
         import builtins
         reserved_parameters.update(dir(builtins))
         if self.reusable:
@@ -746,12 +854,19 @@ class ReadablePythonGenerator:
             reserved_parameters.add(name)
             parameter['python_name'] = name
             self.parameter_names[parameter['name']] = name
-        workflow = self._expand_macros(prepared)
+        workflow = self._expand_macros(prepared, _macro_stack)
+        bindings_by_id = {}
+        for binding in prepared.metadata.get('action_bindings', ()):
+            if binding['kind'] != 'expression':
+                bindings_by_id.setdefault(binding['node_id'], []).append(binding)
+        dynamic_containers = {node_id for node_id, bindings in bindings_by_id.items()
+                              if any(binding['kind'] == 'disabled' for binding in bindings)}
+        has_email = any(node.tool_type in {'Email', 'MacroBatchEffect'} for node in workflow.nodes)
         from alteryx2python.runtime.executor import workflow_uses_amp
 
         sort_summary_groups = not workflow_uses_amp(prepared.source_xml)
         for node in workflow.nodes:
-            if node.metadata.get('disabled_parameter'):
+            if node.node_id in dynamic_containers:
                 node.config.get('normalized', node.config)['disabled'] = False
         by_id = {node.node_id: node for node in workflow.nodes}
         has_messages = any(node.tool_type == 'Message' for node in workflow.nodes)
@@ -774,7 +889,7 @@ class ReadablePythonGenerator:
         shared_group_keys = {}
         for edge in workflow.edges:
             source, sink = by_id[edge.source_node_id], by_id[edge.target_node_id]
-            if source.tool_type != 'Summarize' or sink.tool_type != 'Sort':
+            if source.tool_type != 'Summarize' or sink.tool_type != 'Sort' or {source.node_id, sink.node_id} & bindings_by_id.keys():
                 continue
             source_config = source.config.get('normalized', source.config)
             sink_config = sink.config.get('normalized', sink.config)
@@ -790,7 +905,10 @@ class ReadablePythonGenerator:
         variables = {}
         native_python_functions = set()
         used_names = {'run_workflow', 'transform'}
-        calls = []
+        calls = [
+            '    ' + emit_action_code(validation, self.parameter_names, self.linker)
+            for validation in prepared.metadata.get('action_validations', ())
+        ]
         issues = []
         for node_id in order:
             call_start = len(calls)
@@ -841,9 +959,9 @@ class ReadablePythonGenerator:
             if node.tool_type == 'JupyterCode':
                 native_python_functions.add(name)
             try:
-                metadata = TOOL_REGISTRY.get(node.tool_type) if node.tool_type not in {'MacroResult', 'MacroBoundaryInput'} else None
-                outputs = tuple(anchor.name for anchor in node.output_anchors) if node.tool_type in {'MacroResult', 'ControlContainer', 'DateTimeNow'} else (
-                    ('Output',) if node.tool_type == 'MacroBoundaryInput' else metadata.output_anchors)
+                metadata = TOOL_REGISTRY.get(node.tool_type) if node.tool_type not in {'MacroResult', 'MacroBoundaryInput', 'MacroBatchEffect'} else None
+                outputs = tuple(anchor.name for anchor in node.output_anchors) if node.tool_type in {'MacroResult', 'MacroBatchEffect', 'ControlContainer', 'DateTimeNow'} else (
+                    ('Output',) if node.tool_type in {'MacroBoundaryInput', 'MacroInput'} else metadata.output_anchors)
                 if node.tool_type in BARRIER_TYPES | {'CReWEnsureFields', 'FrequencyTable'}:
                     outputs = tuple(ordered_anchors(
                         anchor.name for anchor in node.output_anchors
@@ -901,19 +1019,29 @@ class ReadablePythonGenerator:
                         for item in value:
                             collect_question_fields(item)
                 collect_question_fields(config)
-                for binding in prepared.metadata.get('parameter_bindings', []):
-                    if binding['node_id'] != node_id:
-                        continue
-                    parameter_name = self.parameter_names[binding['name']]
-                    parameter_names.add(parameter_name)
+                bindings = bindings_by_id.get(node_id, ())
+                from alteryx2python.generator.action_bindings import BindingExpression
+
+                for binding in bindings:
+                    code = emit_action_code(binding['expression'], self.parameter_names, self.linker)
+                    parameter_names.update(self.parameter_names[key]
+                                           for key in BindingExpression.from_dict(binding['expression']).parameters)
                     if binding['kind'] == 'file':
-                        config['_file_parameter'] = parameter_name
+                        config['_file_parameter'] = code
                     elif binding['kind'] == 'cell':
-                        config.setdefault('_cell_parameters', {})[':'.join(map(str, binding['path'][1:]))] = parameter_name
+                        config.setdefault('_cell_parameters', {})[':'.join(map(str, binding['path'][1:]))] = code
                     elif binding['kind'] == 'disabled':
-                        config['_disabled_parameter'] = parameter_name
+                        config['_disabled_parameter'] = code
                     elif binding['kind'] == 'command':
-                        config.setdefault('_command_parameters', {})[binding['path'][0]] = parameter_name
+                        config.setdefault('_command_parameters', {})[binding['path'][0]] = code
+                if node.tool_type == 'Email':
+                    runtime_arguments.extend(['input_dir', 'email_queue'])
+                elif node.tool_type == 'MacroBatchEffect':
+                    runtime_arguments.extend(['input_dir', 'output_dir', 'allowed_commands', 'command_working_dir',
+                                              'use_workflow_output_paths', 'command_timeout_seconds',
+                                              'skip_delay_commands', 'as_of', 'email_queue'])
+                elif _macro_inputs and node_id in _macro_inputs:
+                    runtime_arguments.append(_macro_inputs[node_id])
                 runtime_arguments.extend(sorted(parameter_names))
                 if self.reusable:
                     self.reusable.bind_io(config, node_id, runtime_arguments)
@@ -924,11 +1052,24 @@ class ReadablePythonGenerator:
                 from alteryx2python.generator.native_tabular import lower_tabular
                 from alteryx2python.generator.native_relational import lower_relational
                 from alteryx2python.generator.native_reshape import lower_reshape
+                aliases = {}
                 if node.tool_type == 'JupyterCode':
                     from alteryx2python.generator.python_tool import lower_python_script, saved_python_script
                     body, outputs = lower_python_script(saved_python_script(config), arguments, self.current_constants, self.linker)
+                    aliases = python_anchor_aliases(outputs, {edge.source_anchor for edge in workflow.edges
+                                                             if edge.source_node_id == node_id}, node_id)
+                elif node.tool_type == 'LockInInput':
+                    body = lower_action_sqlite(config, bindings, self.parameter_names, self.linker)
+                elif node.tool_type == 'MacroBatchEffect':
+                    body = self._batch_effect_body(node, arguments)
+                elif _macro_inputs and node_id in _macro_inputs:
+                    body = [f'return {_macro_inputs[node_id]}.copy()']
                 else:
-                    body = lower_io(node.tool_type, config, next(iter(arguments.values()), None), self)
+                    frame = next(iter(arguments.values()), None)
+                    body = lower_action_tabular(self, node.tool_type, config, frame, bindings, self.parameter_names,
+                                                sort_groups=sort_summary_groups)
+                    if body is None:
+                        body = lower_io(node.tool_type, config, frame, self)
                 if node.tool_type == "Summarize":
                     config["sort_groups"] = sort_summary_groups
                 if body is None:
@@ -991,20 +1132,23 @@ class ReadablePythonGenerator:
                 node_vars = [variable + '_result' if variable in reserved_parameters else variable for variable in node_vars]
                 for anchor, variable in zip(outputs, node_vars):
                     variables[node_id, anchor] = variable
+                for alias, canonical in aliases.items():
+                    variables[node_id, alias] = variables[node_id, canonical]
                 args = ', '.join(input_vars.values())
                 kwargs = ', '.join(f'{value}={value}' for value in runtime_arguments)
                 call = f'{name}(' + ', '.join(value for value in [args, kwargs] if value) + ')'
                 calls.append('    # ' + node.tool_type + ' / source node ' + node_id)
                 from alteryx2python.runtime.scheduling import container_guards
-                guards = container_guards(node, by_id, workflow.edges)
+                guards = container_guards(node, by_id, workflow.edges, dynamic_containers=dynamic_containers)
                 conditions = ['False' if guard is None else f'len({variables[guard]}.index) > 0' for guard in guards]
                 missing_inputs = sorted((set(input_vars.values()) | {variables[guard] for guard in guards if guard is not None}) & possibly_missing_outputs)
                 parent = node.config.get('container_id')
                 while parent:
-                    container = by_id[parent]
-                    if container.metadata.get('disabled_parameter'):
-                        conditions.append('not ' + self.parameter_names[container.metadata['disabled_parameter']])
-                    parent = container.config.get('container_id')
+                    for binding in bindings_by_id.get(parent, ()):
+                        if binding['kind'] == 'disabled':
+                            test = emit_action_code(binding['expression'], self.parameter_names, self.linker)
+                            conditions.append(f'not ({test})')
+                    parent = by_id[parent].config.get('container_id')
                 start = len(calls)
                 if conditions:
                     condition = ' and '.join(conditions)
@@ -1015,7 +1159,8 @@ class ReadablePythonGenerator:
                         empty = next(iter(input_vars.values()), None)
                         if node.tool_type == 'Select' and empty:
                             empty_args = ', '.join(f'{value}.iloc[:0].copy()' for value in input_vars.values())
-                            calls.append('        ' + ', '.join(node_vars) + ' = ' + name + '(' + empty_args + ')')
+                            calls.append('        ' + ', '.join(node_vars) + ' = ' + name + '('
+                                         + ', '.join(value for value in [empty_args, kwargs] if value) + ')')
                         else:
                             from alteryx2python.generator.native_fields import empty_frame
                             for variable in node_vars:
@@ -1056,11 +1201,16 @@ class ReadablePythonGenerator:
             raise error
         self.linker.imports.add('from pathlib import Path')
         header = '"""Editable Python generated with deterministic templates. See the sidecar manifest."""\n'
+        private_signature = ""
+        if _macro_stack:
+            private_signature = ''.join(f', {key}' for key in (_macro_inputs or {}).values())
+        if has_email or _macro_stack:
+            private_signature += ', email_queue=None'
         parameter_signature = ''.join(f', {item["python_name"]}={item["default"]!r}' for item in self.parameters)
         pipeline = ('\n\ndef run_workflow(*, input_dir=None, output_dir=None, allowed_commands=(), '
                     'event_working_dir=None, command_working_dir=None, checkpoints=None, as_of=None, '
                     'use_workflow_output_paths=False, command_timeout_seconds=30, skip_delay_commands=False'
-                    + parameter_signature + '):\n')
+                    + parameter_signature + private_signature + '):\n')
         pipeline += '    if use_workflow_output_paths and output_dir is not None:\n'
         pipeline += '        raise ValueError("Choose workflow output paths or an isolated output directory")\n'
         pipeline += '    input_dir = Path(input_dir or Path(__file__).resolve().parent).resolve()\n'
@@ -1073,6 +1223,13 @@ class ReadablePythonGenerator:
         if continue_after_command_error or continue_after_message_error or continue_after_append_error:
             pipeline += '    workflow_errors = []\n'
             calls.extend(['    if workflow_errors:', '        raise workflow_errors[0]'])
+        if has_email or _macro_stack:
+            from alteryx2python.tools.delivery import flush_email_deliveries
+
+            if not _macro_stack:
+                pipeline += '    email_queue = []\n'
+                flush = self.linker.function(flush_email_deliveries)
+                calls.append(f'    {flush}(email_queue)')
         for item in self.parameters:
             name = item['python_name']
             from alteryx2python.generator.parameters import validation_lines

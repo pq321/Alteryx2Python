@@ -81,6 +81,9 @@ def run_workflow_graph(
     runtime.setdefault('execute_commands', True)
     if "_amp_engine" not in runtime:
         runtime["_amp_engine"] = workflow_uses_amp(workflow.source_xml)
+    owns_email_queue = "_native_email_queue" not in runtime
+    runtime.setdefault("_native_email_queue", context.native_email_queue)
+    runtime.setdefault("_written_db_files", context.written_db_files)
     input_bindings = runtime.pop("input_bindings", {})
     with variable_scope(workflow_variables(workflow, runtime.get('constants'))):
         if workflow.source_xml and not workflow.metadata.get('configuration_applied') and not runtime.get('skip_app_configuration'):
@@ -102,6 +105,9 @@ def run_workflow_graph(
         finally:
             context.runtime_config = original_runtime
             context.deferred_messages.clear()
+            if owns_email_queue:
+                context.native_email_queue.clear()
+                context.written_db_files.clear()
             del context.continuing_errors[errors_start:]
 
 
@@ -122,15 +128,23 @@ def _run_workflow_lifecycle(workflow, context, initial_inputs, target_node_ids):
     if events:
         context.runtime_config = {'workflow_dir': str(Path(workflow.source_file).resolve().parent),
                                   **runtime}
+    def execute_nodes():
+        result = _run_workflow_graph(workflow, context, initial_inputs, target_node_ids)
+        if not runtime.get("macro_stack"):
+            from alteryx2python.tools.delivery import flush_email_deliveries
+
+            flush_email_deliveries(runtime["_native_email_queue"])
+        return result
+
     if not events:
-        return _run_workflow_graph(workflow, context, initial_inputs, target_node_ids)
+        return execute_nodes()
     import warnings
     log_run = start_workflow_log() if any(event.get('kind') == 'logging' for event in events) else None
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter('always', RuntimeWarning)
         try:
             run_events(events, 'before', context, attachments)
-            result = _run_workflow_graph(workflow, context, initial_inputs, target_node_ids)
+            result = execute_nodes()
         except Exception as exc:
             for warning in emitted:
                 context.record_warning(str(warning.message))
@@ -164,7 +178,16 @@ def _run_workflow_graph(
                                            "bound_questions": list(workflow.metadata.get("answers", {}))})
     from alteryx2python.generator.macro_sources import attach_macro_ordering
     audit = (context.runtime_config or {}).get('_workflow_audit', False)
-    attach_macro_ordering(workflow, (context.runtime_config or {}).get('_embedded_macros', {}), tolerate_unreadable=audit)
+    from alteryx2python.generator.macro_effects import attach_macro_effects
+
+    embedded = (context.runtime_config or {}).get("_embedded_macros", {})
+    attach_macro_ordering(workflow, embedded, tolerate_unreadable=audit)
+    attach_macro_effects(workflow, embedded)
+    for node in workflow.nodes:
+        if node.tool_type.startswith("Macro_"):
+            node.metadata["connected_output_anchors"] = sorted({
+                edge.source_anchor for edge in workflow.edges if edge.source_node_id == node.node_id
+            })
     nodes_by_id = {node.node_id: node for node in workflow.nodes}
     from alteryx2python.runtime.scheduling import disabled_union_inputs
 
@@ -184,7 +207,7 @@ def _run_workflow_graph(
 
     initial_inputs = initial_inputs or {}
     node_results: dict[str, NodeResult] = {}
-    from alteryx2python.runtime.scheduling import container_guards, container_members, detour_exclusions
+    from alteryx2python.runtime.scheduling import container_guards, container_members, detour_exclusions, normalize_static_file_path
     inactive_detours, detour_skips = detour_exclusions(executable_nodes, executable_edges)
     diagnostic_start = len(context.diagnostics)
     stop_on_error = (context.runtime_config or {}).get('_cancel_on_error', True)
@@ -265,7 +288,12 @@ def _run_workflow_graph(
                 outputs = metadata.function({'Input': frame.iloc[:0]}, _execution_config(node), WorkflowContext())
             else:
                 anchors = {anchor.name for anchor in node.output_anchors}
-                if not node.tool_type.startswith("Macro_") and node.tool_type in TOOL_REGISTRY.list_tool_types():
+                if node.tool_type.startswith("Macro_"):
+                    anchors = set(_metadata_for_node(node, context).output_anchors)
+                    if not anchors and node.metadata.get("connected_output_anchors"):
+                        raise ValueError(f"Macro #{node_id} has no MacroOutput anchor; connected outputs: "
+                                         f"{node.metadata['connected_output_anchors']}")
+                elif node.tool_type in TOOL_REGISTRY.list_tool_types():
                     anchors.update(_metadata_for_node(node, context).output_anchors)
                 outputs = {anchor: skipped_frame(node.tool_type, _execution_config(node), frame, node.expected_output_schema)
                            for anchor in sorted(anchors)}
@@ -276,10 +304,18 @@ def _run_workflow_graph(
             continue
         config = _execution_config(node)
         runtime = context.runtime_config or {}
-        if runtime.get('redirect_sinks') and node.tool_type == 'DbFileOutput':
+        if node.tool_type.startswith("Macro_"):
+            config["connected_output_anchors"] = node.metadata["connected_output_anchors"]
+        logical_file = None
+        if runtime.get("redirect_sinks") and node.tool_type in {"DbFileInput", "DbFileOutput"}:
             from pathlib import Path
-            file, separator, sheet = str(config['file']).partition('|||')
-            config['file'] = str(Path(runtime['output_dir']) / Path(file).name) + (separator + sheet if separator else '')
+
+            file, separator, sheet = str(config.get("file", "")).partition("|||")
+            logical_file = normalize_static_file_path(file, config.get("base_dir"))
+            if node.tool_type == "DbFileOutput":
+                config["file"] = str(Path(runtime["output_dir"]) / Path(file).name) + separator + sheet
+            elif written := runtime["_written_db_files"].get(logical_file):
+                config["file"] = written + separator + sheet
         capture_dir = (context.runtime_config or {}).get("capture_output_dir")
         if capture_dir and node.tool_type in {"DbFileOutput", "BlobOutput", "Email"}:
             from pathlib import Path
@@ -348,6 +384,10 @@ def _run_workflow_graph(
                 context,
                 expected_output_schema=node.expected_output_schema,
             )
+            if logical_file and node.tool_type == "DbFileOutput":
+                trace = node_results[node_id].trace
+                if trace.status == "success" and (written := trace.config.get("resolved_path")):
+                    runtime["_written_db_files"][logical_file] = written
         except Exception as exc:
             _record_node_failure(workflow, context, node, inputs, config, exc)
             if audit:
@@ -394,7 +434,7 @@ def _metadata_for_node(node: "NodeIR", context: "WorkflowContext") -> "ToolMetad
                                      and element.findtext("Properties/Configuration/Name", "Output") != loop)
         return ToolMetadata(tool_type=node.tool_type, function=execute_static_macro, tool_class=BaseTool,
                             input_anchors=tuple(anchor.name for anchor in node.input_anchors),
-                            output_anchors=declared_outputs or ("Output",),
+                            output_anchors=declared_outputs,
                             maturity="L2_BASIC_IMPLEMENTATION", semantics_doc="docs/tools/static_macros.md",
                             supports_certification=False, execution_profile="local-static-macro")
     try:

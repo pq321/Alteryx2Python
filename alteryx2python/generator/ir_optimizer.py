@@ -16,7 +16,7 @@ native Python:
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, field, fields, is_dataclass, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 import re
 from typing import Any
@@ -34,6 +34,8 @@ from alteryx2python.expressions.ast import (
     UnaryExpression,
 )
 from alteryx2python.expressions.parser import parse_expression
+from alteryx2python.app_bindings import decode_macro_caller_values
+from alteryx2python.generator.macro_effects import EFFECT_TOOLS, MacroEffectSummary, summarize_macro_effects
 from alteryx2python.generator.macro_sources import ordered_macro_outputs, resolve_macro_path
 from alteryx2python.generator.parameters import ParameterExpression, prepare_parameters
 from alteryx2python.generator.source_linker import UnsupportedLowering
@@ -41,14 +43,7 @@ from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 
 
 UI_NOOP_TOOLS = frozenset({"BrowseV2", "TextBox", "HtmlBox"})
-OBSERVABLE_SINK_TOOLS = frozenset({
-    "DbFileOutput",
-    "BlobOutput",
-    "PortfolioComposerRender",
-    "Email",
-    "RunCommand",
-    "MacroOutput",
-})
+OBSERVABLE_SINK_TOOLS = EFFECT_TOOLS | {"MacroOutput"}
 
 
 @dataclass
@@ -59,9 +54,10 @@ class MacroSubgraphSpec:
     macro_path: str
     workflow: WorkflowIR
     input_anchors: list[str]
-    output_anchors: list[str]
+    output_anchors: list[str] | tuple[str, ...]
     parameters: list[dict[str, Any]] = field(default_factory=list)
     parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] = field(default_factory=dict)
+    effect_summary: MacroEffectSummary = field(default_factory=MacroEffectSummary)
 
 
 @dataclass
@@ -73,7 +69,7 @@ class LoopMacroSpec:
     kind: str  # "batch" | "iterative"
     workflow: WorkflowIR
     input_anchors: list[str]
-    output_anchors: list[str]
+    output_anchors: list[str] | tuple[str, ...]
     parameters: list[dict[str, Any]] = field(default_factory=list)
     parameter_expressions: dict[tuple[str, tuple[Any, ...]], ExpressionNode] = field(default_factory=dict)
     control_param: str | None = None
@@ -85,6 +81,7 @@ class LoopMacroSpec:
     iteration_output: str | None = None
     iteration_limit: int = 100
     limit_behavior: str = "Error"
+    effect_summary: MacroEffectSummary = field(default_factory=MacroEffectSummary)
 
 
 @dataclass
@@ -135,7 +132,7 @@ def _container_scope(node: NodeIR, by_id: dict[str, NodeIR]) -> tuple[str, ...]:
     while current and current in by_id:
         container = by_id[current]
         cfg = _norm_cfg(container)
-        is_dynamic = bool(container.metadata.get("disabled_parameter"))
+        is_dynamic = bool(container.metadata.get("disabled_parameter") or container.metadata.get("disabled_binding"))
         is_disabled = bool(cfg.get("disabled"))
         if container.tool_type == "ControlContainer" or is_dynamic or is_disabled:
             chain.append(current)
@@ -402,6 +399,12 @@ class _IROptimizer:
         elif "workflow_constants" not in base.metadata and base.source_xml:
             base = bind_workflow_variables(base)
         self.workflow = base
+        boundaries = {node.node_id: node for node in base.nodes if node.tool_type in {"MacroInput", "MacroOutput"}}
+        if boundaries and base.source_xml:
+            for element in ET.fromstring(base.source_xml).iter("Node"):
+                if (boundary := boundaries.get(element.get("ToolID"))) is not None:
+                    if name := element.findtext("Properties/Configuration/Name"):
+                        _norm_cfg(boundary).setdefault("name", name)
         self.workflow.metadata["configuration_applied"] = True
         self.parameters: list[dict[str, Any]] = deepcopy(list(parameters or []))
         self.parameter_bindings: list[dict[str, Any]] = deepcopy(
@@ -417,6 +420,8 @@ class _IROptimizer:
             node.node_id: {"status": "retained", "target_node_id": node.node_id, "reason": "source"}
             for node in self.workflow.nodes
         }
+        self._dynamic_nodes = {str(binding["node_id"]) for binding in self.workflow.metadata.get("action_bindings", ())
+                               if binding["kind"] != "expression"}
         self._macro_stack = macro_stack
         self._macro_keys = set() if macro_keys is None else macro_keys
         self.preserve_anchors = preserve_anchors
@@ -435,7 +440,7 @@ class _IROptimizer:
         from alteryx2python.runtime.scheduling import disabled_union_inputs, statically_disabled_members
 
         dynamic_containers = {
-            node.node_id for node in self.workflow.nodes if node.metadata.get("disabled_parameter")
+            node.node_id for node in self.workflow.nodes if node.metadata.get("disabled_parameter") or node.metadata.get("disabled_binding")
         }
         ignored = disabled_union_inputs(self.workflow.nodes, self.workflow.edges, dynamic_containers=dynamic_containers)
         self.workflow.edges = [edge for edge in self.workflow.edges if edge.edge_id not in ignored]
@@ -488,7 +493,7 @@ class _IROptimizer:
         for edge in self.workflow.edges:
             incoming.setdefault(edge.target_node_id, []).append(edge)
             outgoing.setdefault(edge.source_node_id, []).append(edge)
-        dynamic = {binding["node_id"] for binding in self.parameter_bindings}
+        dynamic = self._dynamic_nodes | {binding["node_id"] for binding in self.parameter_bindings}
         dynamic.update(node_id for node_id, _ in self.parameter_expressions)
 
         removed = set()
@@ -538,7 +543,7 @@ class _IROptimizer:
         for edge in self.workflow.edges:
             incoming.setdefault(edge.target_node_id, []).append(edge)
             outgoing.setdefault(edge.source_node_id, []).append(edge)
-        dynamic = {binding["node_id"] for binding in self.parameter_bindings}
+        dynamic = self._dynamic_nodes | {binding["node_id"] for binding in self.parameter_bindings}
         dynamic.update(node_id for node_id, _ in self.parameter_expressions)
         removed: set[str] = set()
         rewrites: dict[str, str] = {}
@@ -610,7 +615,7 @@ class _IROptimizer:
     def _prune_static_detours(self) -> None:
         from alteryx2python.runtime.scheduling import detour_exclusions
 
-        dynamic = {b["node_id"] for b in self.parameter_bindings}
+        dynamic = self._dynamic_nodes | {b["node_id"] for b in self.parameter_bindings}
         dynamic.update(node_id for node_id, _ in self.parameter_expressions)
         by_id = {node.node_id: node for node in self.workflow.nodes}
         inactive, unreachable = detour_exclusions(self.workflow.nodes, self.workflow.edges, dynamic_detours=dynamic)
@@ -703,9 +708,15 @@ class _IROptimizer:
             if batch_el is not None and iter_el is not None:
                 raise UnsupportedLowering(f"Combined batch/iterative macro mode is unsupported: {path.name}")
 
-            caller_answers = _extract_macro_caller_answers(_norm_cfg(parent))
+            parsed_child = XmlWorkflowParser().parse_xml(xml, path)
+            parsed_child.metadata["embedded_macros"] = embedded
+            decoded = decode_macro_caller_values(_extract_macro_caller_answers(_norm_cfg(parent)), parsed_child)
+            caller_answers = decoded.answers
+            effects = summarize_macro_effects(parsed_child, embedded, stack=(*self._macro_stack, str(path)))
+            parent.metadata["macro_effects"] = asdict(effects)
+            parent.metadata["macro_input_field_maps"] = decoded.input_field_maps
             boundary_names = {
-                el.get("ToolID"): (el.findtext("Properties/Configuration/Name") or "Output")
+                el.get("ToolID"): el.findtext("Properties/Configuration/Name")
                 for el in root.iter("Node")
             }
             input_names = [
@@ -720,21 +731,26 @@ class _IROptimizer:
                 if el.find("GuiSettings") is not None and "MacroOutput" in el.find("GuiSettings").get("Plugin", "")
             ]
             if not output_names:
-                raise UnsupportedLowering(f"Macro has no output: {path.name}")
+                if connected := sorted({edge.source_anchor for edge in self.workflow.edges
+                                        if edge.source_node_id == parent.node_id}):
+                    raise UnsupportedLowering(f"Macro {path.name} (node #{parent.node_id}) has no MacroOutput "
+                                              f"anchor; connected outputs: {connected}")
+                if iter_el is not None:
+                    raise UnsupportedLowering(f"Iterative macro {path.name} requires a MacroOutput feedback boundary")
+                if not effects.has_effects:
+                    raise UnsupportedLowering(f"Macro {path.name} has neither a MacroOutput boundary nor side effects")
+                output_names = ()
 
             # Case 1a: Batch or Iterative Macro -> LoopMacroSpec
             if batch_el is not None or iter_el is not None:
                 kind = "batch" if batch_el is not None else "iterative"
                 control_names = tuple(q.name for q in question_manifest(root) if q.kind == "ControlParam")
-                if batch_el is not None and caller_answers.get("BatchMacroGroupBy"):
+                if batch_el is not None and decoded.macro_settings.get("BatchMacroGroupBy"):
                     raise UnsupportedLowering("Batch macro group-by bindings are unsupported")
-                static_answers = {k: v for k, v in caller_answers.items()
-                                  if k not in {"ControlParams", "BatchMacroGroupBy", *control_names}}
+                static_answers = caller_answers
                 cache_sig = f"{path}::{kind}::{sorted(static_answers.items())}"
                 if cache_sig not in loop_key_by_path:
                     macro_key = allocate_key(path.stem)
-                    parsed_child = XmlWorkflowParser().parse_xml(xml, path)
-                    parsed_child.metadata["embedded_macros"] = embedded
                     if kind == "batch":
                         if not control_names:
                             raise UnsupportedLowering(f"Batch macro has no ControlParam: {path.name}")
@@ -781,10 +797,13 @@ class _IROptimizer:
                             control_anchor=_norm_cfg(parent).get("control_anchor"),
                             output_mode=output_mode,
                             output_columns=output_columns,
+                            effect_summary=effects,
                         )
                     else:
                         iter_in = iter_el.findtext("Input")
                         iter_out = iter_el.findtext("Output")
+                        if iter_in not in input_names or iter_out not in output_names:
+                            raise UnsupportedLowering(f"Invalid iterative feedback contract: {path.name}")
                         limit_node = iter_el.find("IterationLimit")
                         limit = int(limit_node.get("value", "100")) if limit_node is not None else 100
                         limit_behavior = iter_el.findtext("LimitBehavior", "Error")
@@ -813,12 +832,16 @@ class _IROptimizer:
                             iteration_output=iter_out,
                             iteration_limit=limit,
                             limit_behavior=limit_behavior,
+                            effect_summary=effects,
                         )
                     loop_key_by_path[cache_sig] = macro_key
                 macro_key = loop_key_by_path[cache_sig]
                 parent.tool_type = "MacroLoopCall"
                 parent.metadata["loop_macro_key"] = macro_key
                 parent.metadata["macro_call_answers"] = caller_answers
+                parent.metadata["macro_control_fields"] = decoded.control_fields
+                if "control_field" in _norm_cfg(parent) and len(control_names) == 1:
+                    parent.metadata["macro_control_fields"][control_names[0]] = _norm_cfg(parent)["control_field"]
                 parent.output_anchors = [AnchorIR(name, "output") for name in self.loop_macros[macro_key].output_anchors]
                 self.provenance[parent.node_id] = {
                     "status": "loop_macro_call",
@@ -828,11 +851,12 @@ class _IROptimizer:
                 continue
 
             # Case 1b: Standard Macro invoked >= 2 times -> try reusable subgraph extraction
-            if counts_by_path[str(path)] >= 2:
+            if counts_by_path[str(path)] >= 2 or effects.has_effects or decoded.input_field_maps:
+                from alteryx2python.runtime.app_config import bind_answers
+
+                _, typed_answers = bind_answers(root, caller_answers, native_value_targets=True, static=True)
                 reusable_ok = str(path) in reusable_key_by_path
                 if not reusable_ok:
-                    parsed_child = XmlWorkflowParser().parse_xml(xml, path)
-                    parsed_child.metadata["embedded_macros"] = embedded
                     try:
                         if question_manifest(root):
                             prepared_child, param_exprs, param_specs = prepare_parameters(parsed_child, caller_answers)
@@ -860,16 +884,19 @@ class _IROptimizer:
                             output_anchors=output_names,
                             parameters=opt_child.parameters,
                             parameter_expressions=opt_child.parameter_expressions,
+                            effect_summary=effects,
                         )
                         reusable_key_by_path[str(path)] = macro_key
                         reusable_ok = True
                     except UnsupportedLowering:
+                        if effects.has_effects or decoded.input_field_maps:
+                            raise
                         reusable_ok = False
                 if reusable_ok:
                     macro_key = reusable_key_by_path[str(path)]
                     parent.tool_type = "MacroSubgraphCall"
                     parent.metadata["reusable_macro_key"] = macro_key
-                    parent.metadata["macro_call_answers"] = caller_answers
+                    parent.metadata["macro_call_answers"] = typed_answers
                     parent.output_anchors = [AnchorIR(name, "output") for name in output_names]
                     self.provenance[parent.node_id] = {
                         "status": "reusable_macro_call",
@@ -879,8 +906,6 @@ class _IROptimizer:
                     continue
 
             # Case 1c: Single-call (or structurally specialized) Standard Macro -> inline & strip boundaries
-            parsed_child = XmlWorkflowParser().parse_xml(xml, path)
-            parsed_child.metadata["embedded_macros"] = embedded
             prepared_child = bind_workflow_variables(
                 prepare_workflow(parsed_child, caller_answers, native_value_targets=True, static=True)
             )
@@ -1296,7 +1321,7 @@ class _IROptimizer:
         for node in self.workflow.nodes:
             if node.tool_type == "ToolContainer":
                 cfg = _norm_cfg(node)
-                if not cfg.get("disabled") and not node.metadata.get("disabled_parameter"):
+                if not cfg.get("disabled") and node.node_id not in self._dynamic_nodes and not node.metadata.get("disabled_parameter"):
                     removable_containers.add(node.node_id)
 
         if removable_containers:
@@ -1322,7 +1347,7 @@ class _IROptimizer:
                 self._record_elimination(node.node_id, None, "eliminated", "enabled_tool_container")
                 changed = True
             elif node.tool_type == "Email" and any(
-                _norm_cfg(by_id[parent]).get("disabled") and not by_id[parent].metadata.get("disabled_parameter")
+                _norm_cfg(by_id[parent]).get("disabled") and parent not in self._dynamic_nodes and not by_id[parent].metadata.get("disabled_parameter")
                 for parent in _container_scope(node, by_id)
             ):
                 # A statically disabled SMTP sink does not need a delivery profile.
@@ -1351,7 +1376,8 @@ class _IROptimizer:
             outgoing.setdefault(edge.source_node_id, []).append(edge)
 
         for node in list(self.workflow.nodes):
-            if node.tool_type != "Select" or (node.metadata.get("batch_select_fields") or node.metadata.get("select_parameter")):
+            if (node.tool_type != "Select" or node.node_id in self._dynamic_nodes
+                    or node.metadata.get("batch_select_fields") or node.metadata.get("select_parameter")):
                 continue
             inc = incoming.get(node.node_id, [])
             outs = outgoing.get(node.node_id, [])
@@ -1373,7 +1399,8 @@ class _IROptimizer:
                 return True
 
         # 3c. Backward reachability from observable sinks (only when workflow has explicit sinks)
-        has_explicit_sinks = any(n.tool_type in OBSERVABLE_SINK_TOOLS for n in self.workflow.nodes)
+        has_explicit_sinks = any(n.tool_type in OBSERVABLE_SINK_TOOLS or n.metadata.get("macro_effects", {}).get("has_effects")
+                                 for n in self.workflow.nodes)
         if has_explicit_sinks:
             incoming.clear()
             outgoing.clear()
@@ -1385,7 +1412,8 @@ class _IROptimizer:
             roots: list[str] = [
                 n.node_id
                 for n in self.workflow.nodes
-                if n.tool_type in OBSERVABLE_SINK_TOOLS or n.tool_type == "Message"
+                if n.tool_type in OBSERVABLE_SINK_TOOLS or n.tool_type in {"Message", "MacroInput", "MacroBoundaryInput"}
+                or n.metadata.get("macro_effects", {}).get("has_effects")
                 or (n.tool_type == "ControlContainer" and outgoing.get(n.node_id))
             ]
             # Preserve active containers that guard reachable nodes
@@ -1442,6 +1470,8 @@ class _IROptimizer:
             if _container_scope(first, by_id) != _container_scope(second, by_id):
                 continue
 
+            if {first.node_id, second.node_id} & self._dynamic_nodes:
+                continue
             if any(node.metadata.get(key) for node in (first, second)
                    for key in ("select_parameter", "batch_select_fields")):
                 continue
@@ -1541,7 +1571,7 @@ class _IROptimizer:
             if not outs:
                 continue
             cfg = _norm_cfg(node)
-            if node.tool_type == "Select":
+            if node.tool_type == "Select" and node.node_id not in self._dynamic_nodes and not self._dynamic_nodes.intersection(by_id):
                 s_fields = cfg.get("select_fields", [])
                 selected_explicit = [
                     f for f in s_fields if f.get("selected", True) and f.get("source") != "*Unknown"

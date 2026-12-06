@@ -21,6 +21,8 @@ class WorkflowContext:
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
     deferred_messages: list[tuple[str, Callable[[], None]]] = field(default_factory=list)
     continuing_errors: list[Exception] = field(default_factory=list)
+    native_email_queue: list[Callable[[], None]] = field(default_factory=list)
+    written_db_files: dict[str, str] = field(default_factory=dict)
 
     def flush_deferred_messages(self, members: set[str] | None = None) -> None:
         callbacks, remaining = [], []
@@ -36,8 +38,9 @@ class WorkflowContext:
     def macro_context(
         self, runtime_config: dict[str, Any], caller_id: str, invocation: int
     ) -> WorkflowContext:
-        """Create an isolated context for one execution of a macro body."""
-        return WorkflowContext(runtime_config=runtime_config)
+        """Isolate traces and messages while sharing this run's effects."""
+        return WorkflowContext(runtime_config=runtime_config, native_email_queue=self.native_email_queue,
+                               written_db_files=self.written_db_files)
 
     def record_warning(self, message: str) -> None:
         self.warnings.append(message)

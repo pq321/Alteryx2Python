@@ -56,6 +56,8 @@ def macro_boundary_input(
 def execute_static_macro(
     inputs: dict[str, pd.DataFrame], config: dict[str, Any], context: WorkflowContext
 ) -> dict[str, pd.DataFrame]:
+    from alteryx2python.app_bindings import apply_macro_input_field_map, decode_macro_caller_values
+    from alteryx2python.generator.macro_effects import summarize_macro_effects
     from alteryx2python.parser.xml_parser import XmlWorkflowParser
     from alteryx2python.runtime.executor import run_workflow_graph
     from alteryx2python.generator.macro_sources import resolve_macro_path
@@ -102,15 +104,24 @@ def execute_static_macro(
         names[element.get("ToolID")] = (
             cfg.findtext("Name", "") if cfg is not None else ""
         )
+    parser = XmlWorkflowParser()
+    child_workflow = parser.parse_xml(embedded[str(path)], path) if str(path) in embedded else parser.parse(path)
+    decoded = decode_macro_caller_values(values, child_workflow)
+    values = decoded.answers
+    output_names = {names.get(node.node_id) or "Output" for node in child_workflow.nodes
+                    if node.tool_type == "MacroOutput"}
+    if not output_names:
+        if config.get("connected_output_anchors"):
+            raise ValueError(f"Macro {path.name} has no MacroOutput anchor; connected outputs: "
+                             f"{config['connected_output_anchors']}")
+        if iterative is not None:
+            raise ValueError(f"Iterative macro {path.name} requires a MacroOutput feedback boundary")
+        if not summarize_macro_effects(child_workflow, embedded, stack=(*stack, str(path))).has_effects:
+            raise ValueError(f"Macro {path.name} has neither a MacroOutput boundary nor side effects")
     runs = []
 
     def once(bound_inputs, answers, *, schema_probe=False):
-        macro = prepare_workflow(
-            XmlWorkflowParser().parse_xml(embedded[str(path)], path)
-            if str(path) in embedded
-            else XmlWorkflowParser().parse(path),
-            answers,
-        )
+        macro = prepare_workflow(child_workflow, answers)
         initial, outputs, active_nodes = {}, {}, []
         boundaries = [node for node in macro.nodes if node.tool_type == "MacroInput"]
         for node in macro.nodes:
@@ -128,6 +139,10 @@ def execute_static_macro(
                 if bound is None:
                     raise KeyError(f"Macro input is missing: {name}")
                 node.tool_type = "MacroBoundaryInput"
+                field_map = decoded.input_field_maps.get(name)
+                if field_map:
+                    fields = node.config.get("normalized", node.config).get("fields", ())
+                    bound = apply_macro_input_field_map(bound, field_map, fields)
                 initial[node.node_id] = {"Input": bound}
             if node.tool_type == "MacroOutput":
                 outputs[node.node_id] = names.get(node.node_id) or "Output"
@@ -140,7 +155,15 @@ def execute_static_macro(
             if edge.source_node_id in active_ids and edge.target_node_id in active_ids
         ]
         child_runtime = dict(context.runtime_config or {})
-        child_runtime.pop('constants', None)
+        child_runtime.pop("constants", None)
+        root_bindings = child_runtime.setdefault("_root_input_node_paths", child_runtime.pop("input_node_paths", {}))
+        call_path = (*child_runtime.get("macro_call_path", ()), str(config.get("node_id", "unknown")))
+        child_runtime["macro_call_path"] = call_path
+        child_runtime["input_node_paths"] = {
+            node.node_id: root_bindings[binding]
+            for node in active_nodes if node.tool_type == "DbFileInput"
+            if (binding := f"macro_{'__'.join(call_path)}__input_{node.node_id}") in root_bindings
+        }
         if schema_probe:
             child_runtime.update(_workflow_audit=True)
             child_runtime.pop("capture_output_dir", None)
@@ -176,8 +199,6 @@ def execute_static_macro(
             name: result.node_results[node_id].outputs["Output"]
             for node_id, name in outputs.items()
         }
-        if not mapped:
-            raise ValueError("Macro has no MacroOutput boundary")
         return mapped
 
     if batch is not None and iterative is not None:
@@ -186,23 +207,16 @@ def execute_static_macro(
         controls = [q for q in question_manifest(root) if q.kind == "ControlParam"]
         if not controls:
             raise ToolUnavailableError("Batch macro requires at least one ControlParam")
-        if values.pop("BatchMacroGroupBy", ""):
+        if decoded.macro_settings.get("BatchMacroGroupBy"):
             raise ToolUnavailableError("Batch macro group-by bindings are unsupported")
         default_control_anchor = controls[0].name if len(controls) == 1 and "Control" not in inputs else "Control"
         control_anchor = config.get("control_anchor", default_control_anchor)
         control_frame = inputs.get(control_anchor)
         if control_frame is None:
             raise KeyError(f"Batch macro control input is missing: {control_anchor}")
-        bindings = {}
-        for line in str(values.pop("ControlParams", "")).splitlines():
-            name, marker, field_name = line.partition("=")
-            if line.strip() and (not marker or not name or not field_name or name in bindings):
-                raise ValueError("Malformed ControlParams field mapping")
-            if marker:
-                bindings[name] = field_name
         control_fields = {}
         for control in controls:
-            field = bindings.get(control.name, values.pop(control.name, None))
+            field = decoded.control_fields.get(control.name)
             if len(controls) == 1:
                 field = config.get("control_field", field)
                 if field is None and len(control_frame.columns) == 1:
@@ -220,7 +234,14 @@ def execute_static_macro(
         mode = normalize_batch_output_mode(batch.findtext("OutputMode", "AllSame"))
         if mode not in {"AllSame", "AutoByName", "AutoByPosition"}:
             raise ToolUnavailableError(f"Unsupported batch output mode: {mode}")
-        if collected:
+        if not output_names:
+            # A zero-row batch still validates caller answers, without probing a sink.
+            if len(control_frame) == 0:
+                from alteryx2python.runtime.app_config import bind_answers
+
+                bind_answers(root, values, native_value_targets=True, static=True)
+            mapped = {}
+        elif collected:
             mapped = {name: concat_batch_frames(frames, mode) for name, frames in collected.items()}
         else:
             schemas = {}
@@ -247,6 +268,10 @@ def execute_static_macro(
             iterative.findtext("Input"),
             iterative.findtext("Output"),
         )
+        input_names = {names.get(node.node_id) or "Input" for node in child_workflow.nodes
+                       if node.tool_type == "MacroInput"}
+        if input_name not in input_names or output_name not in output_names:
+            raise ValueError(f"Invalid iterative feedback contract: {path.name}")
         limit_node = iterative.find("IterationLimit")
         limit = int(limit_node.get("value", "100")) if limit_node is not None else 100
         budget = int((context.runtime_config or {}).get("macro_max_iterations", 1000))

@@ -19,6 +19,10 @@ def normalize_static_file_path(value, base_dir=None):
 def _file_accesses(node, cfg):
     if node.tool_type == "DbFileInput":
         return [(cfg.get("file"), "read")]
+    if node.tool_type == "BlobInput" and str(cfg.get("modify_method") or "").strip().casefold() in {"", "none"}:
+        return [(cfg.get("file_name"), "read")]
+    if node.tool_type == "RunCommand":
+        return [(cfg.get("input_file"), "overwrite_file"), (cfg.get("output_file"), "overwrite_file")]
     if node.tool_type == "Email":
         if set(cfg.get("unsupported_options", ())) & {"Attachment:dynamic-field", "Attachment:options"}:
             return []
@@ -47,21 +51,25 @@ def _file_accesses(node, cfg):
 
 def _infer_same_file_dependencies(nodes, edges, existing_pairs):
     """Infer ordering from file roles and upstream waits while preserving reachability."""
-    file_nodes = [node for node in nodes if node.tool_type in {
-        "DbFileInput", "DbFileOutput", "Email", "PortfolioComposerRender", "BlobOutput",
-    }]
-    if len(file_nodes) < 2:
-        return set()
 
     excluded = statically_disabled_members(nodes) | detour_exclusions(nodes, edges)[1]
     groups = {}
-    for node in file_nodes:
+    for node in nodes:
         if node.node_id in excluded:
             continue
         cfg = node.config.get("normalized", node.config)
-        for value, role in _file_accesses(node, cfg):
-            if path := normalize_static_file_path(value, cfg.get("base_dir")):
-                groups.setdefault(path, {})[node.node_id] = role
+        accesses = [(normalize_static_file_path(value, cfg.get("base_dir")), role)
+                    for value, role in _file_accesses(node, cfg)]
+        effects = node.metadata.get("macro_effects", {})
+        accesses.extend(effects.get("file_accesses") or [
+            *((path, "read") for path in effects.get("read_files", ())),
+            *((path, "modify_or_append") for path in effects.get("write_files", ())),
+        ])
+        for path, role in accesses:
+            if path:
+                roles = groups.setdefault(path, {})
+                if role != "read" or node.node_id not in roles:
+                    roles[node.node_id] = role
     shared = [sorted(roles.items()) for _, roles in sorted(groups.items()) if len(roles) > 1]
     if not shared:
         return set()
@@ -201,7 +209,7 @@ def scheduling_dependencies(nodes, edges):
     return pairs
 
 
-def container_guards(node, by_id, edges):
+def container_guards(node, by_id, edges, *, dynamic_containers=()):
     guards = []
     parent = node.config.get('container_id')
     seen = set()
@@ -211,7 +219,7 @@ def container_guards(node, by_id, edges):
         seen.add(parent)
         container = by_id[parent]
         config = container.config.get('normalized', container.config)
-        if config.get('disabled'):
+        if config.get('disabled') and parent not in dynamic_containers:
             guards.append(None)
         if container.tool_type == 'ControlContainer':
             guards.extend((edge.source_node_id, edge.source_anchor) for edge in edges
@@ -228,7 +236,7 @@ def statically_disabled_members(nodes, *, dynamic_containers=()):
     disabled = set()
     for node in nodes:
         if (node.tool_type == "ToolContainer" and node.node_id not in dynamic_containers
-                and not node.metadata.get("disabled_parameter")
+                and not (node.metadata.get("disabled_parameter") or node.metadata.get("disabled_binding"))
                 and node.config.get("normalized", node.config).get("disabled")):
             disabled.update(container_members(node, by_id, children_by_parent))
     return disabled
@@ -258,7 +266,8 @@ def detour_exclusions(nodes, edges, *, dynamic_detours=()):
         for node in nodes
         if node.tool_type == "Detour" and node.node_id not in dynamic_detours
     }
-    macro_calls = {node.node_id for node in nodes if node.tool_type.startswith("Macro_")}
+    macro_calls = {node.node_id for node in nodes if node.tool_type.startswith("Macro_")
+                   or node.tool_type in {"MacroSubgraphCall", "MacroLoopCall"}}
     join_nodes = {node.node_id for node in nodes if node.tool_type == "Join"}
     incoming = {}
     macro_data_inputs = {}
