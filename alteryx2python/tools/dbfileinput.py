@@ -9,9 +9,11 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
+from alteryx2python.file_capabilities import option_has_content, resolve_file_capability
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import input_field_names, read_csv_input
+from alteryx2python.tools.flat_ascii import flat_layout_xml, read_flat_ascii
 from alteryx2python.tools.table_files import add_input_filename, excel_calendar_format, wildcard_files
 from alteryx2python.tools.union import stack_union_rows
 
@@ -521,11 +523,23 @@ def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
     return frame, error_columns
 
 
-def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, defined_name=None, sheet_list=False, **options):
+def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, defined_name=None,
+                    sheet_list=False, allow_legacy_xls=False, **options):
+    excel_engine = None
+    if Path(path).suffix.lower() == ".xls":
+        from importlib.util import find_spec
+
+        if not allow_legacy_xls:
+            raise NotImplementedError("Legacy .xls input requires explicit allow_legacy_xls opt-in")
+        if find_spec("xlrd") is None:
+            raise NotImplementedError("BIFF97 .xls input requires the optional xlrd dependency")
+        excel_engine = "xlrd"
     if defined_name is not None or sheet_list:
-        with pd.ExcelFile(path) as workbook:
+        with pd.ExcelFile(path, engine=excel_engine) as workbook:
             if sheet_list:
                 return pd.DataFrame({"Sheet Names": workbook.sheet_names})
+            if excel_engine == "xlrd":
+                raise NotImplementedError("BIFF97 .xls named range input is not supported")
             definition = workbook.book.defined_names.get(defined_name)
             if definition is None:
                 raise ValueError(f"Excel named range does not exist: {defined_name}")
@@ -561,7 +575,6 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
                 # A pandas string column would turn an Excel error into ordinary text.
                 inferred.isetitem(index, frame.iloc[:, index])
             return inferred
-        excel_engine = None
         if Path(path).suffix.lower() in {".xlsx", ".xlsm", ".xlsb"}:
             try:
                 import python_calamine  # noqa: F401
@@ -623,13 +636,19 @@ def read_excel_table(path, *, header=0, sheet_list=False, **options):
     return frame
 
 
-def _read_excel(path: Path, selector: str | None, config: dict[str, Any]) -> pd.DataFrame:
+def _read_excel(path: Path, selector: str | None, config: dict[str, Any], *, allow_legacy_xls=False) -> pd.DataFrame:
     options = excel_selection_options(selector, {
         "skiprows": max(_import_line(config) - 1, 0),
         "nrows": _record_limit(config),
         "header": 0 if _header_row(config) else None,
     })
-    return read_excel_table(path, **options)
+    return read_excel_table(path, allow_legacy_xls=allow_legacy_xls, **options)
+
+
+def flat_input_options(config, spec):
+    layout = spec.options.get("FlatFileXML")
+    return {"layout_xml": flat_layout_xml(layout) if option_has_content(layout) else "", "encoding": _encoding(config),
+            "skiprows": max(_import_line(config) - 1, 0), "nrows": _record_limit(config)}
 
 
 def input_file_options(config):
@@ -656,10 +675,10 @@ def read_input_files(path, reader, *, name_mode="none", recursive=False, directo
     return stack_union_rows(frames, columns)
 
 
-def _read_input_file(path, selector, config, file_format, *, text_fields=False):
-    from alteryx2python.tools.table_files import read_structured_file, table_format
+def _read_input_file(path, spec, config, *, text_fields=False):
+    from alteryx2python.tools.table_files import read_structured_file
 
-    kind = table_format(file_format, path.suffix)
+    kind, selector = spec.format_name, spec.selector
     if kind == "yxdb":
         from alteryx2python.yxdb_amp import is_amp_yxdb, read_amp_yxdb
         from alteryx2python.yxdb_file import read_yxdb_records
@@ -678,16 +697,26 @@ def _read_input_file(path, selector, config, file_format, *, text_fields=False):
     if kind == "csv":
         return _read_csv(path, config, text_fields=text_fields)
     if kind == "excel":
-        return _read_excel(path, selector, config)
+        return _read_excel(path, selector, config, allow_legacy_xls=spec.subtype == "xls97")
+    if kind == "flat":
+        return read_flat_ascii(path, **flat_input_options(config, spec))
+    if kind == "xml":
+        from alteryx2python.generator.native_io import read_xml_table
+
+        return read_xml_table(path, _record_limit(config), element=_option(config, "XmlElement"),
+                              parse_root=_option(config, "ParseRoot").casefold() == "true",
+                              child_values=_option(config, "ChildValues", "True").casefold() == "true",
+                              outer=_option(config, "OuterXML").casefold() == "true")
     if kind in {"json", "parquet"}:
         return read_structured_file(path, kind, _record_limit(config))
-    raise NotImplementedError(f"Unsupported DbFileInput FileFormat: {file_format or path.suffix}")
+    raise NotImplementedError(f"Unsupported DbFileInput FileFormat: {spec.format_id}")
 
 
 def dbfileinput_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
     context: WorkflowContext,
+    *, allow_legacy_xls: bool = False,
 ) -> dict[str, pd.DataFrame]:
     if inputs:
         raise ValueError("DbFileInput does not accept input anchors")
@@ -703,12 +732,16 @@ def dbfileinput_tool(
         path = Path(binding)
     elif aliases := runtime.get("input_path_aliases"):
         path = Path(aliases.get(str(path), path))
-    file_format = _file_attribute(config, "FileFormat")
+    reference = str(path) + (f"|||{selector}" if selector else "")
+    spec = resolve_file_capability("DbFileInput", config, file=reference,
+                                  allow_legacy_xls=True if allow_legacy_xls or runtime.get("allow_legacy_xls") else None)
+    if not spec.supported:
+        raise NotImplementedError(spec.reason_detail)
 
     name_mode, recursive = input_file_options(config)
     output = read_input_files(
         path, _read_input_file, name_mode=name_mode, recursive=recursive,
-        selector=selector, config=config, file_format=file_format,
+        spec=spec, config=config,
         text_fields=any(char in path.name for char in "*?"),
     )
 
@@ -725,7 +758,7 @@ def dbfileinput_tool(
             "source_tool_id": config.get("source_tool_id"),
             "file": file_value,
             "resolved_path": str(path),
-            "file_format": file_format,
+            "file_format": spec.format_id,
             "output_schema": snapshot_schema(output),
         },
     )

@@ -15,13 +15,13 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.generator.ir_optimizer import OptimizationResult
-from alteryx2python.generator.native_io import _portable_input, csv_field_length, target_table_format
+from alteryx2python.file_capabilities import resolve_file_capability
+from alteryx2python.generator.native_io import _portable_input, csv_field_length
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import NodeIR, WorkflowIR
 from alteryx2python.tools.dbfileinput import (
     _delimiter as input_delimiter,
     _encoding as input_encoding,
-    _file_attribute,
     _header_row,
     _import_line,
     _record_limit,
@@ -30,6 +30,7 @@ from alteryx2python.tools.dbfileinput import (
     csv_input_options,
     excel_selection_options,
     input_file_options,
+    flat_input_options,
 )
 from alteryx2python.tools.dbfileoutput import (
     _format_option,
@@ -39,10 +40,10 @@ from alteryx2python.tools.dbfileoutput import (
     xlsx_output_options,
     excel_preserve_format,
     excel_output_mode,
+    excel_append_map,
     excel_output_selection,
     suppress_blank_output,
 )
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
 
@@ -243,6 +244,50 @@ def _extract_user_constants_used(workflow: WorkflowIR) -> dict[str, Any]:
     return used
 
 
+def validate_delivery_config(node, cfg, delivery_profile):
+    """Return independent delivery policy and configuration findings for audit."""
+    from alteryx2python.tools import delivery
+
+    kind = node if isinstance(node, str) else node.tool_type
+    defects = []
+    if kind == "PortfolioComposerRender":
+        required = delivery_profile not in {delivery.PROFILE, delivery.SMTP_PROFILE, delivery.XLSX_PROFILE}
+        if not required:
+            validate = delivery.xlsx_render_options if delivery_profile == delivery.XLSX_PROFILE else delivery.html_render_filename
+            try:
+                validate(cfg)
+            except (NotImplementedError, ValueError) as exc:
+                defects.append({"code": "invalid_render_options", "detail": str(exc)})
+        return {"requires_profile": required, "defects": defects}
+    if kind != "Email" or not cfg.get("enabled", True):
+        return {"requires_profile": False, "defects": defects}
+    required = delivery_profile not in {delivery.PROFILE, delivery.SMTP_PROFILE}
+    if cfg.get("unsupported_options"):
+        defects.append({"code": "unsupported_email_options",
+                        "detail": f"Email configuration needs a template: {cfg['unsupported_options']}"})
+    for field in ("from", "to", "cc", "bcc", "subject", "body"):
+        if field == "body" and not cfg.get("body_enabled", True):
+            continue
+        if cfg.get(f"{field}_is_field") and not str(cfg.get(field) or "").strip():
+            defects.append({"code": "missing_email_field", "detail": f"Email {field} field name is empty"})
+    if not cfg.get("from") or not any(cfg.get(field) for field in ("to", "cc", "bcc")):
+        defects.append({"code": "missing_email_address", "detail": "Email requires a sender and at least one recipient"})
+    if delivery_profile != delivery.PROFILE:
+        if cfg.get("dcm"):
+            defects.append({"code": "unsupported_email_dcm", "detail": "Email DCM connection needs an explicit SMTP adapter"})
+        try:
+            delivery.smtp_security(cfg.get("encryption"))
+        except ValueError as exc:
+            defects.append({"code": "invalid_smtp_encryption", "detail": str(exc)})
+        port = str(cfg.get("smtp_port") or "")
+        if port and (not port.isascii() or not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535):
+            defects.append({"code": "invalid_smtp_port", "detail": "SMTP port must be between 1 and 65535"})
+        for key in ("smtp_username_env", "smtp_password_env"):
+            if key in cfg and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", str(cfg[key])):
+                defects.append({"code": "invalid_smtp_binding", "detail": f"Invalid environment binding: {key}"})
+    return {"requires_profile": required, "defects": defects}
+
+
 def extract_config(
     opt: OptimizationResult,
     *,
@@ -263,6 +308,11 @@ def extract_config(
 
     workflow = opt.workflow
     source_wf = original_workflow or workflow
+    from alteryx2python.workflow_events import redact_email_passwords
+
+    redact_email_passwords(source_wf)
+    if workflow is not source_wf:
+        redact_email_passwords(workflow)
     amp = workflow_uses_amp(source_wf.source_xml)
     text_inputs = {node.node_id for node in source_wf.nodes if node.tool_type == "TextInput"}
     text_input_sinks = {edge.target_node_id for edge in source_wf.edges if edge.source_node_id in text_inputs}
@@ -394,15 +444,12 @@ def extract_config(
             if not file_val:
                 raise UnsupportedLowering("DbFileInput config requires file")
             raw, selector = _split_alteryx_file_reference(file_val)
-            suffix = _pure_path(raw).suffix.lower()
-            file_fmt = _file_attribute(cfg, "FileFormat")
-            format_name = target_table_format(file_fmt, suffix)
-            if format_name == "yxdb" and selector:
-                raise UnsupportedLowering("YXDB input does not support a sheet or range selector")
+            capability = resolve_file_capability(kind, cfg, parameterized=node.node_id in file_param_by_node)
+            if not capability.supported:
+                raise UnsupportedLowering(capability.reason_detail)
+            suffix, format_name = capability.suffix, capability.format_name
             is_csv = format_name == "csv"
             is_excel = format_name == "excel"
-            if not format_name:
-                raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_fmt or suffix}")
 
             explicit_binding = bool(cfg.get("explicit_input_binding"))
             portable = _portable_input(raw, cfg.get("base_dir"), explicit_binding=explicit_binding)
@@ -444,6 +491,11 @@ def extract_config(
                 enc = input_encoding(cfg)
                 if enc:
                     entry["encoding"] = enc
+            elif format_name == "flat":
+                options = flat_input_options(cfg, capability)
+                entry["flat_layout_xml"] = options["layout_xml"]
+                if options["encoding"]:
+                    entry["encoding"] = options["encoding"]
             elif format_name == "json":
                 entry["encoding"] = input_encoding(cfg) or "utf-8-sig"
                 entry["json_single_field"] = input_option(cfg, "SingleField", "False").casefold() == "true"
@@ -460,6 +512,8 @@ def extract_config(
                 if input_option(cfg, "IgnoreErrors", "False").casefold() == "true":
                     raise UnsupportedLowering("XML IgnoreErrors has no verified target implementation")
             elif is_excel:
+                if capability.subtype == "xls97":
+                    entry["allow_legacy_xls"] = True
                 excel_opts = excel_selection_options(
                     selector,
                     {"skiprows": skiprows, "nrows": limit, "header": 0 if has_header else None},
@@ -590,20 +644,22 @@ def extract_config(
                 raise UnsupportedLowering("DbFileOutput config requires file")
             raw, selector = _split_alteryx_file_reference(file_val)
             p = _pure_path(raw)
-            suffix = p.suffix.lower()
-            file_fmt = _file_attribute(cfg, "FileFormat")
             stem = _node_annotation(node) or f"output_{node.node_id}"
             key = _unique_key(stem, used_outputs, "output")
             spec.output_key_by_node[node.node_id] = key
 
             limit = _max_records(cfg)
-            format_name = target_table_format(file_fmt, suffix)
-            if suffix in EXCEL_SUFFIXES and format_name == "excel":
+            capability = resolve_file_capability(kind, cfg, parameterized=node.node_id in file_param_by_node)
+            if not capability.supported:
+                raise UnsupportedLowering(capability.reason_detail)
+            suffix, format_name = capability.suffix, capability.format_name
+            if format_name == "excel":
                 sheet, header = xlsx_output_options(cfg, selector)
                 out_entry: dict[str, Any] = {
                     "path": p.as_posix(),
                     "filename": p.name,
                     "format": "excel",
+                    "expected_suffix": f".{capability.subtype}",
                     "sheet_name": sheet,
                     "has_header": bool(header),
                     "replace_sheet": excel_output_mode(cfg) == "overwrite_sheet",
@@ -611,6 +667,9 @@ def extract_config(
                     "preserve_format": excel_preserve_format(cfg),
                     "native_integer_style": True,
                 }
+                append_map, append_fields = excel_append_map(cfg)
+                if append_map:
+                    out_entry.update(append_map=append_map, append_fields=append_fields)
                 if bounds := excel_output_selection(selector)[1]:
                     out_entry["cell_range"] = bounds
             elif format_name == "csv":
@@ -645,20 +704,13 @@ def extract_config(
                     out_entry["compatible"] = _format_option(cfg, "WriteCompatibleVersion", "False").casefold() == "true"
                     out_entry["save_source"] = _format_option(cfg, "SaveSource", "True").casefold() == "true"
                     out_entry["text_input"] = node.node_id in text_input_sinks
-            elif format_name == "xml":
-                raise UnsupportedLowering("Alteryx FileFormat 37 does not support XML output")
-            else:
-                if file_fmt == "25" or suffix in {".xlsx", ".xlsm", ".xls"}:
-                    raise UnsupportedLowering("Excel output is not supported by DbFileOutput for this FileFormat")
-                raise UnsupportedLowering(f"Unsupported DbFileOutput FileFormat: {file_fmt or suffix}")
-
             if suppress_blank_output(cfg):
                 out_entry["suppress_blank_file"] = True
             if limit is not None:
                 out_entry["max_rows"] = int(limit)
             if node.node_id in file_param_by_node:
                 out_entry["parameter"] = file_param_by_node[node.node_id]
-                out_entry["expected_suffix"] = suffix
+                out_entry.setdefault("expected_suffix", suffix)
                 if spec.parameter_meta[out_entry["parameter"]].get("required"):
                     out_entry["parameter_required"] = True
                 if template := file_template_by_node.get(node.node_id):
@@ -703,30 +755,27 @@ def extract_config(
                 )
 
         elif kind == "Email":
-            if delivery_profile not in {delivery_tools.PROFILE, delivery_tools.SMTP_PROFILE}:
+            validation = validate_delivery_config(node, cfg, delivery_profile)
+            if validation["requires_profile"]:
                 raise UnsupportedLowering("Email requires explicit html-draft-v1 or html-smtp-v1 profile")
-            if cfg.get("unsupported_options"):
-                raise UnsupportedLowering(f"Email configuration needs a template: {cfg['unsupported_options']}")
+            if validation["defects"]:
+                raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
             key = _unique_key(f"email_{node.node_id}", used_outputs, "email")
             spec.output_key_by_node[node.node_id] = key
+            profile = delivery_profile or delivery_tools.PROFILE
+            filename = f"email-{node.node_id}.eml" if profile == delivery_tools.PROFILE else ""
+            fields = (
+                "enabled", "from", "from_is_field", "to", "to_is_field", "cc", "cc_is_field", "bcc", "bcc_is_field",
+                "subject", "subject_is_field", "body", "body_is_field", "body_enabled", "plain_body", "attachments",
+                "smtp_server", "smtp_port", "encryption", "use_auth", "smtp_username_env", "smtp_password_env",
+            )
             spec.outputs[key] = {
-                "path": f"email-{node.node_id}.eml" if delivery_profile == delivery_tools.PROFILE else "",
-                "filename": f"email-{node.node_id}.eml" if delivery_profile == delivery_tools.PROFILE else "",
-                "format": "email_smtp" if delivery_profile == delivery_tools.SMTP_PROFILE else "email_draft",
-                "sender": str(cfg.get("from", "")),
-                "recipient": str(cfg.get("to", "")),
-                "subject": str(cfg.get("subject", "")),
-                "body_field": str(cfg.get("body") or "Report"),
-                "attachments": [
-                    f"output:{produced}" if (produced := attachment_output(path, sink_bindings)) else path
-                    for path in cfg.get("attachments", [])
-                ],
+                "path": filename,
+                "filename": filename,
+                "format": "email_smtp" if profile == delivery_tools.SMTP_PROFILE else "email_draft",
+                "node_id": node.node_id,
+                **{field: cfg[field] for field in fields if field in cfg},
             }
-            if cfg.get("plain_body"):
-                spec.outputs[key].update(
-                    plain_body=str(cfg.get("body", "")),
-                    smtp_server=cfg.get("smtp_server", ""), smtp_port=cfg.get("smtp_port", "25"),
-                )
 
     outputs_by_path = {}
     nodes_by_id = {node.node_id: node for node in workflow.nodes}

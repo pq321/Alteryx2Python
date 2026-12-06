@@ -314,6 +314,9 @@ def render_runner_py(
         imports.append("from pathlib import Path")
     if "command" in operation_helpers:
         imports.extend(["import tempfile", "from contextlib import nullcontext"])
+    native_email = any(entry.get("format", "").startswith("email_") for entry in spec.outputs.values())
+    if native_email:
+        io_helpers = [*io_helpers, "queue_email_delivery", "flush_email_deliveries"]
     relative = ["from .audit_utils import create_audit_logger", "from .pipeline import _transform",
                 "from .adapters.base import IOAdapter, RuntimeConfig",
                 "from .adapters.databricks import DatabricksAdapter",
@@ -418,6 +421,8 @@ def render_runner_py(
         "    written_outputs = {}",
         "    operations = {}",
     ]
+    if native_email:
+        lines.append("    email_queue = []")
     lines.extend([
         "",
         "    def read_table(section, key, label, config_override=None):",
@@ -496,8 +501,20 @@ def render_runner_py(
         lines.extend([
             "",
             "    def write_adapter_result(frame, key, label):",
-            "        written_outputs[key] = adapter.write_table(frame, key, label)",
         ])
+        if native_email:
+            lines.extend([
+                '        if config["outputs"][key]["format"].startswith("email_"):',
+                "            snapshot = frame.copy()",
+                "            def deliver():",
+                "                path = write_output_table(snapshot, config, key, audit=audit, tool_label=label,",
+                "                                          output_paths=written_outputs)",
+                "                if path is not None:",
+                "                    written_outputs[key] = path",
+                "            queue_email_delivery(email_queue, deliver)",
+                "            return",
+            ])
+        lines.append("        written_outputs[key] = adapter.write_table(frame, key, label)")
     if spec.operations or "file_exists" in operation_helpers:
         lines.extend([
             "    bound_operations = {}",
@@ -516,6 +533,7 @@ def render_runner_py(
         "    audit.start_pipeline(parameters=parameters)",
         "    try:",
         f"        result = _transform(adapter.read_table, parameters, bound_operations, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
+        *(["        flush_email_deliveries(email_queue)"] if native_email else []),
         "    except Exception as exc:",
         "        audit.fail_pipeline(exc)",
         "        raise",
@@ -975,13 +993,6 @@ def render_io_utils_py(
         imports.append("import warnings")
     if needs_commands or any(e.get("kind") == "command" for e in spec.events):
         imports.extend(["import shlex", "import subprocess"])
-    if needs_email or any(str(e.get("kind", "")).startswith("email") for e in spec.events):
-        imports.extend([
-            "from email.message import EmailMessage",
-            "import mimetypes",
-            "import smtplib",
-            "import ssl",
-        ])
     if any(e.get("kind") == "logging" for e in spec.events):
         imports.extend([
             "import csv",
@@ -1123,8 +1134,8 @@ def render_io_utils_py(
                 if entry.get("format") == "excel":
                     raw = raw.partition("|||")[0]
                 expected_suffix = entry.get("expected_suffix")
-                if param_key and expected_suffix and Path(raw).suffix.lower() != str(expected_suffix).lower():
-                    raise ValueError(f"Output file parameter {param_key!r} must have {expected_suffix} extension")
+                if expected_suffix and (param_key or entry.get("format") == "excel") and Path(raw).suffix.lower() != str(expected_suffix).lower():
+                    raise ValueError(f"Output destination must have {expected_suffix} extension")
                 raw = _expand_path_tokens(raw)
                 if use_wf_paths:
                     candidate = Path(raw)
@@ -1141,6 +1152,7 @@ def render_io_utils_py(
     has_parquet_in = any(entry.get("format") == "parquet" for entry in spec.inputs.values())
     has_json_in = any(entry.get("format") == "json" for entry in spec.inputs.values())
     has_xml_in = any(entry.get("format") == "xml" for entry in spec.inputs.values())
+    has_flat_in = any(entry.get("format") == "flat" for entry in spec.inputs.values())
     has_structured_out = any(entry.get("format") in {"json", "parquet"} for entry in spec.outputs.values())
     has_excel_out = needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
     has_csv_out = any(
@@ -1190,6 +1202,19 @@ def render_io_utils_py(
                         body.extend((high << 4) | low for high, low in zip(padded[::2], padded[1::2], strict=True))
                 return body
         ''').strip()
+    from alteryx2python.tools.flat_ascii import read_flat_ascii
+    from alteryx2python.tools.delivery import (
+        deliver_event_email, deliver_native_email, flush_email_deliveries, queue_email_delivery,
+    )
+
+    flat_reader = io_linker.function(read_flat_ascii) if has_flat_in else None
+    email_event = io_linker.function(deliver_event_email) if any(
+        str(event.get("kind", "")).startswith("email") for event in spec.events
+    ) else None
+    native_delivery = io_linker.function(deliver_native_email) if needs_email else None
+    if needs_email:
+        queue_email = io_linker.function(queue_email_delivery)
+        flush_email = io_linker.function(flush_email_deliveries)
     read_files = io_linker.function(read_input_files)
     prepare_output = io_linker.function(prepare_output_frame)
     structured_reader = io_linker.function(read_structured_file) if has_parquet_in else None
@@ -1214,6 +1239,35 @@ def render_io_utils_py(
         output_selection = io_linker.function(excel_output_selection)
     if io_linker.definitions:
         sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
+
+    if email_event:
+        sections.append(f"_deliver_email_message = {email_event}")
+    if native_delivery:
+        sections.append(f"queue_email_delivery = {queue_email}\nflush_email_deliveries = {flush_email}")
+        sections.append(textwrap.dedent(f"""
+            def _deliver_output_email(frame, config, entry, output_paths):
+                runtime = config.get("runtime", {{}})
+                input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
+                output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
+                draft = entry["format"] == "email_draft"
+                destination = resolve_output_path(config, entry) if draft else None
+                aliases = {{}}
+                recorded = dict(output_paths or {{}})
+                for key, path in (output_paths or {{}}).items():
+                    if path is None:
+                        continue
+                    source = config["outputs"].get(key, {{}})
+                    recorded.setdefault(Path(path).name, path)
+                    for name in (source.get("path"), source.get("filename")):
+                        if name:
+                            aliases[os.path.normcase(os.path.normpath(name))] = path
+                            recorded.setdefault(name, path)
+                paths = {native_delivery}(
+                    frame, entry, "html-draft-v1" if draft else "html-smtp-v1", input_dir, output_dir,
+                    destination=destination, output_paths=recorded, attachment_aliases=aliases,
+                )
+                return paths[0] if paths else None
+        """).strip())
 
     # Emit only the input reader branches required by this workflow's configured inputs.
     read_branches: list[str] = []
@@ -1246,6 +1300,13 @@ def render_io_utils_py(
         keyword = "elif" if read_branches else "if"
         read_branches.append(f'{keyword} fmt == "parquet":\n'
                              f'    df = {structured_reader}(path, fmt, nrows)')
+    if flat_reader:
+        keyword = "elif" if read_branches else "if"
+        read_branches.append(
+            f'{keyword} fmt == "flat":\n'
+            f'    df = {flat_reader}(path, layout_xml=entry.get("flat_layout_xml", ""),\n'
+            '        encoding=entry.get("encoding"), nrows=nrows, skiprows=skiprows)'
+        )
     if has_excel_in:
         keyword = "elif" if read_branches else "if"
         read_branches.append(
@@ -1254,6 +1315,7 @@ def render_io_utils_py(
             '        path, header=header, skiprows=skiprows, nrows=nrows,\n'
             '        sheet_name=entry.get("sheet_name", 0), usecols=entry.get("usecols"),\n'
             '        defined_name=entry.get("defined_name"), sheet_list=entry.get("sheet_list", False),\n'
+            '        allow_legacy_xls=entry.get("allow_legacy_xls", False),\n'
             '    )'
         )
     if has_csv_in:
@@ -1459,9 +1521,10 @@ def render_io_utils_py(
                     path = resolve_output_path(config, entry)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     sheet_name = str(entry.get("sheet_name") or "Sheet1")
+                    cell_range = entry.get("cell_range")
                     answer = config.get("parameters", {{}}).get(entry.get("parameter"))
                     if answer and (selector := str(answer).partition("|||")[2]):
-                        sheet_name, _ = {output_selection}(selector)
+                        sheet_name, cell_range = {output_selection}(selector)
                     has_header = bool(entry.get("has_header", True))
                     seed = entry.get("initial_workbook")
                     if seed:
@@ -1470,9 +1533,11 @@ def render_io_utils_py(
                     _write_excel(
                         path, out_df, sheet_name, header=has_header,
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
-                        mode=entry.get("excel_mode"), cell_range=entry.get("cell_range"), initial_workbook=seed,
+                        mode=entry.get("excel_mode"), cell_range=cell_range, initial_workbook=seed,
                         preserve_format=bool(entry.get("preserve_format", True)),
                         native_integer_style=entry.get("native_integer_style", False),
+                        append_map=entry.get("append_map"), append_fields=entry.get("append_fields", ()),
+                        expected_suffix=entry.get("expected_suffix"),
                     )
                     return path
                 '''
@@ -1492,46 +1557,6 @@ def render_io_utils_py(
                     html_doc = "<!DOCTYPE html><html><head><meta charset=\\"utf-8\\"></head><body>" + "\\n".join(fragments) + "</body></html>"
                     path.write_text(html_doc, encoding="utf-8")
                     return path
-                '''
-            ).strip(),
-            "    ",
-        )
-
-    if needs_email:
-        writer_code += "\n\n" + textwrap.indent(
-            textwrap.dedent(
-                '''
-                if fmt in {"email_draft", "email_smtp"}:
-                    output_dir = Path(config.get("runtime", {}).get("output_dir") or (PACKAGE_DIR / "output"))
-                    input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
-                    attachments = [
-                        output_dir / name[7:] if name.startswith("output:") else input_dir / name
-                        for name in entry.get("attachments", [])
-                    ]
-                    dest = resolve_output_path(config, entry) if fmt == "email_draft" else None
-                    if "plain_body" in entry:
-                        if len(out_df) != 1:
-                            raise ValueError("Email profile requires exactly one message record")
-                        _deliver_email_message(
-                            str(entry.get("sender", "")), str(entry.get("recipient", "")),
-                            str(entry.get("subject", "")), str(entry["plain_body"]),
-                            attachments, dest,
-                            host=entry.get("smtp_server", ""), port=entry.get("smtp_port", "25"), security="plain",
-                        )
-                        return dest or output_dir
-                    body_field = str(entry.get("body_field") or "Report")
-                    fragments = [str(v) for v in out_df.get(body_field, pd.Series(dtype=object)) if v is not None and not pd.isna(v)]
-                    html_body = "<html><body>" + "\\n".join(fragments) + "</body></html>"
-                    _deliver_email_message(
-                        str(entry.get("sender", "")),
-                        str(entry.get("recipient", "")),
-                        str(entry.get("subject", "")),
-                        html_body,
-                        attachments,
-                        dest,
-                        is_html=True,
-                    )
-                    return dest or output_dir
                 '''
             ).strip(),
             "    ",
@@ -1591,9 +1616,11 @@ def render_io_utils_py(
             *,
             audit=None,
             tool_label: str = "",
+            output_paths=None,
         ) -> Path:
             t0 = time.perf_counter()
             entry = config["outputs"][key]
+        __EMAIL_DISPATCH__
             out_df = __PREPARE_OUTPUT__(df, entry.get("max_rows"), entry.get("suppress_blank_file"))
             if out_df is None:
                 return None
@@ -1602,60 +1629,15 @@ def render_io_utils_py(
                 audit.record_io("output", key, tool_label, out_df, written_path, (time.perf_counter() - t0) * 1000.0)
             return written_path
         '''
-    ).strip().replace("__PREPARE_OUTPUT__", prepare_output)
+    ).strip().replace("__PREPARE_OUTPUT__", prepare_output).replace(
+        "__EMAIL_DISPATCH__",
+        '    if entry["format"].startswith("email_"):\n'
+        '        path = _deliver_output_email(df, config, entry, output_paths)\n'
+        '        if audit is not None and path is not None:\n'
+        '            audit.record_io("output", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)\n'
+        '        return path' if needs_email else "",
+    )
     sections.append(writer_code)
-
-    if needs_email or any(str(e.get("kind", "")).startswith("email") for e in spec.events):
-        sections.append(
-            textwrap.dedent(
-                '''
-                def _deliver_email_message(
-                    sender: str,
-                    recipient: str,
-                    subject: str,
-                    body: str,
-                    attachments: list[Path],
-                    destination: Path | None,
-                    *,
-                    is_html: bool = False,
-                    host: str = "",
-                    port: str = "25",
-                    security: str = "plain",
-                    authentication: bool = False,
-                    username: str = "",
-                ) -> None:
-                    msg = EmailMessage()
-                    msg["From"] = sender
-                    msg["To"] = recipient
-                    msg["Subject"] = subject
-                    if is_html:
-                        msg.set_content("HTML report attached.")
-                        msg.add_alternative(body, subtype="html")
-                    else:
-                        msg.set_content(body)
-                    for att in attachments:
-                        if att.is_file():
-                            mime, _ = mimetypes.guess_type(str(att))
-                            maintype, subtype = (mime or "application/octet-stream").split("/", 1)
-                            msg.add_attachment(att.read_bytes(), maintype=maintype, subtype=subtype, filename=att.name)
-                    if destination is not None:
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        destination.write_bytes(bytes(msg))
-                        return
-                    smtp_host = host or os.environ.get("SMTP_HOST", "localhost")
-                    smtp_port = int(port or os.environ.get("SMTP_PORT", "25"))
-                    smtp_cls = smtplib.SMTP_SSL if security == "ssl" else smtplib.SMTP
-                    with smtp_cls(smtp_host, smtp_port, timeout=30) as client:
-                        if security == "starttls":
-                            client.starttls(context=ssl.create_default_context())
-                        if authentication or os.environ.get("SMTP_PASSWORD"):
-                            user = username or os.environ.get("SMTP_USERNAME", "")
-                            pwd = os.environ.get("SMTP_PASSWORD", "")
-                            client.login(user, pwd)
-                        client.send_message(msg)
-                '''
-            ).strip()
-        )
 
     if needs_commands or any(e.get("kind") == "command" for e in spec.events):
         sections.append(

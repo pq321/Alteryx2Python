@@ -7,20 +7,7 @@ import re
 from pathlib import Path, PureWindowsPath
 
 
-EXCEL_SUFFIXES = (".xlsx", ".xlsm")
-FILE_FORMATS = {
-    "0": "csv", "6": "excel", "8": "excel", "19": "yxdb", "25": "excel",
-    "54": "json", "56": "excel", "59": "parquet",
-}
-SUFFIX_FORMATS = {
-    ".csv": "csv", ".tsv": "csv", ".txt": "csv", ".data": "csv", ".eml": "csv",
-    ".xlsx": "excel", ".xlsm": "excel", ".xls": "excel",
-    ".yxdb": "yxdb", ".json": "json", ".parquet": "parquet",
-}
-
-
-def table_format(code, suffix):
-    return FILE_FORMATS.get(code) or SUFFIX_FORMATS.get(suffix.lower())
+from alteryx2python.file_capabilities import EXCEL_SUFFIXES, FILE_FORMATS, SUFFIX_FORMATS, table_format
 
 
 def mounted_input_path(path_text: str, source: Path, input_dir: str | Path) -> Path:

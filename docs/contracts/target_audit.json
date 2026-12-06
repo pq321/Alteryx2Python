@@ -5,6 +5,21 @@
     "DateTime": {
       "Configuration/CustomFormat": {}
     },
+    "Email": {
+      "Configuration/FromIsField/@value": {},
+      "Configuration/ToIsField/@value": {},
+      "Configuration/CcIsField/@value": {},
+      "Configuration/BccIsField/@value": {},
+      "Configuration/SubjectIsField/@value": {},
+      "Configuration/BodyIsField/@value": {},
+      "Configuration/BodyEnabled/@value": {},
+      "Configuration/PlainBody/@value": {},
+      "Configuration/IsHTML/@value": {},
+      "Configuration/BodyMode": {},
+      "Configuration/Attachments/Attachment/ValueIsField/@value": {},
+      "Configuration/SMTPUsernameEnv": {},
+      "Configuration/SMTPPasswordEnv": {}
+    },
     "Formula": {
       "Configuration/FormulaFields/FormulaField/@enabled": {
         "declared": ["true", "false"],
@@ -32,7 +47,11 @@
     },
     "excel": {
       "input": ["FirstRowData", "HeaderRow", "ImportLine"],
-      "output": ["ForceQuotes", "HeaderRow", "OutputOption", "PreserveFormat", "SkipFieldNames", "SuppressBlankFile"]
+      "output": ["AppendMap", "ForceQuotes", "HeaderRow", "OutputOption", "PostSQL", "PreSQL", "PreserveFormat", "SkipFieldNames", "SuppressBlankFile"]
+    },
+    "flat": {
+      "input": ["CodePage", "FlatFileXML", "ImportLine"],
+      "output": []
     },
     "json": {
       "input": ["CodePage", "ReadStructured", "SingleField"],

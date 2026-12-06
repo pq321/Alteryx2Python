@@ -1,50 +1,75 @@
 from __future__ import annotations
 
-from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list, child, text, attributes
+from alteryx2python.file_capabilities import option_text
+from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list, attributes, child
+
+
+EMAIL_FIELDS = {"From", "To", "Cc", "Bcc", "Subject", "Body"}
+_PASSWORD_TAGS = {"password", "smtppassword", "emailpassword", "encryptedpassword", "smtpauthpassword"}
+
+
+def is_email_password_key(name):
+    return name.casefold().replace("_", "") in _PASSWORD_TAGS
+
+
+def _strip_passwords(node):
+    if isinstance(node, dict):
+        for key in list(node):
+            if is_email_password_key(key):
+                del node[key]
+            else:
+                _strip_passwords(node[key])
+    elif isinstance(node, list):
+        for child_node in node:
+            _strip_passwords(child_node)
+
+
+def _bool(node, key, default=False):
+    return option_text(node.get(key), str(default)).strip().casefold() in {"true", "1", "t", "yes"}
+
+
+def _field_flag(node, key):
+    attrs = {name.casefold(): value for name, value in attributes(node.get(key)).items()}
+    return _bool(node, key + "IsField", any(_bool(attrs, name) for name in ("field", "isfield", "fromfield")))
 
 
 def parse_email_config(raw_config):
-    attachments = as_list(child(child(raw_config, 'Attachments'), 'Attachment'))
-    supported = {'From','To','Subject','Body','Attachments','SMTPServer','container_id','child_node_ids','annotation'}
-    native = 'SMTPServerName' in raw_config
-    if native:
-        supported |= {'SMTPServerName', 'SMTPAuth', 'Port', 'Encryption', 'Enabled', 'BodyIsField'}
-    unsupported = sorted(set(raw_config) - supported)
-    def enabled(config, tag, default=False):
-        element = child(config, tag)
-        return str(attributes(element).get('value', text(element, str(default)))).lower() == 'true'
-
-    if native and (not enabled(raw_config, 'Enabled', True) or enabled(raw_config, 'BodyIsField')):
-        unsupported.append('native Email requires enabled literal body')
-    if native and (enabled(raw_config, 'SMTPAuth') or text(child(raw_config, 'Encryption'), 'None') != 'None'):
-        unsupported.append('native Email SMTP authentication or encryption')
-    for name in ('From','To','Subject','Body'):
-        attrs = attributes(child(raw_config,name))
-        if any(str(value).lower() in {'true','1'} for key,value in attrs.items() if key.lower() in {'field','isfield','fromfield'}):
-            unsupported.append(name + ':dynamic-field')
-    paths = []
-    for attachment in attachments:
-        if native and isinstance(attachment, dict) and 'Value' in attachment:
-            if enabled(attachment, 'ValueIsField'):
-                unsupported.append('Attachment:dynamic-field')
-            paths.append(text(child(attachment, 'Value')))
-        elif attributes(attachment):
-            unsupported.append('Attachment:options')
-        else:
-            paths.append(text(attachment))
-    normalized = {
-        'from': text(child(raw_config, 'From')),
-        'to': text(child(raw_config, 'To')),
-        'subject': text(child(raw_config, 'Subject')),
-        'body': text(child(raw_config, 'Body'), 'Report'),
-        'attachments': paths,
-        'smtp_server': text(child(raw_config, 'SMTPServer')),
-        'unsupported_options': unsupported,
+    _strip_passwords(raw_config)
+    native = bool(set(raw_config) & {"SMTPServerName", "BodyIsField", "BodyEnabled", "Port", "Encryption", "SMTPAuth"})
+    supported = EMAIL_FIELDS | {key + "IsField" for key in EMAIL_FIELDS} | {
+        "Enabled", "BodyEnabled", "PlainBody", "BodyMode", "IsHTML", "Attachments", "SMTPServer", "SMTPServerName",
+        "Port", "SMTPPort", "Encryption", "SMTPAuth", "UserName", "Username", "UsernameEnv", "PasswordEnv",
+        "SMTPUsernameEnv", "SMTPPasswordEnv", "Connection", "container_id", "child_node_ids", "annotation",
     }
-    if native:
-        normalized.update(
-            plain_body=True,
-            smtp_server=text(child(raw_config, 'SMTPServerName')),
-            smtp_port=text(child(raw_config, 'Port'), '25'),
-        )
-    return ToolParserResult(normalized_config=normalized)
+    attachments = []
+    for attachment in as_list(child(raw_config, "Attachments").get("Attachment")):
+        if isinstance(attachment, dict) and "Value" in attachment:
+            value = option_text(attachment["Value"])
+            is_field = _field_flag(attachment, "Value")
+        else:
+            value = option_text(attachment)
+            is_field = _field_flag({"Attachment": attachment}, "Attachment")
+        if value:
+            attachments.append({"value": value, "is_field": True} if is_field else value)
+    values = {key.casefold(): option_text(raw_config.get(key), "Report" if key == "Body" and not native else "")
+              for key in EMAIL_FIELDS}
+    flags = {key.casefold() + "_is_field": _field_flag(raw_config, key) for key in EMAIL_FIELDS}
+    body_mode = option_text(raw_config.get("BodyMode")).casefold()
+    if not native and not body_mode and not _bool(raw_config, "IsHTML") and "BodyIsField" not in raw_config:
+        flags["body_is_field"] = not _bool(raw_config, "PlainBody")
+    return ToolParserResult(normalized_config={
+        **values, **flags,
+        "enabled": _bool(raw_config, "Enabled", True),
+        "body_enabled": _bool(raw_config, "BodyEnabled", True),
+        "plain_body": _bool(raw_config, "PlainBody", body_mode not in {"html", "report"} if body_mode else native)
+        and not _bool(raw_config, "IsHTML"),
+        "attachments": attachments,
+        "smtp_server": option_text(raw_config.get("SMTPServerName") or raw_config.get("SMTPServer")),
+        "smtp_port": option_text(raw_config.get("Port") or raw_config.get("SMTPPort")),
+        "encryption": option_text(raw_config.get("Encryption"), "None" if native else ""),
+        "use_auth": _bool(raw_config, "SMTPAuth") or bool(option_text(raw_config.get("UserName") or raw_config.get("Username"))),
+        "smtp_username_env": option_text(raw_config.get("SMTPUsernameEnv") or raw_config.get("UsernameEnv"), "SMTP_USERNAME"),
+        "smtp_password_env": option_text(raw_config.get("SMTPPasswordEnv") or raw_config.get("PasswordEnv"), "SMTP_PASSWORD"),
+        "dcm": "Connection" in raw_config,
+        "unsupported_options": sorted(set(raw_config) - supported),
+    })

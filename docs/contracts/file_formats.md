@@ -35,7 +35,13 @@ The M3.2 gate is closed. The raw matrix retains 126 exact comparisons, six targe
 
 - XML output with `FileFormat=37` is an `expected_rejection`. Both native engines reject the write, the format declares no output options, and the target rejects the sink at compilation.
 - Classic JSON requires an explicit `CodePage` as a safety boundary. Classic reported a conversion error and wrote zero rows when the option was absent. Explicit UTF-8 passed in both engines.
-- Excel 97 `.xls` is legacy and out of scope. Convert business migration inputs to `.xlsx`. The installed ComposerJoinData sample passed in both engines. The rejected BIFF fixture and the successful sample remain in the raw evidence.
+- Excel 97 `.xls` remains out of the default migration scope. Convert inputs to `.xlsx` or explicitly set `allow_legacy_xls=True` for read-only BIFF97 input through `xlrd`. `.xls` output is unsupported.
+
+## Python target file capabilities
+
+- A declared format ID takes precedence over the filename suffix. XLSM (`56`) needs a `.xlsm` destination. A runtime path binding is checked when used, rather than rejected because the saved placeholder has no extension.
+- Excel append and delete-and-append accept `ByName`, `ByPos`, and explicit source-to-destination field pairs. Empty `AppendMap`, `PreSQL`, and `PostSQL` are no-ops. Nonempty SQL is rejected. Delete-and-append clears values within the data columns (or explicit range), preserves the header when enabled and retains cell formatting, other sheets, and the VBA project. Supply a range if the target sheet has adjacent data with no separator. The writer stages the workbook before replacing the destination.
+- Flat ASCII (`21`) is read-only. Supply a `.flat` version 1 descriptor with a payload path relative to the descriptor, or an inline `FlatFileXML` layout. Widths default to bytes; character widths can be declared with `widthUnits="characters"`. Line endings, trim policy, short/long line flags, and decimal scale come from the layout. No field widths are inferred. [Designer Flat ASCII file structure](https://help.alteryx.com/current/en/designer/file-types-support/flat--ascii--files.html)
 
 ## Coverage limits
 

@@ -685,9 +685,57 @@ def _replace_sheet_in_workbook_zip(path, template, frame, sheet, header, sheet_i
     return True
 
 
+def _excel_append_region(page, frame, header, mode, start_col, start_row, end_col, end_row,
+                         append_map, append_fields):
+    from openpyxl.cell.cell import MergedCell
+
+    cells = page._cells
+    first_row = sorted((col, cell.value) for (row, col), cell in cells.items()
+                       if row == start_row and start_col <= col <= end_col and cell.value is not None)
+    has_header = header and bool(first_row) and first_row[0][0] == start_col
+    labels = []
+    if has_header:
+        for col, value in first_row:
+            if col != start_col + len(labels):
+                break
+            labels.append(value)
+    if append_map and append_map != "bypos" and not has_header:
+        raise ValueError("Excel AppendMap by name requires an existing worksheet header")
+    if labels and append_map:
+        names = [str(label) for label in labels]
+        if append_map == "bypos":
+            if frame.shape[1] != len(names):
+                raise ValueError("Excel AppendMap ByPos requires matching source and destination widths")
+        else:
+            sources = list(map(str, frame.columns))
+            if len(set(names)) != len(names) or len(set(sources)) != len(sources):
+                raise ValueError("Excel AppendMap requires unique source and destination names")
+            mapping = dict(append_fields) if append_map == "custom" else {name: name for name in sources}
+            if set(mapping) != set(sources) or not set(mapping.values()) <= set(names):
+                raise ValueError("Excel AppendMap does not match source columns and destination headers")
+            frame = frame.set_axis([mapping[name] for name in sources], axis=1).reindex(columns=names)
+
+    first_data = start_row + int(has_header)
+    width = max(len(labels), frame.shape[1])
+    if has_header and mode == "delete_and_append" and frame.shape[1] > len(labels):
+        raise ValueError("Excel Delete output has more columns than the existing worksheet header")
+    if start_col + width - 1 > end_col:
+        raise ValueError("Output does not fit Excel range")
+    region = (cell for (row, col), cell in cells.items() if first_data <= row <= end_row
+              and start_col <= col < start_col + width and cell.value is not None)
+    if mode == "delete_and_append":
+        for cell in region:
+            if not isinstance(cell, MergedCell):
+                cell.value = None
+        return frame, first_data, header and not has_header
+    last_row = max((cell.row for cell in region), default=first_data - 1)
+    return frame, last_row + 1, header and not has_header and last_row < first_data
+
+
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
                mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
-               native_integer_style=False):
+               native_integer_style=False, append_map=None, append_fields=(), expected_suffix=None):
+    from copy import copy
     from zipfile import ZipFile
 
     from openpyxl import Workbook, load_workbook
@@ -697,6 +745,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     from openpyxl.utils.cell import range_boundaries
     from openpyxl.utils.dataframe import dataframe_to_rows
 
+    path = Path(path)
+    suffix = path.suffix.casefold()
+    if suffix not in {".xlsx", ".xlsm"} or (expected_suffix and suffix != expected_suffix):
+        raise ValueError(f"Excel output requires a {expected_suffix or '.xlsx or .xlsm'} destination: {path}")
     ensure_output_directory(path.parent)
     frame = _normalize_excel_mixed_columns(frame.copy(deep=False))
     frame = _convert_excel_temporal_columns(frame)
@@ -780,8 +832,16 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             else:
                 page = book[sheet] if existing else book.create_sheet(sheet)
             start_col, start_row = 1, 1
+            end_col, end_row = 16384, 1048576
             if cell_range:
                 start_col, start_row, end_col, end_row = range_boundaries(cell_range)
+            if existing and mode in {"append", "delete_and_append"} and (append_map or cell_range or mode == "delete_and_append"):
+                frame, start_row, header = _excel_append_region(
+                    page, frame, header, mode, start_col, start_row, end_col, end_row, append_map, append_fields,
+                )
+                if len(frame) + int(header) > end_row - start_row + 1:
+                    raise ValueError(f"Output does not fit Excel range {cell_range}")
+            elif cell_range:
                 if frame.shape[1] > end_col - start_col + 1 or len(frame) + int(header) > end_row - start_row + 1:
                     raise ValueError(f"Output does not fit Excel range {cell_range}")
                 for cells in page.iter_rows(min_row=start_row, max_row=end_row, min_col=start_col, max_col=end_col):
@@ -802,10 +862,15 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             for row_index, row in enumerate(dataframe_to_rows(values, index=False, header=header), start_row):
                 for col_index, value in enumerate(row, start_col):
                     prepared, cell_type = prepare_cell(value)
-                    cell = page.cell(row_index, col_index, prepared)
+                    keep_style = mode == "delete_and_append" and (row_index, col_index) in page._cells
+                    cell = page.cell(row_index, col_index)
+                    style = copy(cell._style) if keep_style else None
+                    cell.value = prepared
                     if cell_type:
                         cell.data_type = cell_type
-                    if native_integer_style and type(prepared) is int and cell.number_format == "General":
+                    if keep_style:
+                        cell._style = style
+                    elif native_integer_style and type(prepared) is int and cell.number_format == "General":
                         cell.number_format = "0"
         def save(scratch):
             book.save(scratch)
@@ -837,6 +902,8 @@ def excel_output_mode(config):
     value = _format_option(config, "OutputOption", "").strip().lower()
     modes = {"": "replace_file", "removefile": "replace_file", "overwritefile": "replace_file",
              "overwrite": "overwrite_sheet", "overwritesheet": "overwrite_sheet", "append": "append",
+             "delete": "delete_and_append", "delete data & append": "delete_and_append",
+             "delete data and append": "delete_and_append",
              "create": "create", "createsheet": "create"}
     if value not in modes:
         raise NotImplementedError(f"Unsupported Excel output mode: {value}")
@@ -859,7 +926,57 @@ def excel_preserve_format(config):
     return _format_option(config, "PreserveFormat", "False").strip().lower() in {"true", "1"}
 
 
+def excel_append_map(config):
+    """Return (mode, source/destination pairs) from the whole native option."""
+    from xml.etree import ElementTree as ET
+
+    from alteryx2python.file_capabilities import option_has_content
+    from alteryx2python.tools.flat_ascii import _xml_element
+
+    option = (config.get("format_specific_options") or {}).get("AppendMap")
+    if not option_has_content(option):
+        return None, []
+    root = _xml_element("AppendMap", option)
+    text = (root.text or "").strip()
+    if text.startswith("<") and not root.attrib and not len(root):
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError as exc:
+            raise ValueError("Invalid Excel AppendMap XML") from exc
+        text = (root.text or "").strip()
+    if len(root) == 1 and root[0].tag.casefold() == "appendmapping" and not root.attrib and not text:
+        root = root[0]
+        text = (root.text or "").strip()
+    if root.tag.casefold() not in {"appendmap", "appendmapping"}:
+        raise ValueError("Unsupported Excel AppendMap XML element")
+    attributes = {key.casefold(): value for key, value in root.attrib.items()}
+    modes = {value.strip().casefold() for value in (attributes.get("mode", ""), attributes.get("value", ""), text) if value.strip()}
+    if attributes.keys() - {"mode", "value"} or len(modes) > 1:
+        raise ValueError("Ambiguous Excel AppendMap settings")
+    mode = next(iter(modes), "custom" if len(root) else "")
+    if not mode:
+        return None, []
+    if mode in {"byname", "bypos"} and not len(root):
+        return mode, []
+    if mode != "custom" or not len(root):
+        raise ValueError(f"Unsupported Excel AppendMap mode: {mode!r}")
+    pairs = []
+    for field in root:
+        attrs = {key.casefold(): value for key, value in field.attrib.items()}
+        source, target = attrs.get("source"), attrs.get("destination")
+        if (field.tag.casefold() not in {"field", "appendfield"} or len(field) or (field.text or "").strip()
+                or not source or not target or attrs.keys() - {"source", "destination", "keycol"}
+                or attrs.get("keycol", "").casefold() not in {"", "0", "false"}):
+            raise ValueError("Excel AppendMap requires unambiguous Source and Destination attributes")
+        pairs.append([source, target])
+    if any(len(set(names)) != len(pairs) for names in zip(*pairs)):
+        raise ValueError("Excel AppendMap contains duplicate source or destination names")
+    return mode, pairs
+
+
 def xlsx_output_options(config, selector):
+    from alteryx2python.file_capabilities import option_has_content
+
     sheet, _ = excel_output_selection(selector)
     if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
         raise NotImplementedError("Excel output requires a single worksheet name")
@@ -870,7 +987,12 @@ def xlsx_output_options(config, selector):
         "UNCLocal": {"", "false", "0"},
         "SuppressBlankFile": {"", "false", "0"},
     }
-    ignored_metadata = {"OutputOption", "HeaderRow", "SkipFieldNames", "SuppressBlankFile", "MipSensitivity", "MipTenantId"}
+    sql = [name for name in ("PreSQL", "PostSQL") if option_has_content(options.get(name))]
+    if sql:
+        raise NotImplementedError(f"Excel output does not support nonempty {' / '.join(sql)}")
+    excel_append_map(config)
+    ignored_metadata = {"OutputOption", "HeaderRow", "SkipFieldNames", "SuppressBlankFile", "MipSensitivity", "MipTenantId",
+                        "AppendMap", "PreSQL", "PostSQL", "attributes", "text"}
     unsupported = [
         option for option in options.keys() - ignored_metadata
         if _format_option(config, option).strip().lower() not in defaults.get(option, ())
@@ -899,21 +1021,26 @@ def dbfileoutput_tool(
     runtime = context.runtime_config or {}
     base = runtime.get('input_dir') if runtime.get('use_workflow_output_paths') else None
     path = _resolve_path(raw_path, base or config.get("base_dir"))
-    file_format = _file_attribute(config, "FileFormat")
+    from alteryx2python.file_capabilities import resolve_file_capability
+    from alteryx2python.tools.table_files import write_structured_file
+
+    spec = resolve_file_capability("DbFileOutput", config)
+    if not spec.supported:
+        raise NotImplementedError(spec.reason_detail)
     output_frame = prepare_output_frame(input_frame, _max_records(config), suppress_blank_output(config))
     if output_frame is None:
         return {}
-    from alteryx2python.tools.table_files import EXCEL_SUFFIXES, table_format, write_structured_file
-
-    kind = table_format(file_format, path.suffix)
+    kind = spec.format_name
     if kind == "csv":
         _write_delimited_text(path, output_frame, config)
-    elif kind == "excel" and path.suffix.lower() in EXCEL_SUFFIXES:
+    elif kind == "excel":
         sheet, header = xlsx_output_options(config, selector)
         mode = excel_output_mode(config)
         _, bounds = excel_output_selection(selector)
+        append_map, append_fields = excel_append_map(config)
         write_xlsx(path, output_frame, sheet, header=header, mode=mode, cell_range=bounds,
-                   preserve_format=excel_preserve_format(config))
+                   preserve_format=excel_preserve_format(config), append_map=append_map,
+                   append_fields=append_fields, expected_suffix=f".{spec.subtype}")
     elif kind in {"json", "parquet"}:
         write_structured_file(path, output_frame, kind)
     elif kind == "yxdb":
@@ -921,7 +1048,7 @@ def dbfileoutput_tool(
 
         write_yxdb_table(path, output_frame)
     else:
-        raise NotImplementedError(f"Unsupported DbFileOutput FileFormat: {file_format or path.suffix}")
+        raise NotImplementedError(f"Unsupported DbFileOutput FileFormat: {spec.format_id}")
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
         tool_type="DbFileOutput",
@@ -933,7 +1060,7 @@ def dbfileoutput_tool(
             "file": file_value,
             "resolved_path": str(path),
             "selector": selector,
-            "file_format": file_format,
+            "file_format": spec.format_id,
             "input_schema": snapshot_schema(output_frame),
         },
     )

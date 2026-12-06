@@ -4,6 +4,34 @@ from __future__ import annotations
 from xml.etree import ElementTree as ET
 
 
+def redact_email_passwords(workflow):
+    """Keep imported SMTP credentials out of delivered source/IR sidecars."""
+    from alteryx2python.parser.tool_parsers.email_parser import is_email_password_key
+
+    if not workflow.source_xml:
+        return
+    root = ET.fromstring(workflow.source_xml)
+    email_ids = {str(node.source_tool_id or node.node_id) for node in workflow.nodes if node.tool_type == "Email"}
+    containers = [node.find("./Properties/Configuration") for node in root.findall(".//Nodes/Node")
+                  if node.get("ToolID") in email_ids]
+    containers.extend(root.findall("./Properties/Events/Event"))
+    changed = False
+    for container in containers:
+        if container is None:
+            continue
+        for element in container.iter():
+            for child in list(element):
+                if is_email_password_key(child.tag):
+                    element.remove(child)
+                    changed = True
+            for key in list(element.attrib):
+                if is_email_password_key(key):
+                    del element.attrib[key]
+                    changed = True
+    if changed:
+        workflow.source_xml = ET.tostring(root, encoding="unicode")
+
+
 def attachment_bindings(workflow, *, redirect_sinks=False):
     """Map configured sink paths to their relocated output filenames."""
     import os
@@ -70,10 +98,12 @@ def workflow_events(source_xml):
         if when is None:
             raise NotImplementedError(f'Unknown enabled workflow event timing: {raw_when}')
         if mail:
-            encryption = value('email_Encryption', default='None').lower()
-            security = {'none': 'plain', 'ssl': 'ssl', 'tls': 'starttls', 'starttls': 'starttls'}.get(encryption)
-            if security is None:
-                raise NotImplementedError(f'Unsupported email event encryption: {encryption}')
+            from alteryx2python.tools.delivery import smtp_security
+
+            try:
+                security = smtp_security(value('email_Encryption', default='None'))
+            except ValueError as exc:
+                raise NotImplementedError(str(exc)) from exc
             result.append({'id': str(index), 'when': when, 'kind': 'email',
                            'sender': value('email_From'), 'recipient': value('email_To'),
                            'subject': value('email_Subject'), 'body': value('email_Body'),
@@ -108,8 +138,17 @@ def bind_logging_events(events, ids):
 
 def run_events(events, phase, context, attachment_paths=None, *, log_run=None, workflow_name=None, error=None):
     from pathlib import Path
-    from alteryx2python.tools.delivery import run_checked_command
+    from alteryx2python.tools.delivery import flush_email_deliveries, run_checked_command
     runtime = context.runtime_config or {}
+    # A macro inherits its caller's queue and cannot commit or discard it.
+    if not runtime.get('macro_stack'):
+        if phase == 'before':
+            runtime['_native_email_queue'] = []
+        elif (queue := runtime.pop('_native_email_queue', None)) is not None:
+            if phase == 'success':
+                flush_email_deliveries(queue)
+            else:
+                queue.clear()
     if runtime.get('skip_workflow_events'):
         return
     warned = bool(context.warnings)

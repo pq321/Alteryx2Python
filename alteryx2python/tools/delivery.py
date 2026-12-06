@@ -217,87 +217,209 @@ def render_html(frame, data_field, destination):
     destination.write_text(document, encoding='utf-8', newline='')
 
 
-def email_message(frame, sender, recipient, subject, body_field, attachments, draft=True):
-    if len(frame.index) != 1:
-        raise ValueError('Email profile requires exactly one message record')
+def smtp_security(value):
+    token = str(value or "").strip().lower()
+    aliases = {"": "", "none": "plain", "plain": "plain", "ssl": "ssl", "ssl/tls": "ssl",
+               "tls": "starttls", "starttls": "starttls"}
+    if token not in aliases:
+        raise ValueError("Unsupported SMTP encryption; use None, SSL/TLS or STARTTLS")
+    return aliases[token]
+
+
+def build_email_message(sender, recipient, subject, body, attachments=(), *, cc="", bcc="",
+                        is_html=False, draft=False):
+    """Build deterministic MIME; Bcc is saved in drafts only."""
     message = EmailMessage(policy=SMTP)
-    message['From'] = sender
-    message['To'] = recipient
-    message['Subject'] = subject
+    message["From"], message["To"], message["Subject"] = sender, recipient, subject
+    if cc:
+        message["Cc"] = cc
     if draft:
-        message['X-Unsent'] = '1'
-    message.set_content('This message contains an HTML report.')
-    message.add_alternative(str(frame.iloc[0][html_report_field(frame, body_field)]), subtype='html')
+        if bcc:
+            message["Bcc"] = bcc
+        message["X-Unsent"] = "1"
+    if is_html:
+        message.set_content("This message contains an HTML report.")
+        message.add_alternative(body, subtype="html")
+    else:
+        message.set_content(body)
     for attachment in attachments:
         path = Path(attachment)
-        media = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
-        main, sub = media.split('/', 1)
+        media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        main, sub = media.split("/", 1)
         message.add_attachment(path.read_bytes(), maintype=main, subtype=sub, filename=path.name)
-    # Stable MIME boundaries make artifacts reproducible across both phases.
     for index, part in enumerate(message.walk()):
         if part.is_multipart():
-            part.set_boundary('migration-' + hashlib.sha256((subject + str(index)).encode()).hexdigest()[:24])
+            part.set_boundary("migration-" + hashlib.sha256((subject + str(index)).encode()).hexdigest()[:24])
     return message
 
 
+def _write_email_draft(message, path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(message.as_bytes())
+    return path
+
+
+def email_message(frame, sender, recipient, subject, body_field, attachments, draft=True):
+    if len(frame.index) != 1:
+        raise ValueError("Email profile requires exactly one message record")
+    body = str(frame.iloc[0][html_report_field(frame, body_field)])
+    return build_email_message(sender, recipient, subject, body, attachments, is_html=True, draft=draft)
+
+
 def draft_email(frame, sender, recipient, subject, body_field, attachments, destination):
-    message = email_message(frame, sender, recipient, subject, body_field, attachments)
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(message.as_bytes())
+    spec = {"from": sender, "to": recipient, "subject": subject, "body": body_field,
+              "body_is_field": True, "attachments": attachments}
+    return deliver_native_email(frame, spec, PROFILE, Path("."), Path(destination).parent, destination=destination)
 
 
 def send_email(frame, sender, recipient, subject, body_field, attachments):
-    message = email_message(frame, sender, recipient, subject, body_field, attachments, draft=False)
-    smtp_send(message)
+    spec = {"from": sender, "to": recipient, "subject": subject, "body": body_field,
+              "body_is_field": True, "attachments": attachments}
+    return deliver_native_email(frame, spec, SMTP_PROFILE, Path("."), Path("."))
 
 
-def smtp_send(message, host='', port='', security='', authentication=None, username=''):
-    server = os.environ.get('SMTP_HOST') or host
-    security = (os.environ.get('SMTP_SECURITY') or security or 'starttls').lower()
-    if not server or security not in {'starttls', 'ssl', 'plain'}:
-        raise ValueError('SMTP_HOST and a supported SMTP_SECURITY are required')
-    port = int(os.environ.get('SMTP_PORT') or port or ('465' if security == 'ssl' else '587'))
+def smtp_send(message, host="", port="", security="", authentication=None, username="", *,
+              username_env="SMTP_USERNAME", password_env="SMTP_PASSWORD", bcc="", explicit_settings=False):
+    from email.utils import getaddresses
+
+    if "Bcc" in message:
+        bcc = ", ".join(filter(None, (bcc, str(message["Bcc"]))))
+        del message["Bcc"]
+    server = (host if explicit_settings else "") or os.environ.get("SMTP_HOST") or host
+    secure = (security if explicit_settings else "") or os.environ.get("SMTP_SECURITY") or security or "starttls"
+    security = smtp_security(secure)
+    if not server or not security:
+        raise ValueError("SMTP_HOST and a supported SMTP_SECURITY are required")
+    configured_port = (port if explicit_settings else "") or os.environ.get("SMTP_PORT") or port
+    port = int(configured_port or {"ssl": "465", "starttls": "587", "plain": "25"}[security])
     if not 1 <= port <= 65535:
-        raise ValueError('SMTP_PORT must be between 1 and 65535')
-    username = (os.environ.get('SMTP_USERNAME') or username) if authentication is not False else None
-    password = os.environ.get('SMTP_PASSWORD') if authentication is not False else None
-    if bool(username) != bool(password):
-        raise ValueError('SMTP_USERNAME and SMTP_PASSWORD must be supplied together')
-    if authentication is True and not username:
-        raise ValueError('Authenticated email event requires SMTP_USERNAME and SMTP_PASSWORD')
+        raise ValueError("SMTP_PORT must be between 1 and 65535")
+    username = (os.environ.get(username_env) or username) if authentication is not False else None
+    password = os.environ.get(password_env) if authentication is not False else None
+    if bool(username) != bool(password) or (authentication is True and not username):
+        raise ValueError(f"SMTP credentials require both {username_env} and {password_env}")
     tls = ssl.create_default_context()
-    connection = smtplib.SMTP_SSL(server, port, timeout=30, context=tls) if security == 'ssl' else smtplib.SMTP(server, port, timeout=30)
+    connection = smtplib.SMTP_SSL(server, port, timeout=30, context=tls) if security == "ssl" else smtplib.SMTP(server, port, timeout=30)
+    private_recipients = [value for _, value in getaddresses([bcc]) if value]
+    envelope = [value for _, value in getaddresses([str(message.get("To", "")), str(message.get("Cc", "")), bcc]) if value]
     with connection as client:
-        if security == 'starttls':
+        if security == "starttls":
             client.starttls(context=tls)
         if username:
-            client.login(username, password)
-        refused = client.send_message(message)
+            try:
+                client.login(username, password)
+            except smtplib.SMTPException:
+                raise RuntimeError("SMTP authentication failed") from None
+        try:
+            refused = client.send_message(message, to_addrs=envelope) if private_recipients else client.send_message(message)
+        except smtplib.SMTPException:
+            if private_recipients:
+                raise RuntimeError("SMTP delivery failed for a message with blind recipients") from None
+            raise
         if refused:
+            if private_recipients:
+                raise RuntimeError("SMTP rejected recipients for a message with blind recipients")
             raise smtplib.SMTPRecipientsRefused(refused)
 
 
 def deliver_event_email(sender, recipient, subject, body, attachments, destination=None,
-                       host='', port='', security='', authentication=False, username=''):
-    message = EmailMessage(policy=SMTP)
-    message['From'], message['To'], message['Subject'] = sender, recipient, subject
-    message.set_content(body)
-    for attachment in attachments:
-        path = Path(attachment)
-        media = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
-        main, sub = media.split('/', 1)
-        message.add_attachment(path.read_bytes(), maintype=main, subtype=sub, filename=path.name)
-    for index, part in enumerate(message.walk()):
-        if part.is_multipart():
-            part.set_boundary('migration-' + hashlib.sha256((subject + str(index)).encode()).hexdigest()[:24])
+                        host="", port="", security="", authentication=False, username="", *, is_html=False):
+    message = build_email_message(sender, recipient, subject, body, attachments,
+                                  is_html=is_html, draft=destination is not None)
     if destination is None:
         smtp_send(message, host, port, security, authentication, username)
     else:
-        message['X-Unsent'] = '1'
-        destination = Path(destination)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(message.as_bytes())
+        _write_email_draft(message, destination)
+
+
+def _email_field_value(row, value, is_field, label):
+    if is_field:
+        if value not in row:
+            raise ValueError(f"Email {label} field is missing: {value!r}")
+        return row[value]
+    return value
+
+
+def _email_text(value):
+    return "" if value is None or pd.isna(value) else str(value)
+
+
+def _email_attachment_paths(row, attachments, input_dir, output_paths, attachment_aliases):
+    for item in attachments:
+        if isinstance(item, dict):
+            item = _email_field_value(row, item.get("value", ""), item.get("is_field", False), "attachment")
+        for value in item if isinstance(item, (list, tuple)) else [item]:
+            filename = _email_text(value)
+            if not filename:
+                continue
+            if filename.startswith("output:"):
+                key = filename[7:]
+                if not output_paths.get(key):
+                    raise FileNotFoundError(f"Email attachment output was not produced in this run: {key!r}")
+                yield Path(output_paths[key])
+            else:
+                normalized = os.path.normcase(os.path.normpath(filename))
+                yield Path(attachment_aliases.get(normalized) or input_dir / filename.replace("\\", "/"))
+
+
+def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destination=None,
+                         output_paths=None, attachment_aliases=None):
+    """Resolve one message per row, then deliver drafts or SMTP messages."""
+    if not spec.get("enabled", True) or len(frame.index) == 0:
+        return []
+    if profile not in {PROFILE, SMTP_PROFILE}:
+        raise NotImplementedError("Email requires an explicit html-draft-v1 or html-smtp-v1 delivery profile")
+    if not frame.columns.is_unique:
+        raise ValueError("Email input requires unique field names")
+    draft = profile == PROFILE
+    input_dir, output_dir = Path(input_dir), Path(output_dir)
+    destination = Path(destination or output_dir / f"email-{spec.get('node_id', 'unknown')}.eml")
+    messages = []
+    plain = spec.get("plain_body", False)
+    for values in frame.itertuples(index=True, name=None):
+        row = dict(zip(frame.columns, values[1:], strict=True))
+        settings = {}
+        for name in ("from", "to", "cc", "bcc", "subject", "body"):
+            if name == "body" and not spec.get("body_enabled", True):
+                settings[name] = ""
+                continue
+            value = spec.get(name, "Report" if name == "body" and not plain else "")
+            is_field = spec.get(name + "_is_field", name == "body" and not plain)
+            settings[name] = _email_text(_email_field_value(row, value, is_field, name))
+        if not settings["from"] or not any(settings[name] for name in ("to", "cc", "bcc")):
+            raise ValueError("Email requires a sender and at least one recipient per row")
+        paths = _email_attachment_paths(row, spec.get("attachments", ()), input_dir,
+                                        output_paths or {}, attachment_aliases or {})
+        message = build_email_message(settings["from"], settings["to"], settings["subject"], settings["body"],
+                                      paths, cc=settings["cc"], bcc=settings["bcc"],
+                                      is_html=not plain and spec.get("body_enabled", True), draft=draft)
+        messages.append((message, settings["bcc"]))
+    if draft:
+        return [
+            _write_email_draft(message, destination if len(messages) == 1 else
+                               destination.with_name(f"{destination.stem}-{index}{destination.suffix}"))
+            for index, (message, _) in enumerate(messages)
+        ]
+    for message, bcc in messages:
+        smtp_send(message, spec.get("smtp_server", ""), spec.get("smtp_port", ""),
+                  smtp_security(spec.get("encryption", "")), spec.get("use_auth"),
+                  username_env=spec.get("smtp_username_env", "SMTP_USERNAME"),
+                  password_env=spec.get("smtp_password_env", "SMTP_PASSWORD"),
+                  bcc=bcc, explicit_settings=bool(spec.get("encryption")))
+    return []
+
+
+def queue_email_delivery(queue, callback):
+    """Append a callback to a run-owned queue; do not resolve attachments or send yet."""
+    queue.append(callback)
+
+
+def flush_email_deliveries(queue):
+    """Consume the queue once. A delivery failure is not retried automatically."""
+    pending = list(queue)
+    queue.clear()
+    return [deliver() for deliver in pending]
 
 
 def command_arguments(arguments):
@@ -477,23 +599,49 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
 
 def email_tool(inputs, config, context):
     runtime = context.runtime_config or {}
-    profile = runtime.get('delivery_profile')
-    if profile not in {PROFILE, SMTP_PROFILE}:
-        raise NotImplementedError('Email requires an explicit html-draft-v1 or html-smtp-v1 delivery profile')
-    if config.get('unsupported_options'):
-        raise NotImplementedError(f"Email configuration needs a template: {config['unsupported_options']}")
-    frame = inputs.get('Input')
+    profile = runtime.get("delivery_profile")
+    frame = inputs.get("Input")
     if frame is None:
-        raise KeyError('Email requires Input')
-    attachments = [Path(runtime['output_dir']) / Path(value).name for value in config.get('attachments', [])]
-    arguments = (frame, config.get('from', ''), config.get('to', ''), config.get('subject', ''), config.get('body') or 'Report', attachments)
-    destination = None
-    if profile == SMTP_PROFILE:
-        send_email(*arguments)
-    else:
-        destination = Path(runtime['output_dir']) / f"email-{config['node_id']}.eml"
-        draft_email(*arguments, destination)
-    context.record_node(node_id=str(config['node_id']), tool_type='Email',
-                        source_tool_id=config.get('source_tool_id'), inputs=inputs, outputs={}, status='success',
-                        config={'delivery_profile': profile, 'draft_file': str(destination) if destination else None, 'sent': profile == SMTP_PROFILE})
+        raise KeyError("Email requires Input")
+    enabled = config.get("enabled", True)
+    node_id = str(config.get("node_id", "unknown"))
+    if enabled and len(frame.index):
+        base = Path(runtime.get("input_dir") or config.get("base_dir") or ".")
+        output_dir = Path(runtime.get("output_dir") or base / "output")
+        queued_frame = frame.copy()
+        first_trace = len(context.traces)
+
+        def deliver():
+            if context.continuing_errors:
+                return
+            if config.get("unsupported_options"):
+                raise NotImplementedError(f"Email configuration needs a template: {config['unsupported_options']}")
+            if config.get("dcm") and profile == SMTP_PROFILE:
+                raise NotImplementedError("Email DCM connection needs an explicit SMTP adapter")
+            output_paths, aliases = {}, {}
+            for trace in context.traces:
+                if trace.status != "success" or trace.tool_type not in {"DbFileOutput", "PortfolioComposerRender"}:
+                    continue
+                filename = str(trace.config.get("file", "")).partition("|||")[0]
+                produced = trace.config.get("resolved_path") or trace.config.get("output_file")
+                if produced:
+                    output_paths[trace.node_id] = produced
+                    output_paths[f"output_{trace.node_id}"] = produced
+                    output_paths[Path(produced).name] = produced
+                    if filename:
+                        aliases[os.path.normcase(os.path.normpath(filename))] = produced
+            paths = deliver_native_email(queued_frame, config, profile, base, output_dir,
+                                         output_paths=output_paths, attachment_aliases=aliases)
+            context.traces[first_trace].config.update(sent=profile == SMTP_PROFILE,
+                draft_file=str(paths[0]) if len(paths) == 1 else None, draft_files=[str(path) for path in paths])
+
+        if "_native_email_queue" in runtime:
+            queue_email_delivery(runtime["_native_email_queue"], deliver)
+        else:
+            # The graph's unfiltered flush runs after all nodes. No control
+            # container contains the sentinel, so local flushes cannot send.
+            context.deferred_messages.append((None, deliver))
+    context.record_node(node_id=node_id, tool_type="Email", source_tool_id=config.get("source_tool_id"),
+                        inputs=inputs, outputs={}, status="success",
+                        config={"delivery_profile": profile, "scheduled": len(frame) if enabled else 0, "sent": False})
     return {}

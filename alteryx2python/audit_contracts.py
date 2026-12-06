@@ -3,18 +3,18 @@ from __future__ import annotations
 
 from functools import lru_cache
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import sysconfig
 
 from alteryx2python.expressions.lexer import tokenize
-from alteryx2python.generator.native_io import target_table_format
+from alteryx2python.file_capabilities import resolve_file_capability
 
 
 _DOCUMENTS = (
     "base_tools", "config_resolution_order", "core_tools_batch2",
     "expression_semantics", "file_formats", "target_audit",
 )
-_FILE_TOOLS = {"DbFileInput": "input", "DbFileOutput": "output"}
+_FILE_TOOLS = {"DbFileInput", "DbFileOutput", "DynamicInput"}
 _OPTION_PATH = "Configuration/FormatSpecificOptions/"
 _FILE_PATH = "Configuration/File"
 _INSTANCE_PATHS = {"Configuration/Data", "Configuration/Passwords"}
@@ -137,7 +137,8 @@ def _config_axes(root: Path, tool: str) -> dict[str, dict]:
 
 def _configuration_issues(values, axes):
     for path, value in values:
-        if path.startswith(_OPTION_PATH):
+        if (path.startswith(_OPTION_PATH) or "/FormatSpecificOptions/" in path
+                or "FlatFileXML" in path.split("/") or path.endswith(("/AllowLegacyXls", "/AllowLegacyXls/@value"))):
             continue
         entry = axes.get(path)
         if entry is None:
@@ -147,34 +148,19 @@ def _configuration_issues(values, axes):
                    "declared": declared, "confidence": entry["confidence"]}
 
 
-def _file_format(values, registry):
-    option_code = values.get(f"{_OPTION_PATH}@FileFormat", "")
-    code = values.get(f"{_FILE_PATH}/@FileFormat", "") or option_code
-    path = values.get(_FILE_PATH, "").partition("|||")[0]
-    suffix = PureWindowsPath(path).suffix.casefold()
-    registered = registry.get(code, code).casefold()
-    family = target_table_format(code, suffix)
-    if family == "excel":
-        format_name = "xls" if registered in {"xls95", "xls97", "xls"} or suffix == ".xls" else (
-            "xlsm" if registered == "xlsm" or suffix == ".xlsm" else "xlsx"
-        )
-    else:
-        format_name = family or registered
-    return code or suffix, family, format_name
-
-
-def _option_issues(values, tool, family, format_name, engine, documents):
-    direction = _FILE_TOOLS[tool]
+def _option_issues(values, direction, family, format_name, engine, documents, option_path):
     declarations = documents["file_formats"]["format_specific_options"].get(format_name, {}).get(
         f"{direction.capitalize()}Options", {}
     )
     implementation = documents["target_audit"]["file_options_implemented"].get(family, {}).get(direction, ())
     for path, value in values:
-        if not path.startswith(_OPTION_PATH):
+        if not path.startswith(option_path):
             continue
-        name = path.removeprefix(_OPTION_PATH)
+        name = path.removeprefix(option_path)
         if "/" in name or name in {"@FileFormat", "@RecordLimit", "@MaxRecords", "@Table"}:
             continue
+        if family == "excel" and direction == "output" and name in {"AppendMap", "PreSQL", "PostSQL", "OutputOption"}:
+            continue  # Whole-option and mode semantics are classified by the matrix.
         option = declarations.get(name)
         if option and value and (declared := option["declared"]) and not _allowed(value, declared):
             yield {"code": "unsupported_format_option_value", "field": path, "value": value,
@@ -221,13 +207,19 @@ def node_contract_issues(node, engine: str, root: Path):
         yield from _configuration_issues(values, _config_axes(root, node.tool_type))
     format_name = None
     if node.tool_type in _FILE_TOOLS:
+        spec = resolve_file_capability(node)
         known_formats = documents["file_formats"]["legacy_registry"]["name_by_code"]
-        code, family, format_name = _file_format(lookup, known_formats)
-        if code and not family:
-            yield {"code": "unsupported_file_format", "field": f"{_FILE_PATH}/@FileFormat", "value": code,
-                   "confidence": "static_only" if code in known_formats else "unresolved"}
-        elif family:
-            yield from _option_issues(values, node.tool_type, family, format_name, engine, documents)
+        code, family, format_name = spec.format_id or spec.suffix, spec.format_name, spec.subtype
+        prefix = "Configuration/InputConfiguration/" if node.tool_type == "DynamicInput" else ""
+        if not spec.supported and code and (
+            spec.reason_code not in {"legacy_xls", "xml_output"} or prefix
+        ):
+            yield {"code": spec.reason_code, "field": f"{prefix}{_FILE_PATH}/@FileFormat", "value": code,
+                   "confidence": "static_only" if code in known_formats else "unresolved", "message": spec.reason_detail}
+        if family:
+            yield from _option_issues(values, spec.direction, family, format_name, engine, documents, prefix + _OPTION_PATH)
+        if format_name in {"xls95", "xls97"}:
+            format_name = "xls" if not spec.supported and spec.reason_code == "legacy_xls" else None
     yield from _boundary_issues(node.tool_type, engine, lookup, format_name, documents)
 
 

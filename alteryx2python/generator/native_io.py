@@ -1,18 +1,19 @@
 """Bounded IO templates with configuration resolved during compilation."""
 from __future__ import annotations
 
+import keyword
 import math
 from pathlib import PurePosixPath, PureWindowsPath
 
 import pandas as pd
 
+from alteryx2python.file_capabilities import resolve_file_capability, table_format
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
 from alteryx2python.tools.blobinput import blob_input_options as target_blob_input_options, read_blob_rows
 from alteryx2python.tools.dbfileinput import (
     _delimiter,
     _encoding,
-    _file_attribute,
     _header_row,
     _import_line,
     _option,
@@ -21,6 +22,7 @@ from alteryx2python.tools.dbfileinput import (
     csv_input_options,
     excel_selection_options,
     input_file_options,
+    flat_input_options,
     read_csv_text_table,
     read_excel_table,
     read_input_files,
@@ -30,6 +32,7 @@ from alteryx2python.tools.dbfileoutput import (
     delivery_output_path,
     delimited_output_options,
     excel_output_mode,
+    excel_append_map,
     excel_output_selection,
     excel_preserve_format,
     prepare_output_frame,
@@ -39,25 +42,14 @@ from alteryx2python.tools.dbfileoutput import (
     xlsx_output_options,
 )
 from alteryx2python.tools.jsonparse import _flatten_json
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, SUFFIX_FORMATS
+from alteryx2python.tools.flat_ascii import read_flat_ascii
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 from alteryx2python.yxdb_file import read_yxdb_frame
 
 
 def target_table_format(code: str, suffix: str) -> str | None:
     """Resolve supported FileFormat identifiers from the 2025.1 registry."""
-    families = {
-        "0": "csv", "csv": "csv",
-        "7": "excel", "xls95": "excel", "8": "excel", "xls97": "excel",
-        "25": "excel", "xlsx": "excel", "56": "excel", "xlsm": "excel",
-        "19": "yxdb", "yxdb": "yxdb",
-        "37": "xml", "xml": "xml", "54": "json", "json": "json",
-        "79": "parquet", "parquet": "parquet",
-    }
-    code = code.strip().casefold()
-    if code:
-        return families.get(code)
-    return "xml" if suffix == ".xml" else SUFFIX_FORMATS.get(suffix)
+    return table_format(code, suffix)
 
 
 def csv_field_length(config: dict) -> int:
@@ -191,17 +183,13 @@ def _text_input(config: dict, compiler=None) -> list[str]:
 
 
 def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
-    suffix = _path(raw).suffix.lower()
-    file_format = _file_attribute(config, "FileFormat")
-    kind = target_table_format(file_format, suffix)
-    yxdb = kind == "yxdb"
-    if yxdb != (suffix == ".yxdb"):
-        raise UnsupportedLowering("YXDB input requires the matching file extension and format")
-    if yxdb and selector:
-        raise UnsupportedLowering("YXDB input does not support a sheet or range selector")
-    csv = kind == "csv"
-    if kind not in {"csv", "yxdb", "excel"}:
-        raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {file_format or suffix}")
+    spec = resolve_file_capability("DbFileInput", config)
+    if not spec.supported:
+        raise UnsupportedLowering(spec.reason_detail)
+    suffix, kind = spec.suffix, spec.format_name
+    yxdb, csv = kind == "yxdb", kind == "csv"
+    if kind not in {"csv", "yxdb", "excel", "flat", "json", "xml", "parquet"}:
+        raise UnsupportedLowering(f"Unsupported DbFileInput FileFormat: {spec.format_id}")
     reusable_parameter = config.get('_input_path_parameter')
     parameter = reusable_parameter or config.get('_file_parameter')
     if parameter:
@@ -222,6 +210,24 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     if yxdb:
         reader = compiler.linker.function(read_yxdb_frame) if compiler is not None else "read_yxdb_frame"
         return lines + [f"return {read_files}(path, {reader}, {arguments}, limit={limit!r})"]
+    if kind == "flat":
+        reader = compiler.linker.function(read_flat_ascii)
+        options = flat_input_options(config, spec)
+        return lines + [f"return {read_files}(path, {reader}, {arguments}, **{options!r})"]
+    if kind in {"json", "parquet"}:
+        from alteryx2python.tools.table_files import read_structured_file
+
+        reader = compiler.linker.function(read_structured_file)
+        return lines + [f"return {read_files}(path, {reader}, {arguments}, kind={kind!r}, limit={limit!r})"]
+    if kind == "xml":
+        reader = compiler.linker.function(read_xml_table)
+        options = {
+            "element": _option(config, "XmlElement"),
+            "parse_root": _option(config, "ParseRoot").casefold() == "true",
+            "child_values": _option(config, "ChildValues", "True").casefold() == "true",
+            "outer": _option(config, "OuterXML").casefold() == "true",
+        }
+        return lines + [f"return {read_files}(path, {reader}, {arguments}, limit={limit!r}, **{options!r})"]
     header = _header_row(config)
     options = dict(skiprows=max(_import_line(config) - 1, 0), nrows=limit, header=0 if header else None)
     if csv:
@@ -231,6 +237,8 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     else:
         reader = compiler.linker.function(read_excel_table) if compiler is not None else "read_excel_table"
         options = excel_selection_options(selector, options)
+        if spec.subtype == "xls97":
+            options["allow_legacy_xls"] = True
     reader_options = ", ".join(f"{key}={value!r}" for key, value in options.items())
     return lines + [f"return {read_files}(path, {reader}, {arguments}, {reader_options})"]
 
@@ -243,9 +251,13 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
     else:
         resolve_output = compiler.linker.function(delivery_output_path) if compiler is not None else 'delivery_output_path'
         destination = f"{resolve_output}({raw!r}, output_dir, input_dir, use_workflow_output_paths)"
-    file_format = _file_attribute(config, "FileFormat")
-    kind = target_table_format(file_format, path.suffix.lower())
-    if path.suffix.lower() in EXCEL_SUFFIXES and kind == "excel":
+    spec = resolve_file_capability("DbFileOutput", config)
+    if not spec.supported:
+        raise UnsupportedLowering(spec.reason_detail)
+    kind = spec.format_name
+    if kind == "excel":
+        expected_suffix = f".{spec.subtype}"
+        append_map, append_fields = excel_append_map(config)
         sheet, header = xlsx_output_options(config, selector)
         function = compiler.linker.function(write_xlsx)
         limit = _max_records(config)
@@ -254,28 +266,45 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         bounds = excel_output_selection(selector)[1]
         lines = []
         sheet_expr = repr(sheet)
+        bounds_expr = repr(bounds)
         if not output_parameter and (parameter := config.get("_file_parameter")):
             selection = compiler.linker.function(excel_output_selection)
             lines += [
                 f'filename, _, selector = str({parameter} or {raw!r}).partition("|||")',
-                f'if Path(filename).suffix.lower() != {path.suffix.lower()!r}:',
-                '    raise ValueError("File output parameter changes configured format")',
-                f"sheet = {selection}(selector)[0] if selector else {sheet!r}",
+                f'if Path(filename).suffix.lower() != {expected_suffix!r}:',
+                f'    raise ValueError("Excel output requires a {expected_suffix} destination")',
+                f"sheet, bounds = {selection}(selector) if selector else {(sheet, bounds)!r}",
             ]
             destination = f"{resolve_output}(filename, output_dir, input_dir, use_workflow_output_paths)"
             sheet_expr = "sheet"
+            bounds_expr = "bounds"
         lines.append(f"output = {output}")
         if suppress_blank_output(config):
             lines += ["if output.empty:", "    return None"]
         return lines + [
             f"{function}({destination}, output, {sheet_expr}, header={header!r}, mode={mode!r}, "
-            f"cell_range={bounds!r}, preserve_format={excel_preserve_format(config)!r})",
+            f"cell_range={bounds_expr}, preserve_format={excel_preserve_format(config)!r}, "
+            f"expected_suffix={expected_suffix!r}, append_map={append_map!r}, append_fields={append_fields!r})",
             "return None",
         ]
-    if kind != "csv":
-        if file_format == "25" or path.suffix.lower() in {".xlsx", ".xls"}:
-            raise UnsupportedLowering("Excel output is not supported by DbFileOutput yet")
-        raise UnsupportedLowering(f"Unsupported DbFileOutput FileFormat: {file_format or path.suffix}")
+    if kind in {"json", "parquet", "yxdb"}:
+        if kind == "yxdb":
+            from alteryx2python.yxdb_writer import write_yxdb_table
+
+            writer = compiler.linker.function(write_yxdb_table)
+            extra = ""
+        else:
+            from alteryx2python.tools.table_files import write_structured_file
+
+            writer = compiler.linker.function(write_structured_file)
+            extra = f", {kind!r}"
+        prepare = compiler.linker.function(prepare_output_frame)
+        return [
+            f"output = {prepare}({frame}, {_max_records(config)!r}, {suppress_blank_output(config)!r})",
+            "if output is not None:",
+            f"    {writer}({destination}, output{extra})",
+            "return None",
+        ]
     if not path.name:
         raise UnsupportedLowering("DbFileOutput requires a filename")
     header, delimiter, ending, encoding, quote_mode = delimited_output_options(config)
@@ -302,6 +331,7 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
 
 
 def lower_sqlite_input(config, linker):
+    """Emit a local SQLite reader; the caller owns any bound query parameter."""
     from alteryx2python.tools.indb import read_sqlite_input, sqlite_input_options
 
     try:
@@ -310,8 +340,13 @@ def lower_sqlite_input(config, linker):
         raise UnsupportedLowering(
             f"LockInInput requires a supported local SQLite connection and table/query: {exc}"
         ) from exc
+    query_parameter = config.get("_query_parameter")
+    if query_parameter and (
+        not isinstance(query_parameter, str) or not query_parameter.isidentifier() or keyword.iskeyword(query_parameter)
+    ):
+        raise UnsupportedLowering("LockInInput query binding must be a named Python parameter")
     reader = linker.function(read_sqlite_input)
-    return [f"return {reader}({database!r}, {query!r})"]
+    return [f"return {reader}({database!r}, {query_parameter if query_parameter else repr(query)})"]
 
 
 def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[str] | None:

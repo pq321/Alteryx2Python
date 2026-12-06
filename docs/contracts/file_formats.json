@@ -2,6 +2,16 @@
   "version": "2025.1",
   "milestone": "M3.2",
   "gate_status": "closed",
+  "python_target_extensions": {
+    "21": {"input": "explicit .flat descriptor or embedded FlatFileXML", "output": "unsupported"},
+    "8": {"input": "read-only BIFF97 via xlrd with allow_legacy_xls", "output": "unsupported"},
+    "56": {"output": ".xlsm required, including resolved runtime bindings"},
+    "excel_output": {
+      "delete_and_append": "clear data values under the existing header without recreating the workbook",
+      "append_map": ["ByName", "ByPos", "explicit Source/Destination pairs"],
+      "sql": "only structurally empty PreSQL and PostSQL are accepted"
+    }
+  },
   "binary_evidence": {
     "AyxData.dll": {
       "sha256": "5c082256569f77a940407924a894b2bb1e98d778350a170c07573f06d07e7724",

@@ -8,30 +8,31 @@ from zipfile import BadZipFile
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
+from alteryx2python.file_capabilities import resolve_file_capability
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import read_csv_input
 from alteryx2python.tools.dbfileinput import (
     _delimiter, _encoding, _header_row, _import_line, _option, _record_limit,
-    csv_input_options, input_file_options, read_excel_selection,
+    csv_input_options, flat_input_options, input_file_options, read_excel_selection,
 )
+from alteryx2python.tools.flat_ascii import read_flat_ascii
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename, mounted_input_path
 
 
 READ_LIST_ACTIONS = {"Path", "Prefix", "Suffix", "FileName"}
-DELIMITED_TEMPLATE_SUFFIXES = {".csv", ".txt", ".tsv"}
 
 
-def read_list_options(config):
+def read_list_options(config, *, allow_legacy_xls=None):
     mode, action = config.get("mode"), config.get("read_list_type")
     if mode != "ReadList" or action not in READ_LIST_ACTIONS:
         raise NotImplementedError(f"Dynamic Input requires a supported ReadList action, got {mode!r} / {action!r}")
     template = config.get("input_configuration", {})
     reference = template.get("file", "")
-    suffix = Path(reference.partition("|||")[0]).suffix.lower()
-    if suffix not in DELIMITED_TEMPLATE_SUFFIXES and suffix not in EXCEL_SUFFIXES:
-        raise NotImplementedError(f"Dynamic Input template format is unsupported: {suffix or 'unspecified'}")
-    if suffix in EXCEL_SUFFIXES and action != "Path" and not reference.partition("|||")[2]:
+    spec = resolve_file_capability("DynamicInput", config, allow_legacy_xls=allow_legacy_xls)
+    if not spec.supported:
+        raise NotImplementedError(f"Dynamic Input template format is unsupported: {spec.suffix or 'unspecified'}. {spec.reason_detail}")
+    if spec.format_name == "excel" and action != "Path" and not spec.selector:
         raise NotImplementedError("Dynamic Input workbook name actions require a saved worksheet selector")
     filename_mode, _ = input_file_options(template)
     field = config.get("read_list_field")
@@ -46,9 +47,13 @@ def read_list_options(config):
         "nrows": _record_limit(template),
         "filename_mode": filename_mode,
     }
-    if suffix in DELIMITED_TEMPLATE_SUFFIXES:
-        delimiter = "\t" if suffix == ".tsv" and not _option(template, "Delimeter") else _delimiter(template)
+    if spec.format_name == "csv":
+        delimiter = "\t" if spec.suffix == ".tsv" and not _option(template, "Delimeter") else _delimiter(template)
         options.update(delimiter=delimiter, encoding=_encoding(template), **csv_input_options(template))
+    elif spec.format_name == "flat":
+        options.update(flat_input_options(template, spec), file_family="flat")
+    elif spec.subtype == "xls97":
+        options["allow_legacy_xls"] = True
     return field, reference, behaviour, options
 
 
@@ -57,7 +62,7 @@ def dynamic_source_reference(value, template, action, *, fallback_to_input_dir: 
         return value
     filename, separator, sheet = template.partition("|||")
     path = PureWindowsPath(filename) if fallback_to_input_dir and "\\" in filename else Path(filename)
-    workbook = path.suffix.lower() in EXCEL_SUFFIXES
+    workbook = path.suffix.lower() in (*EXCEL_SUFFIXES, ".xls")
     name = sheet.strip("'\x60") if workbook else path.stem
     if action == "Prefix":
         name = value + name
@@ -77,9 +82,12 @@ def read_file_list(
 ):
     template_path, _, template_sheet = template.partition("|||")
     suffix = Path(template_path).suffix.lower()
-    workbook = suffix in EXCEL_SUFFIXES
+    workbook = suffix in (*EXCEL_SUFFIXES, ".xls")
     read_options = dict(read_options)
+    flat = read_options.pop("file_family", None) == "flat" or suffix == ".flat"
     filename_mode = read_options.pop("filename_mode", filename_mode)
+    if flat:
+        read_options.pop("header", None)
     if field not in frame:
         raise KeyError(f"Dynamic Input path field is missing: {field!r}")
     frames = []
@@ -97,7 +105,11 @@ def read_file_list(
             path = Path(path_aliases.get(str(path.resolve()), path))
         if path.suffix.lower() != suffix:
             raise ValueError(f"Dynamic Input expected {suffix} files, got {path.name!r}")
-        if not workbook:
+        if flat:
+            if sheet or template_sheet:
+                raise NotImplementedError("Flat ASCII Dynamic Input does not support sheet selectors")
+            data = read_flat_ascii(path, **options)
+        elif not workbook:
             if sheet or template_sheet:
                 raise NotImplementedError("Delimited Dynamic Input does not support sheet selectors")
             data = read_csv_input(path, **options)
@@ -162,12 +174,15 @@ def dynamicinput_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
     context: WorkflowContext,
+    *, allow_legacy_xls: bool = False,
 ) -> dict[str, pd.DataFrame]:
-    field, template, behaviour, options = read_list_options(config)
+    runtime = context.runtime_config or {}
+    field, template, behaviour, options = read_list_options(
+        config, allow_legacy_xls=True if allow_legacy_xls or runtime.get("allow_legacy_xls") else None,
+    )
     input_frame = inputs.get("Input")
     if not isinstance(input_frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
-    runtime = context.runtime_config or {}
     base = runtime.get("input_dir") or config.get("base_dir") or "."
     schema_reference = runtime.get("dynamic_input_templates", {}).get(str(config.get("node_id")))
     output = read_file_list(input_frame, field, template, options, base, behaviour, context.record_warning,

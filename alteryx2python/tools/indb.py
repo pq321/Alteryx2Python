@@ -65,20 +65,25 @@ def _db_required(config: dict[str, Any]) -> str:
 
 def sqlite_input_options(config):
     db = _db_required(config)
-    table = _config(config, "table", "Table", "query", "Query")
-    if not table:
+    table = _config(config, "query", "Query", "table", "Table")
+    if not table and not config.get("_query_parameter"):
         raise ValueError("LockInInput requires table or query")
     if db != ":memory:" and (base_dir := config.get("base_dir")):
         db = str(Path(base_dir) / db)
-    return db, str(table)
+    return db, str(table or "")
 
 
-def read_sqlite_input(database, query):
-    if not query.strip().lower().startswith("select"):
+def read_sqlite_input(database, query, *, parameters=None):
+    import re
+
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("LockInInput requires a nonempty SQLite table or query")
+    if not re.match(r"\s*(?:select|with)\b", query, re.IGNORECASE):
         safe_table = '"' + query.replace('"', '""') + '"'
         query = f"SELECT * FROM {safe_table}"
     with closing(sqlite3.connect(database)) as conn:
-        return pd.read_sql_query(query, conn)
+        conn.execute("PRAGMA query_only=ON")
+        return pd.read_sql_query(query, conn, params=parameters)
 
 
 def _input(inputs, config, context):
