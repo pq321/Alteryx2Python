@@ -10,7 +10,8 @@ from alteryx2python.expressions.ast import (
     LiteralExpression,
 )
 from alteryx2python.expressions.parser import parse_expression
-from alteryx2python.runtime.app_config import INTERFACE, _value, _wired_questions, prepare_workflow
+from alteryx2python.app_bindings import ActionWrite, _value, analyze_app_interface
+from alteryx2python.runtime.app_config import INTERFACE, prepare_workflow
 
 
 def prepare_field_batch(workflow, root, answers, controls):
@@ -36,13 +37,16 @@ def prepare_field_batch(workflow, root, answers, controls):
     }:
         return None
 
-    actions = root.find("Properties/RuntimeProperties/Actions")
-    if actions is None or any(node.tag == "Condition" for node in actions.iter()):
+    analysis = analyze_app_interface(root)
+    if analysis.blockers or not analysis.actions or not all(isinstance(write, ActionWrite) for write in analysis.actions):
         return None
     field_action = route_action = None
-    for action in actions.iter("Action"):
-        path = _value(action, "Destination")
-        wiring = dict(_wired_questions(root, action))
+    for write in analysis.actions:
+        if write.destination is None:
+            return None
+        action = write.source
+        path = write.destination.path
+        wiring = dict(write.aliases)
         if control not in wiring.values() and _value(action, "Variable") != control:
             if path != f"{formula}/Expression" or _value(action, "Type") != "UpdateValue":
                 return None
@@ -68,34 +72,37 @@ def prepare_field_batch(workflow, root, answers, controls):
     if field_action is None or route_action is None:
         return None
 
-    # The arbitrary control payload is used only as a list of field names.
-    prepared = prepare_workflow(workflow, {**answers, control: '<Field name="__field_probe__" />'}, static=True)
+    # The control payload is a field list, not an alternate answer to probe.
+    prepared = prepare_workflow(workflow, answers, static=True, analysis=analysis)
     node = next(item for item in prepared.nodes if item.node_id == formula)
     cfg = node.config.get("normalized", node.config)
-    if (cfg.get("fields") != ["__field_probe__"] or cfg.get("copy_output") or cfg.get("change_field_type")
+    if (cfg.get("copy_output") or cfg.get("change_field_type")
             or cfg.get("field_type", "").casefold() != "all"):
         return None
-    cfg.pop("fields")
+    cfg.pop("fields", None)
     node.metadata["batch_field_selector"] = (control, route_action)
     return prepared, {}, [{"name": control, "kind": "ControlParam", "default": "", "required": False}]
 
 
 def prepare_schema_batch(workflow, root, answers, controls):
     """Bind record-valued field lists and guarded unary field transformations."""
-    actions = root.find("Properties/RuntimeProperties/Actions")
-    if actions is None or any(node.tag == "Condition" for node in actions.iter()):
+    analysis = analyze_app_interface(root)
+    if analysis.blockers or not analysis.actions or not all(isinstance(write, ActionWrite) for write in analysis.actions):
         return None
     nodes = {node.node_id: node for node in workflow.nodes}
     selections = {}
     fields = {}
     routes = {}
-    for action in actions.iter("Action"):
-        node_id, sep, target = _value(action, "Destination").partition("/")
-        if not sep or node_id not in nodes:
+    for write in analysis.actions:
+        if write.destination is None:
+            return None
+        action = write.source
+        node_id, _, target = write.destination.path.partition("/")
+        if node_id not in nodes:
             return None
         kind = nodes[node_id].tool_type
-        mode = _value(action, "Type")
-        wiring = dict(_wired_questions(root, action))
+        mode = write.mode
+        wiring = dict(write.aliases)
         used = set(wiring.values()) & set(controls)
         if not used and _value(action, "Variable") not in controls:
             if (kind, target, mode) != ("MultiFieldFormula", "Expression", "UpdateValue"):
@@ -184,24 +191,17 @@ def prepare_schema_batch(workflow, root, answers, controls):
     if set(fields.values()) & {control for control, _ in selections.values()}:
         return None
 
-    payloads = {control: '<Field name="__field_probe__" />' for control in fields.values()}
-    payloads.update({
-        control: '<SelectField field="__select_probe__" selected="True" />'
-        for control, _ in selections.values()
-    })
-    prepared = prepare_workflow(workflow, {**answers, **payloads}, native_value_targets=True, static=True)
+    prepared = prepare_workflow(workflow, answers, native_value_targets=True, static=True, analysis=analysis)
     for node in prepared.nodes:
         node_id = node.node_id
         cfg = node.config.get("normalized", node.config)
         if node_id in selections:
-            if [entry["source"] for entry in cfg.get("select_fields", [])] != ["__select_probe__"]:
-                return None
             node.metadata["batch_select_fields"] = selections[node_id]
         if node_id in fields:
-            if (cfg.get("fields") != ["__field_probe__"] or cfg.get("copy_output") or cfg.get("change_field_type")
+            if (cfg.get("copy_output") or cfg.get("change_field_type")
                     or cfg.get("field_type", "").casefold() != "all"):
                 return None
-            cfg.pop("fields")
+            cfg.pop("fields", None)
             node.metadata["batch_field_selector"] = bypasses[node_id]
         if node_id in bypasses:
             node.metadata["batch_bypass"] = bypasses[node_id]

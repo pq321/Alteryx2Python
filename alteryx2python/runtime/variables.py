@@ -8,6 +8,7 @@ import math
 import re
 from xml.etree import ElementTree as ET
 
+from alteryx2python.app_bindings import EXPRESSION_REFERENCE
 from alteryx2python.engine_variables import engine_constants, TEMP_TOKEN
 
 
@@ -42,23 +43,6 @@ def workflow_variables(workflow, overrides=None):
                 raise ValueError(f'Duplicate workflow constant: {key}')
             values[key] = value
     values.update({'Question.' + name: value for name, value in workflow.metadata.get('answers', {}).items()})
-    if workflow.source_xml and workflow.metadata.get('answers'):
-        from alteryx2python.runtime.app_config import question_manifest
-
-        names = {question.node_id: question.name for question in question_manifest(root)}
-        for connection in root.findall('./Connections/Connection'):
-            alias = connection.get('name', '')
-            origin = connection.find('Origin')
-            target = connection.find('Destination')
-            if not alias.startswith('Question.') or origin is None or target is None:
-                continue
-            if origin.get('Connection') != 'Question' or target.get('Connection') != 'Question':
-                continue
-            source = 'Question.' + names.get(origin.get('ToolID'), '')
-            if source in values:
-                if alias in values and values[alias] != values[source]:
-                    raise ValueError(f'Conflicting workflow question alias: {alias}')
-                values[alias] = values[source]
     for name, value in (overrides or {}).items():
         if name not in values:
             raise ValueError(f'Unknown workflow constant override: {name}')
@@ -106,15 +90,57 @@ def resolve_variable_tokens(value, variables, *, preserve_quoted_question=False,
     return value
 
 
-def bind_workflow_variables(workflow, overrides=None, *, preserve_formula_user_literals=False):
+def _bind_scoped_config(value, aliases, *, is_expression=False):
+    if isinstance(value, str) and is_expression:
+        def replace(match):
+            alias = match[1]
+            return "[" + aliases[alias] + "]" if alias in aliases else match[0]
+
+        return EXPRESSION_REFERENCE.sub(replace, value)
+    if isinstance(value, dict):
+        return {key: _bind_scoped_config(item, aliases, is_expression="expression" in key.casefold())
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_bind_scoped_config(item, aliases) for item in value]
+    return value
+
+
+def bind_workflow_variables(workflow, overrides=None, *, preserve_formula_user_literals=False,
+                            preserve_scoped_questions=False, analysis=None):
+    from alteryx2python.app_bindings import analyze_app_interface
+
     result = deepcopy(workflow)
     values = workflow_variables(result, overrides)
+    scopes = result.metadata.get("scoped_question_references", {})
+    if analysis is not None or (result.metadata.get("answers") and "scoped_question_references" not in result.metadata):
+        analysis = analysis or analyze_app_interface(result)
+        scopes = analysis.scoped_references
+    if analysis is not None:
+        conflict = next((message for message in analysis.blockers if message.startswith("Wireless Question")), None)
+        if conflict:
+            raise ValueError(conflict)
     for node in result.nodes:
+        aliases = scopes.get(node.node_id, {})
+        local = dict(values)
+        renamed = {}
+        for alias, name in aliases.items():
+            source = "Question." + name
+            if source not in values:
+                continue
+            # Numbered aliases are local to the receiving node, not global
+            # constants; namespace them before the execution scope is installed.
+            scoped = f"Question.__wireless_{node.node_id}_{alias}"
+            renamed[alias] = scoped
+            values[scoped] = local[scoped] = values[source]
+            if alias.startswith("Question."):
+                local[alias] = values[source]
+        if renamed and not preserve_scoped_questions:
+            node.config = _bind_scoped_config(node.config, renamed)
         node.config = resolve_variable_tokens(
-            node.config, values,
+            node.config, local,
             preserve_quoted_user=preserve_formula_user_literals and node.tool_type == "Formula",
         )
-        node.metadata['workflow_constants'] = values
+        node.metadata['workflow_constants'] = local
     result.metadata['workflow_constants'] = values
     return result
 
