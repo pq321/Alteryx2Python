@@ -581,7 +581,8 @@ def test_compare_reports_designer_open_blocker_and_can_recheck_same_case(tmp_pat
 def test_cli_reports_checkout_conflict_without_editing_source(monkeypatch, capsys):
     from alteryx2python import cli
 
-    def parser_with_conflict():
+    def parser_with_conflict(*, include_demo):
+        assert include_demo
         compile("<<<<<<< Updated upstream", "package_compiler.py", "exec")
 
     monkeypatch.setattr(cli, "_build_parser", parser_with_conflict)
