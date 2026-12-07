@@ -386,6 +386,8 @@ def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destina
                 continue
             value = spec.get(name, "Report" if name == "body" and not plain else "")
             is_field = spec.get(name + "_is_field", name == "body" and not plain)
+            if name == "body" and is_field and not plain:
+                value = html_report_field(frame, value)
             settings[name] = _email_text(_email_field_value(row, value, is_field, name))
         if not settings["from"] or not any(settings[name] for name in ("to", "cc", "bcc")):
             raise ValueError("Email requires a sender and at least one recipient per row")

@@ -146,7 +146,7 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
     formula = builder.add_formula([('A', 'Int32', '4', 'PrivateFn([Code]) + OtherFn(')])
     builder.connect(source, formula)
     _macro(builder, 'Support/Missing.yxmc')
-    _macro(builder, 'SinkOnly.yxmc')
+    _macro(builder, 'EmptyMacro.yxmc')
     python = builder._node('JupyterCode', '<productionModeScript>Alteryx.firstApi()\nAlteryx.secondApi()'
                            '</productionModeScript>', (0, 0))
     builder.connect(python, builder.add_csv_output('python.csv'))
@@ -165,11 +165,14 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
         <Destination>{filter_id}/AnotherMissing/@expression</Destination></Action></False>
     </Condition></Actions>'''
     xml = builder.render().replace('<Actions /><Questions />', runtime)
-    macro, _ = _builder()
-    macro_xml = macro.render().replace('<Actions /><Questions />', '<BatchMacro><OutputMode>PrivateMode</OutputMode></BatchMacro>')
+    empty_macro = WorkflowBuilder()
+    empty_macro.add_text_input(['Code'], [['CONFIDENTIAL_CELL']])
+    macro_xml = empty_macro.render().replace(
+        '<Actions /><Questions />', '<BatchMacro><OutputMode>PrivateMode</OutputMode></BatchMacro>'
+    )
     archive = tmp_path / 'archive.yxzp'
     name = 'CONFIDENTIAL_Workflow.yxwz'
-    _zip(archive, {name: xml, 'SinkOnly.yxmc': macro_xml})
+    _zip(archive, {name: xml, 'EmptyMacro.yxmc': macro_xml})
     cache, output = tmp_path / 'cache', tmp_path / 'reports'
     assert main(['scan-portfolio', str(archive), '--cache-dir', str(cache), '--output-dir', str(output)]) == 0
     row, = _read_json(output / 'portfolio-scan.json')['rows']
@@ -177,11 +180,12 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
     diagnostics = '\n'.join(item['message'] for item in row['blockers'])
     tokens = ('DateRange', 'Quarter-YYYY', 'UnsupportedPattern', 'template format is unsupported: .xls',
               'unknownbehaviour', '@ImportLine', 'Unsupported DbFileInput FileFormat: 23', 'PRIVATEFN', 'OTHERFN',
-              'Support/Missing.yxmc', 'Macro has no output: SinkOnly.yxmc', 'Unsupported batch output mode: PrivateMode',
+              'Support/Missing.yxmc', 'Macro has no output: EmptyMacro.yxmc', 'Unsupported batch output mode: PrivateMode',
               'Alteryx.firstApi', 'Alteryx.secondApi', 'connected output anchor: Output', 'Desk.SecretTool',
-              'Conditional Actions', 'UpdateRawXml', 'Missing/@value', 'AnotherMissing/@expression', 'CONFIDENTIAL_Unbound')
+              'DynamicAction', 'UpdateRawXml', 'Missing/@value')
     for token in tokens:
         assert token in diagnostics, token
+    assert 'CONFIDENTIAL_Unbound' not in diagnostics
     assert 'file action requires a path' not in diagnostics.lower()
     for filename in ('blocker-summary.md', 'blocker-details.md', 'workflows.csv'):
         report = (output / filename).read_text(encoding='utf-8')
@@ -192,6 +196,7 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
     details = (output / 'blocker-details.md').read_text(encoding='utf-8')
     assert '<File FileFormat="23">CONFIDENTIAL_SOURCE.txt</File>' in details
     assert raw_action in details
+    assert 'AnotherMissing/@expression' in details
     assert '<Node ToolID="' in details and '```xml' in details
     assert 'CONFIDENTIAL' not in capsys.readouterr().out
     for filename in ('shareable-summary.json', 'portfolio-aggregate-summary.json'):

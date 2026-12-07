@@ -1,7 +1,7 @@
 """Prepare existing parameter metadata and rich App bindings from original XML."""
 from __future__ import annotations
 
-from pathlib import PureWindowsPath
+from pathlib import PurePath, PureWindowsPath
 
 from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, xml_root
 from alteryx2python.generator.action_bindings import (
@@ -16,6 +16,40 @@ from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 
 
 BOOLEAN_QUESTIONS = {"BooleanGroup", "CheckBox", "CheckBoxGroup", "RadioGroup", "RadioButton", "RadioButtonGroup"}
+
+
+def _alternate(question, value, *, saved_file=""):
+    if question.kind == "NumericUpDown" or question.kind == "ControlParam" and isinstance(value, (int, float)):
+        minimum = float(question.minimum) if question.minimum else None
+        maximum = float(question.maximum) if question.maximum else None
+        if value in (None, ""):
+            return minimum if minimum is not None else min(0, maximum) if maximum is not None else 0
+        step = 1 if maximum is None or value + 1 <= maximum else -1
+        alternate = value + step
+        if minimum is not None and alternate < minimum:
+            raise UnsupportedLowering(f"Question range is fixed: {question.name}")
+        return alternate
+    if question.kind in BOOLEAN_QUESTIONS:
+        return not value
+    if question.kind == "ListBox":
+        return [
+            field + ("=False" if state.casefold() == "true" else "=True")
+            for field, _, state in (entry.rpartition("=") for entry in value)
+        ]
+    if question.choices:
+        return next((item for item in question.choices if item != value), value)
+    if question.kind == "Date":
+        from datetime import date, timedelta
+
+        if not value:
+            return "2000-01-01"
+        current = date.fromisoformat(value)
+        return (current + timedelta(days=-1 if current == date.max else 1)).isoformat()
+    if question.kind in FILE_QUESTIONS:
+        raw, delimiter, selector = (value or saved_file or "input.csv").partition("|||")
+        filename = "__parameter_probe__" + PureWindowsPath(raw).suffix
+        return (str(PurePath(raw).with_name(filename)) if value else filename) + delimiter + selector
+    return "__parameter_probe__"
 
 
 def _check_amp_action_constants(workflow, root, actions):

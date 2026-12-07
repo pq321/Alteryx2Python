@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
+from alteryx2python.file_capabilities import option_has_content, resolve_file_capability
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.dbfileinput import _ExcelError, _normalize_excel_mixed_columns
@@ -930,7 +931,6 @@ def excel_append_map(config):
     """Return (mode, source/destination pairs) from the whole native option."""
     from xml.etree import ElementTree as ET
 
-    from alteryx2python.file_capabilities import option_has_content
     from alteryx2python.tools.flat_ascii import _xml_element
 
     option = (config.get("format_specific_options") or {}).get("AppendMap")
@@ -975,7 +975,6 @@ def excel_append_map(config):
 
 
 def xlsx_output_options(config, selector):
-    from alteryx2python.file_capabilities import option_has_content
 
     sheet, _ = excel_output_selection(selector)
     if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
@@ -1021,7 +1020,6 @@ def dbfileoutput_tool(
     runtime = context.runtime_config or {}
     base = runtime.get('input_dir') if runtime.get('use_workflow_output_paths') else None
     path = _resolve_path(raw_path, base or config.get("base_dir"))
-    from alteryx2python.file_capabilities import resolve_file_capability
     from alteryx2python.tools.table_files import write_structured_file
 
     spec = resolve_file_capability("DbFileOutput", config)

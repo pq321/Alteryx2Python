@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from alteryx2python.app_bindings import (
-    ActionWrite, ConditionalWrites, Question, _field_list, _value, analyze_app_interface,
+    LAYOUT, MANUAL_CHOICE_SEPARATOR, ActionWrite, ConditionalWrites, Question, _field_list, _value, analyze_app_interface,
     parse_action_field_list, parse_destination, question_connections, question_manifest,
     resolve_action_destination, select_field_states, xml_root as _root,
 )
@@ -465,12 +465,20 @@ def apply_actions(root, values, *, native_value_targets=False, static=False, mis
                 value = _action_answer(root, action, action_values, wiring=write.aliases)
             replacement = _serialize(value)
             if mode == "UpdateRawXml":
-                records = parse_action_field_list(target.tag, replacement)
-                if target.tag == "FormulaFields" and (
-                    [row["field"] for row in records] != [child.get("field") for child in target]
-                ):
-                    raise ToolUnavailableError("UpdateRawXml may not change Formula output fields")
                 content = ET.fromstring("<content>" + replacement + "</content>")
+                if target.tag == "Data":
+                    if (content.text or "").strip() or any(
+                        row.tag != "r" or row.attrib or (row.text or "").strip() or (row.tail or "").strip()
+                        or any(cell.tag != "c" or cell.attrib or len(cell) or (cell.tail or "").strip() for cell in row)
+                        for row in content
+                    ):
+                        raise ToolUnavailableError("UpdateRawXml requires Text Input rows and cells")
+                else:
+                    records = parse_action_field_list(target.tag, replacement)
+                    if target.tag == "FormulaFields" and (
+                        [row["field"] for row in records] != [child.get("field") for child in target]
+                    ):
+                        raise ToolUnavailableError("UpdateRawXml may not change Formula output fields")
                 target[:] = list(content)
                 target.text = content.text
             else:

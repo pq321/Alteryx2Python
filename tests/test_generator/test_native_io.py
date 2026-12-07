@@ -295,13 +295,13 @@ def test_delimited_output_uses_native_quote_modes(tmp_path):
 @pytest.mark.parametrize(
     "kind, file, attributes, message",
     [
-        ("DbFileInput", "input.yxdb", {"FileFormat": "0"}, "YXDB"),
-        ("DbFileInput", "input.csv", {"FileFormat": "19"}, "YXDB"),
+        ("DbFileInput", "input.yxdb", {"FileFormat": "0"}, r"FileFormat 0 .*requires a \.csv source"),
+        ("DbFileInput", "input.csv", {"FileFormat": "19"}, r"FileFormat 19 .*requires a \.yxdb source"),
         ("DbFileInput", "input.yxdb|||Sheet1", {"FileFormat": "19"}, "sheet or range selector"),
-        ("DbFileInput", "input.json", {}, "Unsupported DbFileInput"),
+        ("DbFileInput", "input.unsupported", {}, "Unsupported DbFileInput"),
         ("DbFileOutput", "output.xlsx|||Bad/Sheet", {}, "single worksheet"),
-        ("DbFileOutput", "output.dat", {"FileFormat": "25"}, "Excel output"),
-        ("DbFileOutput", "output.yxdb", {"FileFormat": "19"}, "Unsupported DbFileOutput"),
+        ("DbFileOutput", "output.dat", {"FileFormat": "25"}, r"FileFormat 25 .*requires a \.xlsx destination"),
+        ("DbFileOutput", "output.unsupported", {"FileFormat": "19"}, r"FileFormat 19 .*requires a \.yxdb destination"),
     ],
 )
 def test_unsupported_formats_block_at_compile_time(kind, file, attributes, message):

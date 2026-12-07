@@ -169,8 +169,9 @@ def test_empty_batch_prefers_declared_columns_and_probes_once(tmp_path, monkeypa
     macro = importlib.import_module(f"{pkg.name}.macros.batchfactor")
     calls = []
 
-    def probe(config, frame):
-        calls.append((config["parameters"], frame))
+    def probe(scope, parameters, frame):
+        assert scope.probe
+        calls.append((parameters, frame))
         return {"Output": pd.DataFrame({"ignored": [1]}), "Inferred": pd.DataFrame({"read_from_body": [1]})}
 
     monkeypatch.setattr(macro, "_run_macro_body", probe)

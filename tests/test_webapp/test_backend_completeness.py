@@ -409,9 +409,12 @@ def test_unbound_interface_nodes_are_blocked_instead_of_discarded(kind):
 
 def test_runtime_can_execute_structural_action_without_silent_phase_two_freezing(tmp_path):
     root = ET.fromstring(app_xml())
+    question = root.find("Properties/RuntimeProperties/Questions/Question")
+    question.find("Type").text = "TextBox"
+    question.find("Default").text = "[amount] > 4"
     action = root.find("Properties/RuntimeProperties/Actions/NoCondition/True/Action")
     action.find("Type").text = "EditExpression"
-    ET.SubElement(action, "Expression").text = '"[amount] > 4"'
+    ET.SubElement(action, "Expression").text = "[limit]"
     graph = graph_from_xml(ET.tostring(root, encoding="unicode"), tmp_path)
     result = server._run(graph)
     assert result["runtimeStatus"] == "executed" and result["phase2Status"] == "blocked"

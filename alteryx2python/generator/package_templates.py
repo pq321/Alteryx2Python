@@ -1204,7 +1204,7 @@ def render_io_utils_py(
         ''').strip()
     from alteryx2python.tools.flat_ascii import read_flat_ascii
     from alteryx2python.tools.delivery import (
-        deliver_event_email, deliver_native_email, flush_email_deliveries, queue_email_delivery,
+        deliver_event_email, deliver_native_email, flush_email_deliveries, html_report_field, queue_email_delivery,
     )
 
     flat_reader = io_linker.function(read_flat_ascii) if has_flat_in else None
@@ -1212,6 +1212,7 @@ def render_io_utils_py(
         str(event.get("kind", "")).startswith("email") for event in spec.events
     ) else None
     native_delivery = io_linker.function(deliver_native_email) if needs_email else None
+    report_field = io_linker.function(html_report_field) if needs_render_html else None
     if needs_email:
         queue_email = io_linker.function(queue_email_delivery)
         flush_email = io_linker.function(flush_email_deliveries)
@@ -1548,11 +1549,11 @@ def render_io_utils_py(
     if needs_render_html:
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
-                '''
+                f'''
                 if fmt == "render_html":
                     path = resolve_output_path(config, entry)
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    data_field = str(entry.get("data_field") or "Report")
+                    data_field = {report_field}(out_df, str(entry.get("data_field") or "Report"))
                     fragments = [str(v) for v in out_df.get(data_field, pd.Series(dtype=object)) if v is not None and not pd.isna(v)]
                     html_doc = "<!DOCTYPE html><html><head><meta charset=\\"utf-8\\"></head><body>" + "\\n".join(fragments) + "</body></html>"
                     path.write_text(html_doc, encoding="utf-8")

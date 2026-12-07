@@ -105,12 +105,13 @@ def _choose(test, when_true, when_false):
 def _text_join(*parts):
     compact = []
     for part in parts:
-        if part == _literal(""):
-            continue
-        if compact and compact[-1].operation == part.operation == "literal":
-            compact[-1] = _literal(compact[-1].value + part.value)
-        else:
-            compact.append(part)
+        for fragment in part.arguments if part.operation == "concat" else (part,):
+            if fragment == _literal(""):
+                continue
+            if compact and compact[-1].operation == fragment.operation == "literal":
+                compact[-1] = _literal(compact[-1].value + fragment.value)
+            else:
+                compact.append(fragment)
     return _literal("") if not compact else compact[0] if len(compact) == 1 else _expr("concat", *compact)
 
 
@@ -315,16 +316,16 @@ def apply_select_field_states(fields, answer, tool="Select"):
     return result
 
 
-def _slot(node, dest, index):
+def _slot(node, dest, positions):
     """Project a native slot to the parser's existing normalized configuration path."""
     tool = node.tool_type
     path = dest.element_path
     attr = dest.attribute
     first, last = path[0], path[-1]
     if tool == "Formula" and path == ("FormulaFields", "FormulaField") and attr == "expression":
-        return ("formula_fields", index, "expression"), "expression"
+        return ("formula_fields", positions[-1], "expression"), "expression"
     if tool == "TextInput" and path == ("Data", "r", "c") and not attr:
-        return ("rows", (dest.index[1] or 1) - 1, (dest.index[2] or 1) - 1), "cell"
+        return ("rows", positions[1], positions[2]), "cell"
     if tool in {"ToolContainer", "ControlContainer"} and path == ("Disabled",) and attr == "value":
         return ("disabled",), "disabled"
     if tool == "Detour" and path == ("DetourRight",) and attr == "value":
@@ -337,7 +338,7 @@ def _slot(node, dest, index):
         if path == (first,):
             return (("sort_locale",), "option") if attr == "locale" else (("sort_fields",), "field_list")
         if path == ("SortInfo", "Field") and attr in {"field", "order"}:
-            return ("sort_fields", index, attr), "option"
+            return ("sort_fields", positions[-1], attr), "option"
     if first == "Fields" and tool == "MultiFieldFormula" and path == (first,):
         return ("fields",), "field_list"
     if tool in {"DbFileInput", "DbFileOutput", "DynamicInput"}:
@@ -426,13 +427,13 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
                 dest.attribute or dest.element_path[-1] not in FIELD_LIST_TAGS
             ):
                 raise UnsupportedLowering(f"UpdateRawXml has unsupported subtree: {dest.path}")
-            targets = dest.targets(root)
+            targets = dest.indexed_targets(root)
             if write.mode in {"UpdateValue", "UpdateValueReplace", "UpdateValueFormula"}:
                 targets = targets[:1]
             if len(targets) != 1:
                 raise UnsupportedLowering(f"Action requires one structural destination: {dest.path}")
-            element, = targets
-            path, kind = _slot(nodes[dest.target_id], dest, (dest.index[-1] or 1) - 1)
+            (element, positions), = targets
+            path, kind = _slot(nodes[dest.target_id], dest, positions)
             key = dest.target_id, path, kind
             native_targets.setdefault(key, dest.path)
             old = element.get(dest.attribute, "") if dest.attribute else element.text or ""
@@ -465,7 +466,7 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
         return state
 
     for dest, predicate in analysis.scoped_scalar_destinations.items():
-        path, kind = _slot(nodes[dest.target_id], dest, 0)
+        path, kind = _slot(nodes[dest.target_id], dest, (0,))
         key = dest.target_id, path, kind
         aliases = tuple(analysis.scoped_references[dest.target_id].items())
         initial[key] = _serialized(_truth(formula(predicate, aliases, data_scope=True)))
@@ -531,27 +532,100 @@ def question_text_binding(text, values):
     return _text_join(*parts, _literal(text[start:]))
 
 
+_STRING_QUESTIONS = {"TextBox", "QuestionTextBox", "DropDown", "Date", "FileBrowse", "FolderBrowse"}
+_BOOLEAN_QUESTIONS = {"BooleanGroup", "CheckBox", "CheckBoxGroup", "RadioButton", "RadioGroup", "RadioButtonGroup"}
+_SCALAR_OPERAND_QUESTIONS = {"NumericUpDown", "ControlParam"} | _BOOLEAN_QUESTIONS
+
+
+def _cannot_contain_token(part, token_text, questions):
+    raw = part.arguments[0] if part.operation in {"serialize", "formula_string"} and len(part.arguments) == 1 else part
+    if raw.operation != "parameter" or raw.value not in questions:
+        return False
+    question = questions[raw.value]
+    if question.kind in {"NumericUpDown", "ControlParam"} and re.search(r"[^0-9eE+.-]", token_text):
+        return True
+    if question.kind in _BOOLEAN_QUESTIONS and token_text not in "True" and token_text not in "False":
+        return True
+    if question.choices and all(token_text not in str(choice) for choice in question.choices):
+        return True
+    return False
+
+
+def _string_part_expr(part, questions):
+    raw = part.arguments[0] if part.operation in {"serialize", "formula_string"} and len(part.arguments) == 1 else part
+    if raw.operation == "parameter" and raw.value in questions and questions[raw.value].kind in _STRING_QUESTIONS:
+        return raw
+    if part.operation == "function" and part.value.casefold() == "replace":
+        return part
+    return None
+
+
+def _replacement_string_expr(expr, questions):
+    if expr.operation == "literal":
+        return _literal(_serialize(expr.value))
+    raw = expr.arguments[0] if expr.operation in {"serialize", "formula_string"} and len(expr.arguments) == 1 else expr
+    if raw.operation == "parameter" and raw.value in questions:
+        kind = questions[raw.value].kind
+        if kind in _STRING_QUESTIONS:
+            return raw
+        if kind in _BOOLEAN_QUESTIONS:
+            return _choose(raw, _literal("True"), _literal("False"))
+    return _serialized(expr)
+
+
+def _uses_text_operand(ast, questions):
+    if isinstance(ast, ParameterExpression):
+        return questions[ast.name].kind not in _SCALAR_OPERAND_QUESTIONS
+    if isinstance(ast, FunctionExpression) and ast.name.casefold() == "replace":
+        return True
+    for field in fields(ast):
+        value = getattr(ast, field.name)
+        if isinstance(value, ExpressionNode) and _uses_text_operand(value, questions):
+            return True
+        if isinstance(value, list) and any(
+            isinstance(item, ExpressionNode) and _uses_text_operand(item, questions) for item in value
+        ):
+            return True
+    return False
+
+
 def _expression_text_template(expression, questions):
     if expression.operation != "replace":
         return expression
     base, token, replacement = expression.arguments
     base = _expression_text_template(base, questions)
-    if token.operation != "literal" or base.operation != "concat":
+    if token.operation != "literal" or not isinstance(token.value, str) or not token.value or base.operation != "concat":
         return expression
-    if not re.fullmatch(r"[^0-9eE+.-]+", token.value):
-        return expression
-    # Numeric answers cannot contain any character in this token, so an
-    # ordered replacement can only match wholly inside a literal fragment.
-    for part in base.arguments:
+    token_text = token.value
+    args = base.arguments
+    # Ensure no match of token_text can cross the boundary between adjacent segments.
+    for idx, part in enumerate(args):
         if part.operation == "literal":
             continue
-        raw = part.arguments[0] if part.operation in {"serialize", "formula_string"} and len(part.arguments) == 1 else part
-        if raw.operation != "parameter" or questions[raw.value].kind != "NumericUpDown":
-            return expression
+        if idx > 0:
+            left = args[idx - 1]
+            if left.operation != "literal":
+                return expression
+            if any(left.value.endswith(token_text[:k]) for k in range(1, len(token_text))):
+                return expression
+        if idx + 1 < len(args):
+            right = args[idx + 1]
+            if right.operation != "literal":
+                return expression
+            if any(right.value.startswith(token_text[k:]) for k in range(1, len(token_text))):
+                return expression
+    replacement_text = _replacement_string_expr(replacement, questions)
     parts = []
-    for part in base.arguments:
-        updated = _replace_text(part, token.value, replacement) if part.operation == "literal" else part
-        parts.extend(updated.arguments if updated.operation == "concat" else (updated,))
+    for part in args:
+        if part.operation == "literal":
+            updated = _replace_text(part, token_text, replacement)
+            parts.extend(updated.arguments if updated.operation == "concat" else (updated,))
+        elif _cannot_contain_token(part, token_text, questions):
+            parts.append(part)
+        elif (str_part := _string_part_expr(part, questions)) is not None:
+            parts.append(_expr("function", str_part, _literal(token_text), replacement_text, value="Replace"))
+        else:
+            return expression
     return _text_join(*parts)
 
 
@@ -598,10 +672,7 @@ def binding_data_expression(expression, questions):
         if isinstance(node, FieldReference):
             if node.name in placeholders:
                 operand = placeholders[node.name]
-                if isinstance(operand, ParameterExpression) and questions[operand.name].kind not in {
-                    "NumericUpDown", "ControlParam", "BooleanGroup", "CheckBox", "CheckBoxGroup", "RadioButton",
-                    "RadioGroup", "RadioButtonGroup",
-                }:
+                if _uses_text_operand(operand, questions):
                     raise UnsupportedLowering("Text answer changes data expression structure")
                 return operand
             if markers.search(node.name):
@@ -613,9 +684,12 @@ def binding_data_expression(expression, questions):
                 if match.start() > start:
                     result = BinaryExpression(result, "+", LiteralExpression(node.value[start:match.start()]))
                 operand = placeholders[match[0]]
-                if not isinstance(operand, ParameterExpression) or questions[operand.name].kind not in {
-                    "TextBox", "QuestionTextBox", "DropDown", "ControlParam", "Date", "FileBrowse", "FolderBrowse",
-                }:
+                if not (
+                    isinstance(operand, ParameterExpression) and questions[operand.name].kind in (
+                        _STRING_QUESTIONS | {"ControlParam"}
+                    )
+                    or isinstance(operand, FunctionExpression) and operand.name.casefold() == "replace"
+                ):
                     operand = FunctionExpression("ToString", [operand])
                 result = operand if result == LiteralExpression("") else BinaryExpression(result, "+", operand)
                 start = match.end()

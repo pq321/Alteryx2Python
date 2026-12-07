@@ -237,6 +237,14 @@ def _scoped_binding_key(path, local, *, operation=False):
     return prefix + local
 
 
+def _macro_scope_setup(spec, config):
+    if spec.effect_summary.has_effects or config.inputs or config.operations or config.outputs:
+        return ["    if _macro_scope is None:",
+                '        raise ValueError("This macro requires a workflow I/O scope")']
+    return ["    if _macro_scope is None:", "        from ..pipeline import _BindingScope",
+            "        _macro_scope = _BindingScope(None, None, {})"]
+
+
 def _append_macro_bindings(opt, config, macro_configs):
     """Expose child bindings to the root adapter without moving physical files."""
     from alteryx2python.runtime.scheduling import normalize_static_file_path, scheduling_dependencies
@@ -965,7 +973,7 @@ class _SubgraphEmitter:
 
         if kind == "Detour" and (route_binding := node.metadata.get("detour_binding")):
             test = emit_action_code(route_binding["expression"], param_names, self.linker)
-            return [f"return (None, {frame}.copy()) if {test} else ({frame}.copy(), None)"], imps, self._binding_params([route_binding], param_names), [], False, {}
+            return [f"return (None, {frame}.copy()) if ({test}) else ({frame}.copy(), None)"], imps, self._binding_params([route_binding], param_names), [], False, {}
 
         if kind == "Detour" and (route := node.metadata.get("detour_parameter")):
             param = param_names[route]
@@ -1614,10 +1622,10 @@ class _SubgraphEmitter:
             spec = self.opt.loop_macros[m_key] if loop else self.opt.reusable_macros[m_key]
             fn_name = f"run_{m_key}_{spec.kind}" if loop else f"run_{m_key}"
             imps.add(f"from .macros.{m_key} import {fn_name}")
-            args = [f"macro_scope.child({node.node_id!r})"]
+            args = []
             body = []
             data_args = dict(arg_names)
-            kwargs = []
+            kwargs = [f"_macro_scope=macro_scope.child({node.node_id!r})"]
             if loop and spec.kind == "batch":
                 anchor = _normalized_control_anchor(node, spec, data_args)
                 if anchor not in data_args:
@@ -3246,11 +3254,12 @@ class ModularPackageGenerator:
         body_py, stages = sub_emitter.compile_pipeline()
         in_args = [f"_macro_input_{index}" for index in range(len(spec.input_anchors))]
         param_defs = [f"{py_n}={val!r}" for py_n, val in sub_cfg.parameters.items()]
-        sig = ", ".join(["macro_scope", *in_args, *(["*", *param_defs] if param_defs else [])])
+        sig = ", ".join([*in_args, "*", *param_defs, "_macro_scope=None"])
         local_params = "{" + ", ".join(f"{py_n!r}: {py_n}" for py_n in sub_cfg.parameters) + "}"
         wrapper = [
             f"\n\ndef run_{spec.macro_key}({sig}):",
-            "    return _run_macro_body(" + ", ".join(["macro_scope", local_params, *in_args]) + ")",
+            *_macro_scope_setup(spec, sub_cfg),
+            "    return _run_macro_body(" + ", ".join(["_macro_scope", local_params, *in_args]) + ")",
         ]
         return self._adapt_macro_body_module(
             body_py, spec.workflow, spec.input_anchors, spec.output_anchors, stages,
@@ -3310,10 +3319,10 @@ class ModularPackageGenerator:
                 columns = _expected_output_columns(schema) or _expected_output_columns(schema.get("Input"))
                 if name in output_columns and columns:
                     output_columns[name] = columns
-            parameters = ["macro_scope", "control_df: pd.DataFrame", *(f"{arg}: pd.DataFrame" for arg in in_args)]
-            signature = ", ".join([*parameters, "*", "control_field=None", "control_fields=None"])
-            body_args = ", ".join(["macro_scope", "bound_parameters", *in_args])
-            empty_args = ", ".join(["macro_scope.schema_probe()", repr(sub_cfg.parameters),
+            parameters = ["control_df: pd.DataFrame", *(f"{arg}: pd.DataFrame" for arg in in_args)]
+            signature = ", ".join([*parameters, "*", "control_field=None", "control_fields=None", "_macro_scope=None"])
+            body_args = ", ".join(["_macro_scope", "bound_parameters", *in_args])
+            empty_args = ", ".join(["_macro_scope.schema_probe()", repr(sub_cfg.parameters),
                                     *(f"{arg}.iloc[:0].copy()" for arg in in_args)])
             if all_outs:
                 empty_return = [
@@ -3335,6 +3344,7 @@ class ModularPackageGenerator:
                 end = ["return None"]
             lines = [
                 f"def run_{spec.macro_key}_batch({signature}):",
+                *_macro_scope_setup(spec, sub_cfg),
                 "    if len(control_df) == 0:",
                 *(f"        {line}" for line in empty_return),
                 f"    parameters = {control_parameters!r}",
@@ -3358,15 +3368,18 @@ class ModularPackageGenerator:
 
         iter_in_idx = spec.input_anchors.index(spec.iteration_input) if spec.iteration_input in spec.input_anchors else 0
         iter_var = in_args[iter_in_idx] if in_args else "iter_df"
+        signature = ", ".join([*(f"{a}: pd.DataFrame" for a in in_args), "*", "_macro_scope=None"])
+        scope_setup = textwrap.indent("\n".join(_macro_scope_setup(spec, sub_cfg)), " " * 12)
         loop_fn = textwrap.dedent(
             f'''
 
-            def run_{spec.macro_key}_iterative({", ".join(["macro_scope", *(f"{a}: pd.DataFrame" for a in in_args)])}):
+            def run_{spec.macro_key}_iterative({signature}):
+{scope_setup}
                 collected: dict[str, list[pd.DataFrame]] = {{name: [] for name in {spec.output_anchors!r}}}
                 current = {iter_var}.copy()
                 for _ in range({spec.iteration_limit}):
                     {iter_var} = current
-                    step_out = _run_macro_body({", ".join(["macro_scope", repr(sub_cfg.parameters), *in_args])})
+                    step_out = _run_macro_body({", ".join(["_macro_scope", repr(sub_cfg.parameters), *in_args])})
                     for name in {spec.output_anchors!r}:
                         if name in step_out:
                             collected[name].append(step_out[name])

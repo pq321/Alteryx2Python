@@ -225,12 +225,14 @@ class InterfaceConnection:
     target_id: str
     target_anchor: str
     alias: str
+    wireless: bool
 
 
 def _connections(root):
     return tuple(
         InterfaceConnection(origin.get("ToolID", ""), origin.get("Connection", ""),
-                            target.get("ToolID", ""), target.get("Connection", ""), item.get("name", ""))
+                            target.get("ToolID", ""), target.get("Connection", ""), item.get("name", ""),
+                            item.get("Wireless", "True").casefold() in {"true", "1"})
         for item in root.findall("./Connections/Connection")
         if (origin := item.find("Origin")) is not None and (target := item.find("Destination")) is not None
     )
@@ -249,46 +251,74 @@ def _tool_type(node):
 class ActionDestination:
     target_id: str
     element_path: tuple[str, ...]
-    index: tuple[int | None, ...]  # Native one-based indices.
+    index: tuple[int | tuple[str, str] | None, ...]  # Native one-based index or (attr, value) predicate.
     write_to: Literal["attribute", "text", "subtree"]
     attribute: str | None = None
 
     @property
     def path(self):
-        parts = [tag if index is None else f"{tag}[{index}]" for tag, index in zip(self.element_path, self.index)]
+        parts = []
+        for tag, selector in zip(self.element_path, self.index):
+            if selector is None:
+                parts.append(tag)
+            elif isinstance(selector, tuple):
+                attr, value = selector
+                quote = '"' if "'" in value and '"' not in value else "'"
+                parts.append(f"{tag}[@{attr}={quote}{value}{quote}]")
+            else:
+                parts.append(f"{tag}[{selector}]")
         if self.attribute:
             parts.append("@" + self.attribute)
         return "/".join((self.target_id, *parts))
 
     def targets(self, root, *, nodes=None):
+        return [element for element, _ in self.indexed_targets(root, nodes=nodes)]
+
+    def indexed_targets(self, root, *, nodes=None):
         node = (_nodes(root) if nodes is None else nodes).get(self.target_id)
         config = node.find("Properties/Configuration") if node is not None else None
         if config is None:
             raise ValueError(f"Action target tool not found: {self.target_id}")
-        targets = [config]
-        for tag, index in zip(self.element_path, self.index):
-            children = (parent.findall(tag) for parent in targets)
-            targets = [child for group in children for child in (group if index is None else group[index - 1:index])]
+        targets = [(config, ())]
+        for tag, selector in zip(self.element_path, self.index):
+            matches = []
+            for parent, positions in targets:
+                children = list(enumerate(parent.findall(tag)))
+                if isinstance(selector, tuple):
+                    attr, value = selector
+                    children = [(index, child) for index, child in children if child.get(attr) == value]
+                elif selector is not None:
+                    children = children[selector - 1:selector]
+                matches.extend((child, (*positions, index)) for index, child in children)
+            targets = matches
         if not targets:
             raise ValueError(f"Action destination not found: {self.path}")
         return targets
 
 
-_SEGMENT = re.compile(r"([\w.-]+)(?:\[([1-9][0-9]*)\])?")
+_SEGMENT = re.compile(r"([\w.-]+)(?:\[(?:([1-9][0-9]*)|@([\w.-]+)=(?:'([^']*)'|\"([^\"]*)\"))\])?")
 
 
 def parse_destination(path, *, subtree=False):
     tool_id, separator, rest = path.partition("/")
-    parts = rest.split("/")
+    parts = re.split(r"/(?![^\[]*\])", rest)
     attribute = parts.pop()[1:] if parts[-1].startswith("@") else None
     segments = [_SEGMENT.fullmatch(part) for part in parts]
     if (not separator or not re.fullmatch(r"-1|[1-9][0-9]*", tool_id) or not segments
             or any(match is None or match[1] in {".", ".."} for match in segments)
             or attribute is not None and not re.fullmatch(r"[\w.-]+", attribute)):
         raise ToolUnavailableError(f"Unsupported native Action destination: {path}")
+
+    def _selector(match):
+        if match[2]:
+            return int(match[2])
+        if match[3]:
+            return (match[3], match[4] if match[4] is not None else match[5])
+        return None
+
     return ActionDestination(
         tool_id, tuple(match[1] for match in segments),
-        tuple(int(match[2]) if match[2] else None for match in segments),
+        tuple(_selector(match) for match in segments),
         "attribute" if attribute else "subtree" if subtree else "text", attribute,
     )
 
@@ -329,6 +359,9 @@ def resolve_action_destination(source, action, *, connections=None, nodes=None):
 
     if explicit:
         tool_id = next(iter(explicit))
+        # Installed macros can retain obsolete node IDs after an editor rewrite.
+        if tool_id not in nodes and len(wired) == 1 and not declared:
+            return checked(next(iter(wired)))
         if wired and wired != {tool_id}:
             raise ValueError(f"Conflicting Action destination for #{action_id}: {path}, wired to {sorted(wired)}")
         return checked(tool_id)
@@ -344,7 +377,7 @@ def resolve_action_destination(source, action, *, connections=None, nodes=None):
     return compatible[0]
 
 
-def question_connections(source, consumer_id, *, connections=None, questions=None,
+def question_connections(source, consumer_id, *, connections=None, questions=None, wireless_only=False,
                          target_anchors=frozenset({"Action", "Condition", "Question", "Q"})):
     root = xml_root(source)
     links = _connections(root) if connections is None else connections
@@ -353,6 +386,7 @@ def question_connections(source, consumer_id, *, connections=None, questions=Non
         (edge.alias, by_id[edge.source_id].name)
         for edge in links
         if consumer_id and edge.target_id == consumer_id and edge.target_anchor in target_anchors
+        and (not wireless_only or edge.wireless)
         and edge.source_id in by_id
         and (edge.source_anchor in {"Question", "Q"}
              or by_id[edge.source_id].kind == "ControlParam" and edge.source_anchor in {"Control", "ControlParam"})
@@ -501,11 +535,17 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
                 except (ValueError, ToolUnavailableError) as exc:
                     blocker = str(exc)
                     destination_error = isinstance(exc, ValueError)
+                    if mode == "Dynamic" and blocker.startswith("Action destination not found: "):
+                        blocker = f"Dynamic Action #{action_id} has unsupported destination: {_value(item, 'Destination')}"
+                        destination_error = False
                 if mode == "Dynamic" and _value(item, "Mode") != "Expression":
                     blocker = f"Unsupported Dynamic Action #{action_id}: {_value(item, 'Mode')!r}"
                     destination_error = False
                 if mode == "UpdateRawXml" and destination is not None and (
-                    destination.attribute or destination.element_path[-1] not in FIELD_LIST_TAGS | {"FormulaFields"}
+                    destination.attribute
+                    or (destination.element_path[-1] not in FIELD_LIST_TAGS | {"FormulaFields"}
+                        and not (destination.element_path == ("Data",)
+                                 and _tool_type(nodes[destination.target_id]) == "TextInput"))
                     or _value(item, "OuterXml").casefold() == "true"
                 ):
                     blocker = f"UpdateRawXml has unsupported subtree: {destination.path}"
@@ -531,7 +571,7 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
         if config is None or node_id in action_ids or node_id in by_id or node_id in layout:
             continue
         aliases = question_connections(root, node_id, connections=links, questions=questions,
-                                       target_anchors={"Question", "Q"})
+                                       target_anchors={"Question", "Q"}, wireless_only=True)
         direct_tokens = _token_names(_xml_values(config))
         refs = set().union(*(expression_references(text) for text in _expression_texts(config)))
         tool = _tool_type(node)
@@ -549,7 +589,7 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
                 continue
             bindings = scoped.setdefault(node_id, {})
             if alias in bindings and bindings[alias] != name:
-                blockers.append(f"Wireless Question conflicts on tool #{node_id}: {alias}")
+                blockers.append(f"Wireless Question conflicts on {tool} tool #{node_id}: {alias}")
                 continue
             bindings[alias] = name
             bound.add(name)

@@ -245,6 +245,7 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
 
 def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) -> list[str]:
     path = _path(raw)
+    register = [f"email_outputs[os.path.normcase(os.path.normpath({raw!r}))] = path"] if config.get("_track_email_outputs") else []
     output_parameter = config.get('_output_path_parameter')
     if output_parameter:
         destination = f'Path({output_parameter})'
@@ -282,10 +283,11 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         if suppress_blank_output(config):
             lines += ["if output.empty:", "    return None"]
         return lines + [
-            f"{function}({destination}, output, {sheet_expr}, header={header!r}, mode={mode!r}, "
+            f"path = {destination}",
+            f"{function}(path, output, {sheet_expr}, header={header!r}, mode={mode!r}, "
             f"cell_range={bounds_expr}, preserve_format={excel_preserve_format(config)!r}, "
             f"expected_suffix={expected_suffix!r}, append_map={append_map!r}, append_fields={append_fields!r})",
-            "return None",
+            *register, "return None",
         ]
     if kind in {"json", "parquet", "yxdb"}:
         if kind == "yxdb":
@@ -302,7 +304,9 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         return [
             f"output = {prepare}({frame}, {_max_records(config)!r}, {suppress_blank_output(config)!r})",
             "if output is not None:",
-            f"    {writer}({destination}, output{extra})",
+            f"    path = {destination}",
+            f"    {writer}(path, output{extra})",
+            *(f"    {line}" for line in register),
             "return None",
         ]
     if not path.name:
@@ -326,6 +330,7 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         f"    path = {destination}",
         f"    {writer}(path, output, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, "
         f"encoding={encoding!r}, quote_mode={quote_mode!r})",
+        *(f"    {line}" for line in register),
         "return None",
     ]
 

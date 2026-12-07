@@ -719,7 +719,12 @@ class ReadablePythonGenerator:
                 except NotImplementedError as exc:
                     raise UnsupportedLowering(str(exc)) from exc
                 function = self.linker.function(delivery.render_html)
-                return [f'{function}({frame}, {config.get("data_field") or "Report"!r}, output_dir / {filename!r})', 'return None']
+                lines = [f'destination = output_dir / {filename!r}',
+                         f'{function}({frame}, {config.get("data_field") or "Report"!r}, destination)']
+                if config.get('_track_email_outputs'):
+                    name = config.get('output_file') or filename
+                    lines.append(f'email_outputs[os.path.normcase(os.path.normpath({name!r}))] = destination')
+                return [*lines, 'return None']
             if kind == 'Email':
                 if config.get('unsupported_options'):
                     raise UnsupportedLowering(f"Email configuration needs a template: {config['unsupported_options']}")
@@ -729,7 +734,7 @@ class ReadablePythonGenerator:
                 draft = f'output_dir / {"email-" + node.node_id + ".eml"!r}' if self.profile == delivery.PROFILE else "None"
                 return [f"snapshot = {frame}.copy()",
                         f"{queue}(email_queue, lambda: {send}(snapshot, {spec!r}, {self.profile!r}, "
-                        f"input_dir, output_dir, destination={draft}))", "return None"]
+                        f"input_dir, output_dir, destination={draft}, attachment_aliases=email_outputs))", "return None"]
         raise UnsupportedLowering(f'No deterministic template for {kind}')
 
     def _batch_effect_body(self, node, arguments):
@@ -777,7 +782,8 @@ class ReadablePythonGenerator:
         options = ["input_dir", "allowed_commands", "command_working_dir",
                    "use_workflow_output_paths", "command_timeout_seconds", "skip_delay_commands", "as_of"]
         inputs = [*(f"{key}={key}" for key in options), *mapped_inputs,
-                  "output_dir=None if use_workflow_output_paths else output_dir", "email_queue=email_queue"]
+                  "output_dir=None if use_workflow_output_paths else output_dir", "email_queue=email_queue",
+                  "email_outputs=email_outputs"]
         inputs.append("**dict(zip(" + repr([control_names[key] for key in controls]) + ", values))")
         return [
             f"if len({frame}) == 0:",
@@ -838,7 +844,7 @@ class ReadablePythonGenerator:
             'checkpoints', 'config', 'inputs', 'context', 'pd', 'math', 'warnings', 're', 'html', 'os', 'hashlib', 'mimetypes', 'shlex', 'shutil',
             'subprocess', 'argparse', 'logging', 'log_run', 'workflow_error', 'workflow_log', 'as_of', 'deferred_messages',
             'bounded_text', 'nullable_integer', 'declare_field', 'workflow_warnings', 'workflow_errors', 'command_error',
-            'use_workflow_output_paths', 'command_timeout_seconds', 'skip_delay_commands', 'email_queue'}
+            'use_workflow_output_paths', 'command_timeout_seconds', 'skip_delay_commands', 'email_queue', 'email_outputs'}
         import builtins
         reserved_parameters.update(dir(builtins))
         if self.reusable:
@@ -1035,11 +1041,15 @@ class ReadablePythonGenerator:
                     elif binding['kind'] == 'command':
                         config.setdefault('_command_parameters', {})[binding['path'][0]] = code
                 if node.tool_type == 'Email':
-                    runtime_arguments.extend(['input_dir', 'email_queue'])
+                    runtime_arguments.extend(['input_dir', 'email_queue', 'email_outputs'])
+                elif (has_email or _macro_stack) and node.tool_type in {'DbFileOutput', 'PortfolioComposerRender'}:
+                    config['_track_email_outputs'] = True
+                    runtime_arguments.append('email_outputs')
+                    self.linker.imports.add('import os')
                 elif node.tool_type == 'MacroBatchEffect':
                     runtime_arguments.extend(['input_dir', 'output_dir', 'allowed_commands', 'command_working_dir',
                                               'use_workflow_output_paths', 'command_timeout_seconds',
-                                              'skip_delay_commands', 'as_of', 'email_queue'])
+                                              'skip_delay_commands', 'as_of', 'email_queue', 'email_outputs'])
                 elif _macro_inputs and node_id in _macro_inputs:
                     runtime_arguments.append(_macro_inputs[node_id])
                 runtime_arguments.extend(sorted(parameter_names))
@@ -1205,7 +1215,7 @@ class ReadablePythonGenerator:
         if _macro_stack:
             private_signature = ''.join(f', {key}' for key in (_macro_inputs or {}).values())
         if has_email or _macro_stack:
-            private_signature += ', email_queue=None'
+            private_signature += ', email_queue=None, email_outputs=None'
         parameter_signature = ''.join(f', {item["python_name"]}={item["default"]!r}' for item in self.parameters)
         pipeline = ('\n\ndef run_workflow(*, input_dir=None, output_dir=None, allowed_commands=(), '
                     'event_working_dir=None, command_working_dir=None, checkpoints=None, as_of=None, '
@@ -1228,6 +1238,7 @@ class ReadablePythonGenerator:
 
             if not _macro_stack:
                 pipeline += '    email_queue = []\n'
+                pipeline += '    email_outputs = {}\n'
                 flush = self.linker.function(flush_email_deliveries)
                 calls.append(f'    {flush}(email_queue)')
         for item in self.parameters:

@@ -237,13 +237,13 @@ def test_update_raw_xml_is_a_typed_field_list(kind, tag, payload, expected):
 
 
 def test_used_question_with_unsupported_consumer_has_one_precise_blocker():
-    root = _app(_node(1, "TextInput", "<Data/>"), _question("content") + _question("unused", "RadioButton", "True"),
-                _action("UpdateRawXml", "1/Data", "<Expression>[content]</Expression>"))
+    root = _app(_node(1, "TextInput", "<Fields/>"), _question("content") + _question("unused", "RadioButton", "True"),
+                _action("UpdateRawXml", "1/Fields", "<OuterXml value='True'/><Expression>[content]</Expression>"))
     analysis = analyze_app_interface(root)
     assert analysis.used_questions == analysis.unsupported_questions == {"content"}
-    assert analysis.blockers == ("UpdateRawXml has unsupported subtree: 1/Data",)
+    assert analysis.blockers == ("UpdateRawXml has unsupported subtree: 1/Fields",)
     assert analysis.unused_questions == ("unused",)
-    with pytest.raises(UnsupportedLowering, match=r"^UpdateRawXml has unsupported subtree: 1/Data$"):
+    with pytest.raises(UnsupportedLowering, match=r"^UpdateRawXml has unsupported subtree: 1/Fields$"):
         prepare_parameters(_parse(root), None)
 
 
@@ -277,22 +277,25 @@ def test_wireless_scalar_predicate_uses_the_receiving_node_scope(kind, tag):
         assert configured.find(f".//{tag}").get("value") == str(not enable)
 
 
-def test_ordered_partial_expression_writes_and_format_option():
+@pytest.mark.parametrize("selector", ["[2]", "[@field='result']"])
+def test_ordered_partial_expression_writes_and_format_option(selector):
+    destination = f"1/FormulaFields/FormulaField{selector}/@expression"
     root = _app(
         _node(1, "Formula",
-              '<FormulaFields><FormulaField field="x" expression="[x] * SCALE + BIAS" type="Int64"/></FormulaFields>')
+              '<FormulaFields><FormulaField field="x" expression="[x]" type="Int64"/>'
+              '<FormulaField field="result" expression="[x] * SCALE + BIAS" type="Int64"/></FormulaFields>')
         + _node(2, "DbFileInput", '<File FileFormat="0">x.csv</File>'
                 '<FormatSpecificOptions><ImportLine>LINE</ImportLine></FormatSpecificOptions>'),
         _question("scale", "NumericUpDown", "2") + _question("bias", "NumericUpDown", "3"),
-        _action("UpdateValueReplace", "1/FormulaFields/FormulaField/@expression",
+        _action("UpdateValueReplace", destination,
                 "<Variable>scale</Variable><ReplaceText>SCALE</ReplaceText>")
-        + _action("UpdateValueReplace", "1/FormulaFields/FormulaField/@expression",
+        + _action("UpdateValueReplace", destination,
                   "<Variable>bias</Variable><ReplaceText>BIAS</ReplaceText>")
         + _action("UpdateValueReplace", "2/FormatSpecificOptions/ImportLine",
                   "<Variable>bias</Variable><ReplaceText>LINE</ReplaceText>"),
     )
     prepared, expressions, _ = prepare_parameters(_parse(root), None)
-    formula = expressions["1", ("formula_fields", 0, "expression")]
+    formula = expressions["1", ("formula_fields", 1, "expression")]
     assert formula.left.right == ParameterExpression("scale")
     assert formula.right == ParameterExpression("bias")
     assert _binding(prepared, "2", {"bias": 12}) == "12"

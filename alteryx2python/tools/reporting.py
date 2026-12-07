@@ -245,6 +245,7 @@ def portfoliocomposerrender_tool(
     config: dict[str, Any],
     context: WorkflowContext,
 ) -> dict[str, pd.DataFrame]:
+    html_destination = None
     if (context.runtime_config or {}).get("delivery_profile") == "xlsx-table-v1":
         from pathlib import Path
         from alteryx2python.tools.dbfileoutput import delivery_output_path
@@ -261,15 +262,19 @@ def portfoliocomposerrender_tool(
     if (context.runtime_config or {}).get('delivery_profile') in {'html-draft-v1', 'html-smtp-v1'}:
         from pathlib import Path
         from alteryx2python.tools.delivery import html_render_filename, render_html
-        destination = Path(context.runtime_config['output_dir']) / html_render_filename(config)
-        render_html(_first_input(inputs), config.get('data_field') or 'Report', destination)
-    return _record_report_node(
+        html_destination = Path(context.runtime_config['output_dir']) / html_render_filename(config)
+        render_html(_first_input(inputs), config.get('data_field') or 'Report', html_destination)
+    result = _record_report_node(
         tool_type="PortfolioComposerRender",
         inputs=inputs,
         outputs={},
         config=config,
         context=context,
     )
+    if html_destination is not None:
+        context.traces[-1].config.update(file=config.get("output_file") or html_destination.name,
+                                         resolved_path=str(html_destination))
+    return result
 
 
 class PortfolioComposerTextTool(BaseTool):

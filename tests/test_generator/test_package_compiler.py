@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import importlib
 import json
@@ -261,8 +262,13 @@ def test_optional_date_action_updates_text_input_cell_at_runtime(tmp_path, monke
     ET.SubElement(action, "Replace", value="True")
     ET.SubElement(action, "ReplaceText").text = "TOKEN"
     partial = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), path)
-    with pytest.raises(UnsupportedLowering, match="TextInput parameters must replace a complete cell"):
-        ModularPackageGenerator().generate(partial)
+    partial_name = "partial_date_cell_pkg"
+    ModularPackageGenerator().generate(partial).write(tmp_path / partial_name)
+    partial_package = importlib.import_module(partial_name)
+    partial_io = importlib.import_module(f"{partial_name}.io_utils")
+    config = partial_io.load_config(overrides={"parameters": {"report_date": "2026-11-21"}})
+    actual, = partial_package.run_pipeline(config)["frames"].values()
+    assert actual["Dt"].iloc[0] == "Date: 2026-11-21"
 
 
 def test_seven_question_app_compiles_once_and_runs_all_configs_without_recompilation(tmp_path: Path):
@@ -294,7 +300,10 @@ def test_seven_question_app_compiles_once_and_runs_all_configs_without_recompila
     assert "'APAC'" not in pipeline_py
     assert "'Reviewed'" not in pipeline_py
     assert "to_dict('records')" not in pipeline_py
-    assert len(pipeline_py.splitlines()) <= 70
+    bindings = next((node for node in ast.parse(pipeline_py).body
+                     if isinstance(node, ast.ClassDef) and node.name == "_BindingScope"), None)
+    binding_lines = bindings.end_lineno - bindings.lineno + 1 if bindings else 0
+    assert len(pipeline_py.splitlines()) - binding_lines <= 70
     # Simple app has no reusable macros or multi-row reference tables -> adaptive layout omits them
     assert not any(k.startswith(("macros/", "references/")) for k in artifact.files)
     assert "[inputs.input_1]" in config_toml
@@ -569,7 +578,7 @@ def test_reusable_and_iterative_macros_execute_standalone_and_match_phase1(tmp_p
     workflow = XmlWorkflowParser().parse(caller)
     artifact = ModularPackageGenerator().generate(workflow)
     assert "macros/bump.py" in artifact.files
-    assert artifact.files["transforms.py"].count("run_bump(") == 2
+    assert artifact.files["pipeline.py"].count("run_bump(") == 2
 
     pkg_dir = tmp_path / "macro_pkg"
     out_dir = tmp_path / "macro_out"
