@@ -42,4 +42,10 @@ def parse_filter_config(raw_config: dict[str, Any], *, amp: bool = False) -> Too
             normalized['expression'] = f'{negate}Contains([{field}], {_text_operand(operands[0])})'
         else:
             normalized['unsupported_operator'] = operator
+        if len(operands) == 1 and operator in {'=', '!=', '>', '>=', '<', '<=', 'Contains', 'DoesNotContain', 'NotContains'}:
+            normalized['simple_operand_path'] = (
+                ("Simple", "Operands", "Operand") if 'Operands' in simple else ("Operands", "Operand")
+            )
+            normalized['simple_field'] = field
+            normalized['simple_operator'] = operator
     return ToolParserResult(normalized_config=normalized)

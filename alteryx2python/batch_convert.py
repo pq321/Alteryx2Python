@@ -1,8 +1,7 @@
 """Batch-convert Alteryx workflows/folders/YXZP packages directly into standalone Python packages.
 
-Macros (`.yxmc`) are never converted as standalone top-level targets: every macro found in the
-scanned directories, archives, or `--macro-root` paths is indexed and lowered directly inside
-each workflow's own generated Python package.
+Macro files are indexed in scanned directories, archives, and `--macro-root` paths
+and lowered inside each workflow's own generated Python package.
 """
 from __future__ import annotations
 
@@ -173,9 +172,11 @@ def _compile_one(
         entry["tool_types"] = sorted({node.tool_type for node in workflow.nodes})
         stage = "macro_resolve"
         with portfolio_macro_roots(roots):
-            macro_sources, missing_macros = collect_macro_sources(workflow)
+            bindings = {}
+            macro_sources, missing_macros = collect_macro_sources(workflow, snapshot_bindings=bindings)
             if macro_sources:
                 entry["embedded_macros"] = sorted(macro_sources.keys())
+                workflow.metadata.update(embedded_macros=macro_sources, embedded_macro_bindings=bindings)
             if missing_macros:
                 entry["missing_macros"] = sorted(set(missing_macros))
             stage = "lower"
@@ -240,10 +241,7 @@ def _collect_archive_targets(
         entries = _archive_definitions(archive_path, members, work_dir, budget)
     except (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError) as error:
         return [], [_blocked_entry(source, members, compiler_blocker(error, "archive_extract"))]
-    archive_macro_dirs = sorted({work_dir, *(
-        work_dir / member.parent for member in entries if member.suffix.lower() == ".yxmc"
-    )})
-    combined_macros = (*archive_macro_dirs, *extra_macro_roots)
+    combined_macros = (work_dir, *extra_macro_roots)
     for index, member in enumerate(entries):
         suffix = member.suffix.lower()
         location = (*members, member.as_posix())
@@ -377,7 +375,8 @@ def batch_convert(
                 work_dir = Path(temp).resolve() if temp is not None else pending / 'sources'
                 if source in cached_paths:
                     source, members, roots = cached_paths[source]
-                    targets, records = [(discovered, source, root, members, (*roots, *indexed_macro_dirs))], []
+                    external_roots = resolved_macro_roots if members else indexed_macro_dirs
+                    targets, records = [(discovered, source, root, members, (*roots, *external_roots))], []
                 elif cached:
                     try:
                         entry = cache.get(source)
@@ -385,7 +384,8 @@ def batch_convert(
                         stage = "archive_extract" if archive else "parse"
                         targets, records = [], [_blocked_entry(source, (), compiler_blocker(error, stage))]
                     else:
-                        targets = [(local, source, root, members, (*roots, *indexed_macro_dirs))
+                        external_roots = resolved_macro_roots if archive else indexed_macro_dirs
+                        targets = [(local, source, root, members, (*roots, *external_roots))
                                    for local, members, roots in _cached_definitions(entry)]
                         records = [
                             {**row, 'status': 'skipped_asset'} if row['kind'] == 'skipped_asset' else
@@ -401,7 +401,7 @@ def batch_convert(
                     else:
                         if archive:
                             targets, records = _collect_archive_targets(
-                                staged, source, root, (), work_dir / "archive", PackageBudget(), indexed_macro_dirs,
+                                staged, source, root, (), work_dir / "archive", PackageBudget(), resolved_macro_roots,
                             )
                         else:
                             targets, records = [(staged, source, root, (), indexed_macro_dirs)], []

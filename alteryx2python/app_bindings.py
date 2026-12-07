@@ -614,7 +614,7 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
                                 tuple(dict.fromkeys(blockers)))
 
 
-FIELD_LIST_TAGS = {"SelectFields", "SummarizeFields", "SortInfo", "Fields"}
+FIELD_LIST_TAGS = {"SelectFields", "SummarizeFields", "SortInfo", "Fields", "UniqueFields"}
 
 
 def parse_action_field_list(tag, payload):
@@ -624,6 +624,7 @@ def parse_action_field_list(tag, payload):
         "SummarizeFields": ("SummarizeField", ("field", "action"), {"field", "action", "rename", "percentile", "ignore_nulls"}),
         "SortInfo": ("Field", ("field",), {"field", "order"}),
         "Fields": ("Field", (), {"name", "field", "selected"}),
+        "UniqueFields": ("Field", ("field",), {"field"}),
         "FormulaFields": ("FormulaField", ("field", "expression"), {"field", "expression", "type", "size", "scale", "enabled"}),
     }
     if tag not in schemas:
@@ -666,6 +667,23 @@ def parse_action_field_list(tag, payload):
     if (content.text or "").strip():
         raise ValueError(f"Invalid UpdateRawXml {tag} field list: unexpected text")
     return records
+
+
+def parse_text_action_rows(payload):
+    """Parse the inner XML of a Text Input Data Action to rows and cells."""
+    if "<!" in payload or "<?" in payload:
+        raise ValueError("Invalid UpdateRawXml Text Input rows: declarations are not allowed")
+    try:
+        content = ET.fromstring("<content>" + payload + "</content>")
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid UpdateRawXml Text Input rows: {exc}") from exc
+    if (content.text or "").strip() or any(
+        row.tag != "r" or row.attrib or (row.text or "").strip() or (row.tail or "").strip()
+        or any(cell.tag != "c" or cell.attrib or len(cell) or (cell.tail or "").strip() for cell in row)
+        for row in content
+    ):
+        raise ValueError("Invalid UpdateRawXml Text Input rows: expected only rows and cells")
+    return [[cell.text if cell.text and cell.text.strip(" \t\r\n") else None for cell in row] for row in content]
 
 
 def _field_list(value):

@@ -154,7 +154,7 @@ def excel_selection_options(selector, options, *, allow_bare=False):
     selector = _clean_selector(selector) or ""
     if selector == "<List of Sheet Names>":
         return {**options, "sheet_list": True}
-    bounds = re.fullmatch(r"(.+?)\$\$?([A-Za-z]+)\$?([1-9]\d*):\$?([A-Za-z]+)\$?([1-9]\d*)", selector)
+    bounds = re.fullmatch(r"(.+?)\$\$?([A-Za-z]+)\$?([1-9]\d*):\$?([A-Za-z]+)(?:\$?([1-9]\d*))?", selector)
     if bounds is None:
         if selector and not selector.endswith("$") and not allow_bare:
             return {**options, "defined_name": selector}
@@ -166,13 +166,15 @@ def excel_selection_options(selector, options, *, allow_bare=False):
     sheet, start_col, start, end_col, end = bounds.groups()
     from openpyxl.utils.cell import column_index_from_string
 
-    if int(start) > int(end) or column_index_from_string(start_col) > column_index_from_string(end_col):
+    if (end is not None and int(start) > int(end)) or column_index_from_string(start_col) > column_index_from_string(end_col):
         raise ValueError(f"Excel selector has a reversed cell range: {selector!r}")
     offset = options.get("skiprows", 0)
-    rows = max(0, int(end) - int(start) + 1 - offset - int(options.get("header") is not None))
     limit = options.get("nrows")
+    if end:
+        rows = max(0, int(end) - int(start) + 1 - offset - int(options.get("header") is not None))
+        limit = rows if limit is None else min(rows, limit)
     return {**options, "sheet_name": _clean_selector(sheet), "usecols": f"{start_col.upper()}:{end_col.upper()}",
-            "skiprows": int(start) - 1 + offset, "nrows": rows if limit is None else min(rows, limit)}
+            "skiprows": int(start) - 1 + offset, "nrows": limit}
 
 
 class _ExcelError(str):

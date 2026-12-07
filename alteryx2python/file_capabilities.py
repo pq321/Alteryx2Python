@@ -112,7 +112,16 @@ def resolve_file_capability(tool, config=None, *, file=None, parameterized=False
             reason, detail = "missing_xlrd", "BIFF97 .xls input requires the optional xlrd dependency"
     elif direction == "output" and family in {"flat", "xml"}:
         reason, detail = f"{family}_output", f"Alteryx FileFormat {format_id} does not support {family.upper()} output"
-    if not reason and tool == "DynamicInput" and family not in {"csv", "excel", "flat"}:
+    if not reason and direction == "output" and config.get("multi_file"):
+        mode = str(config.get("multi_file_type", "")).casefold()
+        if mode not in {"path", "suffix"} or family not in {"csv", "excel"}:
+            reason = "unsupported_multi_file_output"
+            detail = f"Unsupported MultiFile mode/format: {mode}/{format_id}"
+        elif not config.get("multi_file_field"):
+            reason, detail = "missing_multi_file_field", "MultiFile output requires a destination field"
+        elif mode == "path":
+            parameterized = True
+    if not reason and tool == "DynamicInput" and family not in {"csv", "excel", "flat", "yxdb"}:
         reason, detail = "unsupported_dynamic_format", f"Dynamic Input template format is unsupported: {suffix or code}"
     if not reason and selector and family in {"yxdb", "flat"}:
         reason, detail = "invalid_file_selector", f"{family.upper()} {direction} does not support a sheet or range selector"

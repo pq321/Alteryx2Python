@@ -1,6 +1,7 @@
 """Prepare existing parameter metadata and rich App bindings from original XML."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import PurePath, PureWindowsPath
 
 from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, xml_root
@@ -84,6 +85,8 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
     analysis = analyze_app_interface(root)
     if analysis.blockers:
         raise UnsupportedLowering(analysis.blockers[0])
+    if analysis.actions:
+        workflow = _restore_saved_scalar_slots(workflow)
     _check_amp_action_constants(workflow, root, analysis.actions)
     questions = {q.name: q for q in analysis.questions}
     dynamic_names = set(questions) if dynamic_questions is None else set(questions) & set(dynamic_questions)
@@ -188,6 +191,34 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
     prepared.metadata["action_validations"] = [validation.to_dict() for validation in validators]
     prepared.metadata["unused_questions"] = list(analysis.unused_questions)
     return prepared, expressions, specs
+
+
+def _restore_saved_scalar_slots(workflow):
+    """Older Phase 1 IR exposes the raw settings for newer scalar slots."""
+    from alteryx2python.parser.tool_parsers.datetime_parser import parse_datetime_config
+    from alteryx2python.parser.tool_parsers.filter_parser import parse_filter_config
+    from alteryx2python.runtime.executor import workflow_uses_amp
+
+    nodes = []
+    for node in workflow.nodes:
+        raw = node.config.get("raw")
+        config = node.config.get("normalized")
+        if raw is not None and config is not None:
+            if node.tool_type == "DateTime" and "format_choice" not in config:
+                parsed = parse_datetime_config(raw).normalized_config
+                fields = ("format_choice", "custom_format")
+            elif (node.tool_type == "Filter" and config.get("mode", "").strip() == "Simple"
+                  and "simple_operand_path" not in config):
+                amp = workflow_uses_amp(workflow.source_xml)
+                parsed = parse_filter_config(raw, amp=amp).normalized_config
+                fields = ("simple_operand_path", "simple_field", "simple_operator")
+            else:
+                parsed, fields = {}, ()
+            restored = {key: parsed[key] for key in fields if key in parsed}
+            if restored:
+                node = replace(node, config={**node.config, "normalized": {**config, **restored}})
+        nodes.append(node)
+    return replace(workflow, nodes=nodes)
 
 
 def _file_token_bindings(workflow, analysis, action_bindings, answers, dynamic_names):

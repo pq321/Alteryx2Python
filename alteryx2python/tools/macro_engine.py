@@ -68,7 +68,8 @@ def execute_static_macro(
             "Macro path was not preserved in the parsed workflow"
         )
     embedded = (context.runtime_config or {}).get("_embedded_macros", {})
-    path = resolve_macro_path(raw_path, config.get("base_dir", "."), embedded)
+    bindings = (context.runtime_config or {}).get("_embedded_macro_bindings", {})
+    path = resolve_macro_path(raw_path, config.get("base_dir", "."), embedded, bindings=bindings)
     if path is None:
         raise ToolUnavailableError(f"Local macro file is unavailable: {raw_path}")
     stack = list((context.runtime_config or {}).get("macro_stack", []))
@@ -106,6 +107,7 @@ def execute_static_macro(
         )
     parser = XmlWorkflowParser()
     child_workflow = parser.parse_xml(embedded[str(path)], path) if str(path) in embedded else parser.parse(path)
+    child_workflow.metadata["embedded_macro_bindings"] = bindings
     decoded = decode_macro_caller_values(values, child_workflow)
     values = decoded.answers
     output_names = {names.get(node.node_id) or "Output" for node in child_workflow.nodes
@@ -117,7 +119,7 @@ def execute_static_macro(
         if iterative is not None:
             raise ValueError(f"Iterative macro {path.name} requires a MacroOutput feedback boundary")
         if not summarize_macro_effects(child_workflow, embedded, stack=(*stack, str(path))).has_effects:
-            raise ValueError(f"Macro {path.name} has neither a MacroOutput boundary nor side effects")
+            raise ValueError(f"Macro {path.name} has neither a MacroOutput boundary nor side effects or validation")
     runs = []
 
     def once(bound_inputs, answers, *, schema_probe=False):
@@ -208,7 +210,10 @@ def execute_static_macro(
         if not controls:
             raise ToolUnavailableError("Batch macro requires at least one ControlParam")
         if decoded.macro_settings.get("BatchMacroGroupBy"):
-            raise ToolUnavailableError("Batch macro group-by bindings are unsupported")
+            raise ToolUnavailableError(
+                f"Batch macro {path.name} at node #{config.get('node_id', 'unknown')} has unsupported "
+                "BatchMacroGroupBy bindings. Group-to-input partitioning requires verified native behavior."
+            )
         default_control_anchor = controls[0].name if len(controls) == 1 and "Control" not in inputs else "Control"
         control_anchor = config.get("control_anchor", default_control_anchor)
         control_frame = inputs.get(control_anchor)

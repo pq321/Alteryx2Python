@@ -70,7 +70,7 @@ class BindingSourceLinker(SourceLinker):
 
     _EXTRA_HELPERS = {
         "alteryx2python.app_bindings": {
-            "apply_macro_input_field_map", "parse_action_field_list", "select_field_states", "_field_list",
+            "apply_macro_input_field_map", "parse_action_field_list", "parse_text_action_rows", "select_field_states", "_field_list",
         },
         "alteryx2python.generator.action_bindings": {
             "apply_select_field_states", "build_action_field_list", "serialize_action_list", "validate_action",
@@ -135,7 +135,7 @@ def action_configuration(config, root, bindings, names, linker):
     return render(config.get(root), ())
 
 
-def lower_action_tabular(compiler, kind, cfg, frame, bindings, names, *, sort_groups=True):
+def lower_action_tabular(compiler, kind, cfg, frame, bindings, names, *, sort_groups=True, outputs=None):
     """Use the same tabular kernels for runtime-built and statically lowered lists."""
     roots = {binding["path"][0] for binding in bindings}
     linker = compiler.linker
@@ -164,7 +164,9 @@ def lower_action_tabular(compiler, kind, cfg, frame, bindings, names, *, sort_gr
         return [f"fields = {bound('sort_fields')}",
                 f"return {kernel}({frame}, [field['field'] for field in fields], "
                 f"[{ascending}(field.get('order', 'Ascending')) for field in fields], {locale}({bound('sort_locale')}))"]
-    return None
+    from alteryx2python.generator.native_tabular import lower_bound_tabular
+
+    return lower_bound_tabular(compiler, kind, cfg, frame, roots, bound, outputs)
 
 
 def lower_action_sqlite(cfg, bindings, names, linker):
@@ -315,13 +317,29 @@ def _extend_scoped_runner(source, *, native_email):
         raise ValueError("Generated runner is missing its scoped I/O insertion point")
     scope_setup = textwrap.dedent("""
         def scoped_config(section, key, binding):
-            entry = {**config[section][key], **binding}
+            entry = dict(config[section][key])
+            if entry.pop("action_file_format", None) is not None:
+                if __package__:
+                    from .io_utils import apply_table_binding
+                else:
+                    from io_utils import apply_table_binding
+
+                fallback = entry["path"]
+                if selector := entry.pop("action_selector", None):
+                    fallback += "|||" + selector
+                reference = binding.get("_bound_file") or fallback
+                entry = apply_table_binding(
+                    entry, reference, binding["_bound_format"], binding, input_side=section == "inputs",
+                )
+            else:
+                entry.update(binding)
             active = {**config, "runtime": runtime, section: {**config[section], key: entry}}
             if path := entry.pop("_bound_file", None):
                 entry.update(path=path, parameter="_bound_file")
                 entry.pop("parameter_prefix", None)
                 entry.pop("parameter_suffix", None)
                 entry.pop("generated_from_output", None)
+                entry.pop("external_path", None)
                 active["parameters"] = {**parameters, "_bound_file": path}
             if selection := entry.pop("_input_selection", None):
                 for name in ("sheet_name", "defined_name", "usecols", "sheet_list"):
@@ -650,7 +668,8 @@ class _SubgraphEmitter:
         self.macro_configs = macro_configs or {}
         self.uses_scope = is_macro or any(
             node.tool_type in {"MacroSubgraphCall", "MacroLoopCall"}
-            or (node.tool_type in {"DbFileInput", "DbFileOutput"} and self.action_bindings.get(node.node_id))
+            or (node.tool_type in {"DbFileInput", "DbFileOutput", "BlobOutput", "PortfolioComposerRender", "Email"}
+                and self.action_bindings.get(node.node_id))
             for node in self.workflow.nodes
         )
         self.writes_yxdb = any(entry.get("format") == "yxdb" for entry in config_spec.outputs.values())
@@ -967,7 +986,7 @@ class _SubgraphEmitter:
 
         bindings = self.action_bindings.get(node.node_id, ())
         dynamic_body = lower_action_tabular(self, kind, cfg, frame, bindings, param_names,
-                                           sort_groups=not self.amp_engine)
+                                           sort_groups=not self.amp_engine, outputs=outputs)
         if dynamic_body is not None:
             return dynamic_body, imps, self._binding_params(bindings, param_names), [], False, {}
 
@@ -1260,8 +1279,13 @@ class _SubgraphEmitter:
                 saved_fields = as_list(child(saved_select, "SelectFields").get("SelectField"))
                 explicit_renames = tuple(attributes(field)["field"] for field in saved_fields
                                          if {"field", "rename"} <= attributes(field).keys())
+            join_selection = None
+            if any(binding["path"][0] == "select_fields" for binding in bindings):
+                join_selection = action_configuration(cfg, "select_fields", bindings, param_names, self.linker)
+                params_used.update(self._binding_params(bindings, param_names))
             lines = lower_relational(
                 self, kind, cfg, arg_names, join_anchors=outputs, explicit_renames=explicit_renames,
+                join_selection=join_selection,
             )
             return lines, imps, params_used, [], False, {}
 
@@ -1521,11 +1545,19 @@ class _SubgraphEmitter:
             return [f"return {h_dt}({as_of_var} or {cfg.get('now')!r}, {out_fmt!r})"], imps, params_used, [], False, {}
 
         if kind == "BlobInput":
-            if self.amp_engine and cfg.get("native_output") and str(cfg.get("modify_method", "")).casefold() == "none":
+            if not bindings and self.amp_engine and cfg.get("native_output") and str(cfg.get("modify_method", "")).casefold() == "none":
                 return ['raise ValueError("AMP Blob Input does not accept ModifyMethod=None")'], imps, params_used, [], False, {}
             key = f"blob_input_{node.node_id}"
             dispatch = f"macro_scope.run_operation({key!r}, " if self.is_macro else f"operations[{key!r}]("
-            return [f"return {dispatch}{frame if arg_names else 'None'})"], imps, params_used, ["macro_scope" if self.is_macro else "operations"], False, {}
+            args = [frame if arg_names else "None"]
+            if bindings:
+                fields = [
+                    f"{binding['path'][0]!r}: {emit_action_code(binding['expression'], param_names, self.linker)}"
+                    for binding in bindings
+                ]
+                args.extend(["binding={" + ", ".join(fields) + "}", f"amp={self.amp_engine!r}"])
+                params_used.update(self._binding_params(bindings, param_names))
+            return [f"return {dispatch}{', '.join(args)})"], imps, params_used, ["macro_scope" if self.is_macro else "operations"], False, {}
 
         if kind in {"Directory", "DynamicInput", "RunCommand"}:
             if kind == "Directory":
@@ -1573,10 +1605,11 @@ class _SubgraphEmitter:
             if self.delivery_profile not in {delivery_tools.PROFILE, delivery_tools.SMTP_PROFILE}:
                 raise UnsupportedLowering(f"{kind} requires explicit html-draft-v1 or html-smtp-v1 profile")
             if kind == "PortfolioComposerTable":
-                if cfg.get("grouping_fields") or cfg.get("table_mode", "Basic") != "Basic" or cfg.get("show_bar_graph"):
-                    raise UnsupportedLowering("Only an ungrouped Basic HTML table is supported")
+                if cfg.get("table_mode", "Basic") != "Basic" or cfg.get("show_bar_graph"):
+                    raise UnsupportedLowering("Only a Basic HTML table is supported")
                 h_fn = self.linker.function(delivery_tools.report_table)
-                return [f"return {h_fn}({frame}, {cfg.get('table_fields', [])!r}, {cfg.get('show_header') is not False!r})"], imps, params_used, [], False, {}
+                return [f"return {h_fn}({frame}, {cfg.get('table_fields', [])!r}, "
+                        f"{cfg.get('show_header') is not False!r}, {cfg.get('grouping_fields', [])!r})"], imps, params_used, [], False, {}
             if kind == "PortfolioComposerText":
                 if cfg.get("raw_mode") or cfg.get("rich_text_mode") or cfg.get("header_mode"):
                     raise UnsupportedLowering("Rich/dynamic report text needs a verified template")
@@ -2522,11 +2555,19 @@ class _SubgraphEmitter:
         entry = getattr(self.config_spec, section)[key]
         fmt = entry.get("format")
         input_side = section == "inputs"
+        dynamic_format = "action_file_format" in entry
+        if dynamic_format and fmt not in {"csv", "excel"}:
+            raise UnsupportedLowering(f"Unsupported saved format for {node.tool_type} FileFormat Action: {fmt}")
         fields = []
         for binding in bindings:
             path = binding["path"]
             value = emit_action_code(binding["expression"], names, self.linker)
-            if binding["kind"] == "file":
+            if binding["kind"] == "file_format":
+                fields.append(f"'_bound_format': {value}")
+            elif binding["kind"] == "file":
+                if path[0] in {"output_file", "file_name"}:
+                    fields.append(f"'path': str({value})")
+                    continue
                 # Retain the old replay-binding contract for simple root file
                 # parameters; richer expressions and child files resolve here.
                 if not self.is_macro and "parameter" in entry and len(bindings) == 1:
@@ -2541,8 +2582,10 @@ class _SubgraphEmitter:
                 from pathlib import PureWindowsPath
 
                 suffix = PureWindowsPath(str(cfg["file"]).partition("|||")[0]).suffix.lower()
-                fields.extend([f"'_bound_file': {value}", f"'expected_suffix': {suffix!r}"])
-                if input_side and fmt == "excel":
+                fields.append(f"'_bound_file': {value}")
+                if not dynamic_format:
+                    fields.append(f"'expected_suffix': {suffix!r}")
+                if input_side and fmt == "excel" and not dynamic_format:
                     from alteryx2python.tools.dbfileinput import excel_selection_options
 
                     selection = self.linker.function(excel_selection_options)
@@ -2551,27 +2594,39 @@ class _SubgraphEmitter:
                     fields.append(f"'_input_selection': {selection}(str({value}).partition('|||')[2], {options!r}) "
                                   f"if '|||' in str({value}) else None")
             elif binding["kind"] == "option":
+                if path[0] in {"subject", "modify_method", "modify_filename_field", "blob_field"}:
+                    name = "filename_field" if path[0] == "modify_filename_field" else path[0]
+                    fields.append(f"{name!r}: str({value})")
+                    continue
                 option = path[1]
                 boolean = f"str({value}).strip().casefold() in ('true', '1')"
                 if path[0] == "file_attributes" and option in {"RecordLimit", "MaxRecords"}:
-                    fields.append(f"'max_rows': int({value}) if {value} else None")
+                    field = "action_max_rows" if dynamic_format and input_side else "max_rows"
+                    fields.append(f"{field!r}: int({value}) if {value} else None")
                 elif option == "SuppressBlankFile" and not input_side:
                     fields.append(f"'suppress_blank_file': {boolean}")
-                elif option == "PreserveFormat" and fmt == "excel" and not input_side:
-                    fields.append(f"'preserve_format': {boolean}")
+                elif option == "PreserveFormat" and (fmt == "excel" or dynamic_format) and not input_side:
+                    field = "_action_preserve_format" if dynamic_format else "preserve_format"
+                    fields.append(f"{field!r}: {boolean}")
                 elif option in {"HeaderRow", "FirstRowData"}:
                     fields.append(f"'has_header': {'not (' + boolean + ')' if option == 'FirstRowData' else boolean}")
                 elif option == "ImportLine" and input_side:
-                    fields.append(f"'skip_rows': max(int({value} or 1) - 1, 0)")
-                elif option == "Delimeter" and fmt == "csv":
-                    fields.append(f"'delimiter': '\\t' if {value} == r'\\t' else ({value} or ',')")
+                    field = "action_skip_rows" if dynamic_format else "skip_rows"
+                    fields.append(f"{field!r}: max(int({value} or 1) - 1, 0)")
+                elif option == "Delimeter" and (fmt == "csv" or dynamic_format):
+                    field = "_action_delimiter" if dynamic_format else "delimiter"
+                    fields.append(f"{field!r}: '\\t' if {value} == r'\\t' else "
+                                  f"('' if {value} == r'\\0' else ({value} or ','))")
+                elif option == "OutputOption" and dynamic_format and not input_side:
+                    fields.append(f"'_action_output_option': {value}")
                 elif option == "OutputOption" and fmt == "excel" and not input_side:
                     from alteryx2python.tools.dbfileoutput import excel_output_mode
 
                     mode = self.linker.function(excel_output_mode)
                     fields.append(f"'excel_mode': {mode}({{'format_specific_options': {{'OutputOption': {value}}}}})")
-                elif option == "ForceQuotes" and fmt == "csv" and not input_side:
-                    fields.append(f"'quote_mode': str({value}).strip().casefold()")
+                elif option == "ForceQuotes" and (fmt == "csv" or dynamic_format) and not input_side:
+                    field = "_action_quote_mode" if dynamic_format else "quote_mode"
+                    fields.append(f"{field!r}: str({value}).strip().casefold()")
                 else:
                     raise UnsupportedLowering(f"Unsupported dynamic {node.tool_type} option at {binding['native_destination']}")
         return "{" + ", ".join(fields) + "}" if fields else "None"
@@ -2590,8 +2645,11 @@ class _SubgraphEmitter:
             helpers["directory"] = self.linker.function(directory_frame)
         if any(key.startswith("blob_input_") for key in self.config_spec.operations):
             from alteryx2python.generator.native_io import target_read_blob_rows
+            from alteryx2python.tools.blobinput import blob_input_options
 
             helpers["blob_input"] = self.linker.function(target_read_blob_rows)
+            if any("blob_config" in entry for entry in self.config_spec.operations.values()):
+                helpers["blob_input_options"] = self.linker.function(blob_input_options)
         if self.needs_commands or any(key.startswith("command_") for key in self.config_spec.operations):
             self.needs_commands = True
             helpers["command"] = self.linker.function(run_checked_command)
@@ -3138,7 +3196,9 @@ class ModularPackageGenerator:
         if helper_linker.definitions:
             files["helpers.py"] = '"""Specialized pure helper routines."""\n\n' + helper_linker.render() + "\n"
 
-        if any(entry.get("format") == "yxdb" for entry in config_spec.inputs.values()):
+        if (any(entry.get("format") == "yxdb" for entry in config_spec.inputs.values())
+                or any(key.startswith("dynamic_input_") and entry.get("expected_suffix") == ".yxdb"
+                       for key, entry in config_spec.operations.items())):
             from alteryx2python import yxdb_amp
 
             decoder = Path(yxdb_amp.__file__).read_text(encoding="utf-8")

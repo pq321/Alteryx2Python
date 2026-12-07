@@ -1,11 +1,41 @@
 """Ordering constraints for barriers, control containers, and shared files."""
 from __future__ import annotations
 
-from itertools import combinations
+from graphlib import CycleError, TopologicalSorter
+from itertools import combinations, pairwise
 import ntpath
 import re
 
 from alteryx2python.tools.crew_macros import BARRIER_TYPES, ordered_anchors
+
+
+class SchedulingConflictError(ValueError):
+    """A saved DAG cannot satisfy all of its execution-order constraints."""
+
+    code = "inferred_scheduling_conflict"
+
+    def __init__(self, cycle, reasons):
+        self.cycle = tuple(cycle)
+        self.constraints = tuple(
+            (before, after, tuple(sorted(reasons[before, after])))
+            for before, after in pairwise(cycle)
+        )
+        details = "; ".join(
+            f"{before} -> {after} ({', '.join(descriptions)})"
+            for before, after, descriptions in self.constraints
+        )
+        super().__init__(f"Inferred scheduling constraints create a cycle in the saved DAG: {details}")
+
+
+def _dependency_cycle(pairs):
+    graph = TopologicalSorter()
+    for before, after in sorted(pairs):
+        graph.add(after, before)
+    try:
+        graph.prepare()
+    except CycleError as error:
+        return error.args[1]
+    return ()
 
 
 def normalize_static_file_path(value, base_dir=None):
@@ -31,7 +61,7 @@ def _file_accesses(node, cfg):
         return [(cfg.get("output_file"), "overwrite_file")]
     if node.tool_type == "BlobOutput" and str(cfg.get("modify_method") or "").strip().casefold() in {"", "none"}:
         return [(cfg.get("file_name"), "overwrite_file")]
-    if node.tool_type != "DbFileOutput":
+    if node.tool_type != "DbFileOutput" or cfg.get("multi_file"):
         return []
 
     from alteryx2python.tools.dbfileoutput import _file_attribute, _format_option, excel_output_mode
@@ -157,7 +187,12 @@ def container_members(container, by_id, children_by_parent=None):
 
 def scheduling_dependencies(nodes, edges):
     by_id = {node.node_id: node for node in nodes}
-    pairs = {(edge.source_node_id, edge.target_node_id) for edge in edges}
+    saved = {(edge.source_node_id, edge.target_node_id) for edge in edges}
+    inferred = {}
+
+    def require(before, after, reason):
+        inferred.setdefault((before, after), set()).add(reason)
+
     outgoing = {}
     children_by_parent = {}
     for node in nodes:
@@ -169,11 +204,14 @@ def scheduling_dependencies(nodes, edges):
         if node.tool_type != 'ControlContainer':
             continue
         children = container_members(node, by_id, children_by_parent)
-        triggers = [edge.source_node_id for edge in edges if edge.target_node_id == node.node_id and edge.target_anchor == 'Control']
-        pairs.update((trigger, child) for trigger in triggers for child in children)
-        pairs.update((child, node.node_id) for child in children)
+        triggers = [edge for edge in edges if edge.target_node_id == node.node_id and edge.target_anchor == 'Control']
+        for child in children:
+            for trigger in triggers:
+                require(trigger.source_node_id, child,
+                        f"ControlContainer #{node.node_id} waits for {trigger.source_anchor}")
+            require(child, node.node_id, f"ControlContainer #{node.node_id} waits for its child")
     dependency_targets = {}
-    for source, target in pairs:
+    for source, target in saved | inferred.keys():
         dependency_targets.setdefault(source, []).append(target)
 
     def descendants(start):
@@ -202,9 +240,18 @@ def scheduling_dependencies(nodes, edges):
             for index, branch in enumerate(branches):
                 others = set().union(*(branches[:index] + branches[index + 1:]))
                 exclusive = branch - others
-                for next_branch in branches[index + 1:]:
+                for next_index, next_branch in enumerate(branches[index + 1:], start=index + 1):
                     later = next_branch - set().union(*branches[:index + 1])
-                    pairs.update((before, after) for before in exclusive for after in later if before != after)
+                    for before in exclusive:
+                        for after in later - {before}:
+                            require(before, after,
+                                    f"{node.tool_type} #{node.node_id} orders {anchors[index]} before {anchors[next_index]}")
+    pairs = saved | inferred.keys()
+    if pairs != saved and (cycle := _dependency_cycle(pairs)) and not _dependency_cycle(saved):
+        for edge in edges:
+            pair = edge.source_node_id, edge.target_node_id
+            inferred.setdefault(pair, set()).add(f"saved {edge.source_anchor} -> {edge.target_anchor}")
+        raise SchedulingConflictError(cycle, inferred)
     pairs.update(_infer_same_file_dependencies(nodes, edges, pairs))
     return pairs
 

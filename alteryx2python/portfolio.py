@@ -26,10 +26,12 @@ from zlib import error as ZipDecompressionError
 from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
     attach_blocker_xml, blocker_details_markdown, blocker_summary, blocker_summary_markdown,
-    compiler_blocker, deduplicate_blockers, markdown_cell, missing_macro_references, redact_diagnostic_xml,
+    compiler_blocker, deduplicate_blockers, markdown_cell, missing_macro_references, redact_report_values,
     workflow_identity, workflow_label,
 )
-from .generator.macro_sources import portfolio_macro_roots, fingerprint_macro_sources, local_macro_sources
+from .generator.macro_sources import (
+    MACRO_SUFFIXES, MacroResolutionError, fingerprint_macro_sources, local_macro_sources, portfolio_macro_roots,
+)
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
 from .tools.registry import TOOL_REGISTRY
@@ -42,7 +44,7 @@ from .workflow_audit import (
 WORKFLOWS = {".yxmd", ".yxwz"}
 PACKAGES = {".yxzp", ".zip"}
 SOURCES = WORKFLOWS | PACKAGES
-DEFINITIONS = SOURCES | {".yxmc"}
+DEFINITIONS = SOURCES | MACRO_SUFFIXES
 MAX_XML_BYTES = 128 * 1024**2
 _SCAN_XML_BYTES = ContextVar("scan_xml_bytes", default=None)
 _BATCH_XML_BYTES = None
@@ -52,11 +54,12 @@ MAX_PACKAGE_ENTRIES = 10_000
 MAX_DEPTH = 16
 ARCHIVE_ERRORS = (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError)
 PUBLIC_FINDINGS = {
-    "action_replacement_target", "app_configuration_failed", "app_dynamic_input_preflight",
+    "action_replacement_target", "ambiguous_macro", "app_configuration_failed", "app_dynamic_input_preflight",
     "archive_no_workflow", "archive_unreadable", "audit_failed", "compiler_blocked",
     "compiler_preflight_deferred", "contract_audit_unavailable", "database_connection_binding", "delivery_configuration",
     "delivery_profile_required", "dynamic_input_configuration", "effect_only_macro", "event_not_run",
     "expression_contract_boundary", "expression_engine_difference", "expression_needs_review",
+    "inferred_scheduling_conflict",
     "external_path_binding", "input_unreadable", "invalid_workflow", "macro_caller_configuration", "macro_workflow_event",
     "macro_output_configuration", "missing_file_configuration", "no_final_file_output",
     "python_output_conditional", "python_tool", "recursive_macro", "side_effect_delivery",
@@ -81,6 +84,8 @@ def _error(source, code, error, members=(), *, stage):
     finding = {**blocker, "code": code, "detail": blocker["message"], "primary": True}
     return {"source": str(source), "members": list(members), **workflow_identity(source, members),
             "kind": "scan_error",
+            "compilation": {"status": "not_attempted"}, "inventory_status": "unavailable",
+            "native_evidence": "not_evaluated",
             "findings": [finding], "blockers": [finding]}
 
 
@@ -276,8 +281,7 @@ def _cache_archive(path, source, members, directory, budget, inherited=()):
         entries = _archive_definitions(path, members, directory, budget)
     except ARCHIVE_ERRORS as error:
         return [], [_error(source, "archive_unreadable", error, members, stage="archive_extract")]
-    roots = tuple(sorted({directory, *(directory / member.parent for member in entries if member.suffix.lower() == '.yxmc')}))
-    roots = (*roots, *inherited)
+    roots = (directory, *inherited)
     workflows, errors = [], []
     for index, member in enumerate(entries):
         suffix = member.suffix.lower()
@@ -462,6 +466,7 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
             row["findings"].extend(findings)
             row["blockers"] = deduplicate_blockers([*row["blockers"], *findings])
             row["missing_macros"] = missing_macro_references(findings)
+            row["inventory_status"] = "partial"
         return row
 
     dependencies = None
@@ -472,6 +477,9 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
                                    delivery_profile=delivery_profile)
             try:
                 dependencies = fingerprint_macro_sources(workflow)
+            except MacroResolutionError:
+                # The inventory and compiler already report the ambiguous call site.
+                pass
             except Exception as error:
                 blocker = compiler_blocker(error, "macro_resolve", workflow=workflow)
                 audit["inventory"].append({**blocker, "code": "audit_failed", "detail": blocker["message"],
@@ -480,28 +488,38 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
         return {**_error(source, "audit_failed", error, members, stage="inventory"), "patterns": patterns}
 
     _project_macro_patterns(patterns, audit["inventory"])
-    findings = [item for item in audit["inventory"] if item["active"]]
+    findings = [{**item, "origin": "inventory"} for item in audit["inventory"] if item["active"]]
+    saved_findings = [{**item, "origin": "inventory"} for item in audit["inventory"] if item.get("saved_only")]
+    inventory_status = "partial" if any(item["code"] in {"audit_failed", "contract_audit_unavailable"}
+                                       for item in findings) else "complete"
+    phase_two = audit["phase_two"]
     compile_findings = []
-    for issue in audit["phase_two"].get("issues", ()):
-        if issue["category"] == "delivery_policy":
+    for issue in phase_two.get("issues", ()):
+        if issue.get("reason_code") in {"ambiguous_macro", "inferred_scheduling_conflict"}:
+            code = issue["reason_code"]
+        elif issue["category"] == "delivery_policy":
             code = "delivery_profile_required"
         else:
             code = ("action_replacement_target" if "Action replacement token is empty or absent"
                     in issue.get("reason", "") else "compiler_blocked")
-        compile_findings.append({**issue, "code": code, "detail": issue["message"]})
+        compile_findings.append({**issue, "code": code, "detail": issue["message"], "origin": "compiler"})
     candidates = [*compile_findings, *(item for item in findings if item.get("category"))]
     findings.extend(compile_findings)
-    if reason := audit["phase_two"].get("deferred_reason"):
+    if reason := phase_two.get("deferred_reason"):
         findings.append({"code": "compiler_preflight_deferred", "detail": reason})
-    if audit["phase_two"].get("file_outputs") == 0:
+    if phase_two.get("file_outputs") == 0:
         findings.append({"code": "no_final_file_output"})
     primary = next((item for item in candidates if item["category"] != "delivery_policy"), None)
     if primary is not None:
         primary["primary"] = True
     wave = 3 if primary is not None else 2 if findings else 1
-    attach_blocker_xml(findings, data, source=workflow.source_file)
+    attach_blocker_xml([*findings, *saved_findings], data, source=workflow.source_file)
     return {"source": str(source), "members": list(members), "wave": wave, "kind": "workflow",
             "tools": sorted({node.tool_type for node in workflow.nodes}), "findings": findings,
+            "saved_findings": saved_findings, "compilation": {key: value for key, value in phase_two.items()
+                                                            if key != "issues"},
+            "inventory_status": inventory_status, "native_evidence": "not_evaluated",
+            "file_paths": audit["file_paths"],
             "patterns": patterns, "blockers": deduplicate_blockers(candidates), "missing_macros": missing_macro_references(findings),
             "_identity": (path.name.casefold(), hashlib.sha256(data).hexdigest(), dependencies, wave)
             if dependencies is not None else None}
@@ -512,8 +530,7 @@ def _scan_package(path, source, members, work_dir, budget, macro_roots, delivery
         entries = _archive_definitions(path, members, work_dir, budget)
     except (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError) as error:
         return [_error(source, "archive_unreadable", error, members, stage="archive_extract")]
-    roots = (*sorted({work_dir, *(work_dir / member.parent for member in entries if member.suffix.lower() == '.yxmc')}),
-             *macro_roots)
+    roots = (work_dir, *macro_roots)
     rows = []
     for index, member in enumerate(entries):
         suffix = member.suffix.lower()
@@ -606,7 +623,7 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_p
             for name in files:
                 candidate = base / name
                 suffix = candidate.suffix.lower()
-                if macro_dirs is not None and suffix == ".yxmc":
+                if macro_dirs is not None and suffix in MACRO_SUFFIXES:
                     macro_dirs.setdefault(base, None)
                 if (collect_sources and suffix in SOURCES and os.path.normcase(candidate) not in completed
                         and not _linked(candidate)):
@@ -789,6 +806,13 @@ def _portfolio_summary(rows, source_count):
         if identity is not None:
             by_identity[identity] = row
     summary = _aggregate(unique, source_count)
+    scanned = [row for row in unique if row["kind"] in {"workflow", "scan_error"}]
+    summary["coverage"] = {
+        "compilation": dict(sorted(Counter(row.get("compilation", {}).get("status", "unavailable")
+                                           for row in scanned).items())),
+        "inventory": dict(sorted(Counter(row.get("inventory_status", "unavailable") for row in scanned).items())),
+        "native_evidence": dict(sorted(Counter(row.get("native_evidence", "not_evaluated") for row in scanned).items())),
+    }
     summary["blocker_summary"] = blocker_summary(unique)
     summary["pattern_inventory"] = _pattern_inventory(unique)
     macro_counts = Counter(reference for row in unique for reference in row.get("missing_macros", ()))
@@ -799,21 +823,9 @@ def _portfolio_summary(rows, source_count):
 def _scan_with_limit(scan, args, max_xml_bytes):
     token = _SCAN_XML_BYTES.set(max_xml_bytes)
     try:
-        return _redact_report_values(scan(*args))
+        return redact_report_values(scan(*args))
     finally:
         _SCAN_XML_BYTES.reset(token)
-
-
-def _redact_report_values(value):
-    if isinstance(value, dict):
-        return {key: _redact_report_values(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_redact_report_values(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_redact_report_values(item) for item in value)
-    if isinstance(value, str) and "password" in value.casefold():
-        return redact_diagnostic_xml(value)
-    return value
 
 
 def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = None,
@@ -913,6 +925,9 @@ def _write_summary_markdown(path, summary):
              f"- Scan errors {summary['scan_errors']}", "",
              "| Wave | Count |", "| --- | ---: |"]
     lines.extend(f"| {wave} | {count} |" for wave, count in summary["waves"].items())
+    lines.extend(["", "| Coverage | Status | Count |", "| --- | --- | ---: |"])
+    lines.extend(f"| {area} | {status} | {count} |" for area, statuses in summary.get("coverage", {}).items()
+                 for status, count in statuses.items())
     lines.extend(["", "| Gap | Additional candidates | Cumulative candidates |", "| --- | ---: | ---: |"])
     lines.extend(
         f"| {entry['gap']} | {entry['additional_candidates']} | {entry['cumulative_candidates']} |"
@@ -967,7 +982,8 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
         atomic_json(output / filename, payload)
     _write_summary_markdown(output / "portfolio-aggregate-summary.md", summary)
     _write_live_summary(output, summary)
-    lines = ["# Portfolio scan", "", "| Source | Archive member | Wave | Findings |", "| --- | --- | ---: | --- |"]
+    lines = ["# Portfolio scan", "", "| Source | Archive member | Wave | Compilation | Inventory | Findings |",
+             "| --- | --- | ---: | --- | --- | --- |"]
     with (output / "workflows.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(("source", "members", "source_kind", "wave", "kind", "findings",
@@ -983,7 +999,8 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
                 writer.writerow((source, member, occurrence["kind"], wave, row["kind"], codes,
                                  occurrence['archive_name'], occurrence['workflow_name'],
                                  occurrence['local_cached_path'], workflow_label(occurrence)))
-                cells = (source, member, str(wave), codes)
+                cells = (source, member, str(wave), row.get("compilation", {}).get("status", "—"),
+                         row.get("inventory_status", "—"), codes)
                 lines.append("| " + " | ".join(cell.replace("|", r"\|").replace("\n", " ") for cell in cells) + " |")
     (output / "portfolio-scan.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -991,6 +1008,6 @@ def write_portfolio(output, rows, summary, *, exist_ok=False):
 def shareable_summary(summary):
     public = {
         "schema_version", "source_count", "skipped_asset_count", "workflow_count", "scan_errors", "waves",
-        "workflows_by_tool", "affected_by_gap", "unlock_curve",
+        "workflows_by_tool", "affected_by_gap", "unlock_curve", "coverage",
     }
     return {key: value for key, value in summary.items() if key in public}

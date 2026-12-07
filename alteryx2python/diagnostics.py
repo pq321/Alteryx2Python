@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from difflib import get_close_matches
+import json
 from pathlib import Path, PureWindowsPath
 import re
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,8 @@ _COMPILER_STAGES = {
     "_render_loop_macro_module": "lower",
 }
 _STATIC_CATEGORIES = {
+    "ambiguous_macro": ("macro_resolve", "missing_macro"),
+    "inferred_scheduling_conflict": ("ir_optimize", "source_workflow_issue"),
     "external_path_binding": ("config_extract", "external_path_binding"),
     "app_configuration_failed": ("app_prepare", "app_action_or_question"),
     "unsupported_action_mode": ("app_prepare", "app_action_or_question"),
@@ -71,6 +74,14 @@ _STATIC_CATEGORIES = {
 
 
 def _blocker_category(error, message, stage, tool_type, *, recursive):
+    from alteryx2python.expressions.errors import ExpressionError
+    from alteryx2python.generator.python_tool import PythonToolBoundaryError
+    from alteryx2python.generator.source_linker import UnsupportedLowering
+
+    if isinstance(error, PythonToolBoundaryError):
+        return "python_tool"
+    if isinstance(error, ExpressionError):
+        return "expression_or_formula"
     if isinstance(error, ET.ParseError) and stage == "parse":
         return "source_workflow_issue"
     if isinstance(error, (SyntaxError, ImportError, AttributeError, KeyError, NameError, TypeError,
@@ -129,9 +140,7 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         "codepage", "xml ignoreerrors",
     )):
         return "io_format_or_connector"
-    from alteryx2python.expressions.errors import ExpressionError
-
-    if isinstance(error, ExpressionError) or any(term in message for term in (
+    if any(term in message for term in (
         "expression", "formula", "field type", "filter operator", "datetime format",
     )):
         return "expression_or_formula"
@@ -140,13 +149,17 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         "not an executable template", "no deterministic template",
     )):
         return "unsupported_tool"
-    return "unsupported_tool" if isinstance(error, NotImplementedError) else "internal_compiler_error"
+    return "unsupported_tool" if isinstance(error, (UnsupportedLowering, NotImplementedError)) else "internal_compiler_error"
 
 
 def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
     """Capture the failing checkpoint and the deepest package frame while the exception is live."""
     issue = issue or {}
-    message = redact_diagnostic_xml(issue.get("reason") or str(error) or type(error).__name__)
+    code = getattr(error, "code", None)
+    if code in {"ambiguous_macro", "inferred_scheduling_conflict"}:
+        stage, typed_category = _STATIC_CATEGORIES[code]
+        category = category or typed_category
+    message = redact_diagnostic_xml(str(issue.get("reason") or str(error) or type(error).__name__))
     node_id = issue.get("node_id")
     tool_type = issue.get("tool_type")
     location = None
@@ -157,6 +170,7 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
     visited_macros = []
     macro_reference = None
     recursive = False
+    event_origin = {}
     traceback = error.__traceback__
     while traceback is not None:
         frame = traceback.tb_frame
@@ -166,6 +180,12 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
             name = frame.f_code.co_name
             location = f"alteryx2python/{module}:{traceback.tb_lineno}"
             context = frame.f_locals
+            if module in {"generator/config_extractor.py", "generator/readable.py", "workflow_events.py"}:
+                event = context.get("ev", context.get("event"))
+                if isinstance(event, dict) and (event_id := event.get("id")) is not None:
+                    event_origin = {"source_kind": "workflow_event", "event_id": str(event_id),
+                                    "event_kind": event.get("kind", "command"), "when": event.get("when"),
+                                    "xml_ref": ("Event", int(event_id))}
             stage = _STAGE_MODULES.get(module, stage)
             if module == "generator/package_compiler.py":
                 stage = _COMPILER_STAGES.get(name, stage)
@@ -239,6 +259,22 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         "macro_chain": chain,
         "location": location,
     }
+    for key in ("reason_code", "api", "script_line"):
+        if (value := getattr(error, key, None)) is not None:
+            blocker[key] = value
+    if code in {"ambiguous_macro", "inferred_scheduling_conflict"}:
+        blocker["reason_code"] = code
+        for key in ("cycle", "constraints", "reference", "candidates"):
+            if (value := getattr(error, key, None)) is not None:
+                blocker[key] = list(map(str, value)) if key == "candidates" else value
+    if event_origin:
+        blocker.update(event_origin, node_id=None, tool_type="Email" if event_origin["event_kind"] == "email" else None)
+    elif node is not None:
+        blocker["source_kind"] = "canvas_tool"
+        if node.metadata.get("macro_source"):
+            blocker["source"] = node.metadata["macro_source"]
+        elif workflow is not None and not chain:
+            blocker["source"] = workflow.source_file
     if macro_reference:
         blocker["reference"] = str(macro_reference)
     if action is not None and workflow is not None and workflow.source_xml:
@@ -264,7 +300,7 @@ def inventory_finding(item):
     if not detail and code == 'unsupported_file_format':
         detail = f"Unsupported {item['tool_type']} FileFormat: {item['value']}"
     if not detail:
-        subject = (item.get("reference") or ", ".join(item.get("functions", ()))
+        subject = (item.get("reference") or ", ".join(item.get("functions") or ())
                    or item.get("field") or item.get("mode") or item.get("tool_type"))
         detail = code.replace("_", " ").capitalize()
         if subject:
@@ -291,7 +327,7 @@ def additional_blockers(primary, findings):
 
 
 def _normalized_reason(blocker):
-    message = blocker["message"].strip()
+    message = str(blocker.get("message") or blocker.get("detail") or "").strip()
     if blocker["category"] == "internal_compiler_error":
         return blocker.get("error_type") or message
     category = blocker["category"]
@@ -327,9 +363,9 @@ def _blocker_key(blocker):
 
 def _blocker_site(blocker):
     reference = blocker.get("xml_ref")
-    chain = tuple(PureWindowsPath(path).name.casefold() for path in blocker.get("macro_chain", ()))
+    chain = tuple(PureWindowsPath(path).name.casefold() for path in blocker.get("macro_chain") or ())
     node = tuple(reference) if reference else blocker.get("node_id")
-    return chain, tuple(blocker.get("macro_call_path", ())), node
+    return chain, tuple(blocker.get("macro_call_path") or ()), node
 
 
 def _evidence_rank(item):
@@ -355,7 +391,7 @@ def deduplicate_blockers(blockers):
             continue
         key = _blocker_key(item)
         if key[0] == "internal_compiler_error":
-            key = (*key, item["message"])
+            key = (*key, item.get("message"))
         sites = by_key.setdefault(key, {})
         site = _blocker_site(item)
         sites[site] = _merge_blockers(sites[site], item) if site in sites else item
@@ -402,6 +438,36 @@ _XML_MARKUP = re.compile(
     re.S,
 )
 _XML_ATTRIBUTE = re.compile(r"""(\s+([\w.:-]+)\s*=\s*)(["'])(.*?)\3""", re.S)
+_REDACTED = "[REDACTED]"
+_SECRET_KEYS = {
+    "password", "passwd", "pwd", "smtppassword", "emailpassword", "encryptedpassword", "smtpauthpassword",
+    "dbpassword", "connectionpassword", "token", "authtoken", "accesstoken", "refreshtoken", "idtoken",
+    "bearertoken", "oauthtoken", "sessiontoken", "securitytoken", "apikey", "xapikey", "secret",
+    "secretkey", "clientsecret", "consumersecret", "accesskey", "accesskeyid", "secretaccesskey",
+    "credential", "credentials", "connectioncredential", "privatekey", "authorization", "proxyauthorization",
+    "cookie", "setcookie", "sessioncookie", "sessionid",
+}
+_XML_DOUBLE_QUOTE = r"(?:&quot;|&#0*34;|&#x0*22;)"
+_XML_SINGLE_QUOTE = r"(?:&apos;|&#0*39;|&#x0*27;)"
+_QUOTED_VALUE = (
+    rf"""{_XML_DOUBLE_QUOTE}[^\r\n]*?{_XML_DOUBLE_QUOTE}|"""
+    rf"""{_XML_SINGLE_QUOTE}[^\r\n]*?{_XML_SINGLE_QUOTE}|"[^"\r\n]*"|'[^'\r\n]*'"""
+)
+_SECRET_ASSIGNMENT = re.compile(
+    r"""(?P<prefix>(?:^|[\s?;&]|&amp;)(?:--)?(?P<key>[\w-]+)(?:=|:[ \t]+))"""
+    rf"""(?:{_QUOTED_VALUE}|\{{[^{{}}]*\}}|[^;\s&#<>"']+)""", re.M,
+)
+_SECRET_FLAG = re.compile(
+    r"""(?P<prefix>(?:^|\s)--(?P<key>[a-z][\w-]*)[ \t]+)"""
+    rf"""(?:{_QUOTED_VALUE}|[^\s<>"']+)""", re.I,
+)
+_SECRET_HEADER = re.compile(
+    r"(?P<prefix>\b(?:authorization|proxy-authorization|set-cookie|cookie):[ \t]*)[^\r\n<>]+", re.I,
+)
+_URL_USERINFO = re.compile(r"(?P<protocol>\b[a-z][a-z0-9+.-]*://)[^/\s@<>]+:[^/\s@<>]+@", re.I)
+_JSON_STRING = re.compile(r'"(?:[^"\\\x00-\x1f]|\\.)*"')
+_JSON_PROPERTY_SEPARATOR = re.compile(r"\s*:\s*")
+_JSON_DECODER = json.JSONDecoder()
 
 
 def is_delivery_profile_requirement(message):
@@ -412,24 +478,57 @@ def is_delivery_profile_requirement(message):
     ))
 
 
-def redact_diagnostic_xml(text):
-    """Redact saved Email credentials without reserializing diagnostic XML."""
-    from alteryx2python.parser.tool_parsers.email_parser import is_email_password_key
+def _diagnostic_secret_key(name):
+    local = str(name).rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    return re.sub(r"[^a-z0-9]", "", local.casefold()) in _SECRET_KEYS
 
-    if "password" not in text.casefold():
-        return text
 
-    def redact_attribute(match):
-        if is_email_password_key(match[2]) or (credential and match[2].casefold() == "value"):
-            return f"{match[1]}{match[3]}[REDACTED]{match[3]}"
+def _redact_json_credentials(text):
+    parts, cursor = [], 0
+    for name in _JSON_STRING.finditer(text):
+        if name.start() < cursor:
+            continue
+        separator = _JSON_PROPERTY_SEPARATOR.match(text, name.end())
+        if separator is None:
+            continue
+        try:
+            if not _diagnostic_secret_key(_JSON_DECODER.decode(name[0])):
+                continue
+            _, end = _JSON_DECODER.raw_decode(text, separator.end())
+        except (ValueError, RecursionError):
+            continue
+        parts.extend((text[cursor:separator.end()], json.dumps(_REDACTED)))
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _redact_inline_credentials(text, *, attribute=False):
+    def assignment(match):
+        # Within XML attributes, only redact values structured as a connection string or query.
+        key = match["key"]
+        delimiter = match["prefix"][0]
+        if attribute and match.start() != 0 and delimiter not in "?;&" and not match["prefix"].lstrip().startswith("--"):
+            return match[0]
+        if _diagnostic_secret_key(key) or (delimiter in "?&" and key.casefold() in {"sig", "signature"}):
+            return match["prefix"] + _REDACTED
         return match[0]
+
+    text = _redact_json_credentials(text) if '"' in text and ":" in text else text
+    text = _SECRET_HEADER.sub(lambda match: match["prefix"] + _REDACTED, text)
+    text = _URL_USERINFO.sub(lambda match: match["protocol"] + _REDACTED + "@", text)
+    return _SECRET_FLAG.sub(assignment, _SECRET_ASSIGNMENT.sub(assignment, text))
+
+
+def redact_diagnostic_xml(text):
+    """Remove structurally identified credentials while preserving readable source snippets."""
+    if "--" not in text and not any(character in text for character in "<=:"):
+        return text
 
     parts, cursor = [], 0
     hidden_tag, depth = None, 0
     for markup in _XML_MARKUP.finditer(text):
         tag = markup["tag"]
-        if tag is None:  # Comments, CDATA and processing instructions are not credentials.
-            continue
         if hidden_tag is not None:
             if tag == hidden_tag:
                 if markup["close"]:
@@ -440,19 +539,56 @@ def redact_diagnostic_xml(text):
                 elif not markup[0].endswith("/>"):
                     depth += 1
             continue
-        if markup["close"]:
+        parts.append(_redact_inline_credentials(text[cursor:markup.start()]))
+        cursor = markup.end()
+        if markup[0].startswith("<![CDATA["):
+            parts.extend(("<![CDATA[", _redact_inline_credentials(markup[0][9:-3]), "]]>"))
             continue
-        credential = is_email_password_key(tag)
-        rewritten = _XML_ATTRIBUTE.sub(redact_attribute, markup[0])
-        if credential or rewritten != markup[0]:
-            parts.extend((text[cursor:markup.start()], rewritten))
-            cursor = markup.end()
+        if tag is None or markup["close"]:
+            parts.append(_redact_inline_credentials(markup[0]))
+            continue
+        attributes = list(_XML_ATTRIBUTE.finditer(markup[0]))
+        credential = _diagnostic_secret_key(tag) or any(
+            match[2].casefold() in {"name", "key", "header"} and _diagnostic_secret_key(match[4])
+            for match in attributes
+        )
+
+        def redact_attribute(match):
+            name, value = match[2], match[4]
+            hidden = _diagnostic_secret_key(name) or credential and name.casefold() in {"value", "text", "content", "data"}
+            rewritten = _REDACTED if hidden else _redact_inline_credentials(value, attribute=True)
+            return f"{match[1]}{match[3]}{rewritten}{match[3]}"
+
+        parts.append(_XML_ATTRIBUTE.sub(redact_attribute, markup[0]) if attributes else markup[0])
         if credential and not markup[0].endswith("/>"):
-            parts.append("[REDACTED]")
+            parts.append(_REDACTED)
             hidden_tag, depth = tag, 1
     if hidden_tag is None:
-        parts.append(text[cursor:])
+        parts.append(_redact_inline_credentials(text[cursor:]))
     return "".join(parts)
+
+
+def redact_report_values(value):
+    """Sanitize report structures before they reach checkpoints or renderers."""
+    if isinstance(value, dict):
+        named_secret = any(_diagnostic_secret_key(item) for key, item in value.items()
+                           if str(key).casefold() in {"field", "key", "name", "header"})
+        secret = next((item for key, item in value.items() if str(key).casefold() == "value"), None) if named_secret else None
+        result = {}
+        for key, item in value.items():
+            name = str(key).casefold()
+            if _diagnostic_secret_key(key) or named_secret and name in {"value", "text", "content", "data"}:
+                result[key] = _REDACTED
+            else:
+                if isinstance(secret, str) and secret and isinstance(item, str) and name in {"detail", "message", "reason"}:
+                    item = item.replace(secret, _REDACTED)
+                result[key] = redact_report_values(item)
+        return result
+    if isinstance(value, list):
+        return [redact_report_values(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_report_values(item) for item in value)
+    return redact_diagnostic_xml(value) if isinstance(value, str) else value
 
 
 def attach_blocker_xml(items, xml, *, source=None):
@@ -553,7 +689,9 @@ def blocker_summary(entries):
                     **workflow_identity(entry['source'], entry['members'], entry.get('local_cached_path')),
                     'label': workflow_label(entry), 'source': entry['source'],
                     'definition_source': blocker.get('source'),
-                    **{key: blocker.get(key) for key in ('node_id', 'tool_type', 'message', 'xml_snippet')},
+                    **{key: blocker.get(key) for key in ('node_id', 'tool_type', 'message', 'xml_snippet',
+                        'source_kind', 'event_id', 'event_kind', 'when', 'macro_chain', 'macro_call_path',
+                        'reason_code', 'api', 'script_line', 'cycle', 'constraints', 'candidates')},
                 })
 
     def ranked(groups):
@@ -620,6 +758,10 @@ def blocker_details_markdown(summary):
                              'node_id', 'tool_type']
             if item['definition_source'] and item['definition_source'] != (item['local_cached_path'] or item['source']):
                 evidence_keys.append('definition_source')
+            evidence_keys.extend(key for key in (
+                'source_kind', 'event_id', 'event_kind', 'when', 'macro_chain', 'macro_call_path',
+                'reason_code', 'api', 'script_line', 'cycle', 'constraints', 'candidates',
+            ) if item.get(key) is not None and item[key] != [])
             lines.extend(f'- {key} `{item[key] or "—"}`' for key in evidence_keys)
             lines.extend(['', *fenced(item['message'])])
             if item['xml_snippet']:

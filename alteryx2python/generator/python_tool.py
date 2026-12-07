@@ -59,6 +59,14 @@ class PythonOutputPorts:
     diagnostics: tuple[str, ...]
 
 
+class PythonToolBoundaryError(UnsupportedLowering):
+    def __init__(self, message, reason_code, *, api=None, script_line=None):
+        super().__init__(message)
+        self.reason_code = reason_code
+        self.api = api
+        self.script_line = script_line
+
+
 def saved_python_script(config):
     script = config.get('production_mode_script', '')
     if script and str(script).strip():
@@ -169,17 +177,26 @@ def inspect_python_output_ports(script: str) -> PythonOutputPorts:
     return ports
 
 
-def lower_python_script(script, inputs, constants=None, linker=None, *, connected_anchors: Iterable[str] = ()):
+def lower_python_script(script, inputs, constants=None, linker=None, *, connected_anchors: Iterable[str] = (),
+                        audit_errors: list[PythonToolBoundaryError] | None = None):
     """Return native statements and canonical anchors; never execute the script here."""
     tree = _parse_python_script(script)
     aliases, packages, bindings = _python_names(tree)
     ports, write_statements = _inspect_python_writes(tree, aliases, bindings)
-    if ports.diagnostics:
+    if ports.diagnostics and audit_errors is None:
         raise UnsupportedLowering('; '.join(ports.diagnostics))
     connected_anchors = tuple(connected_anchors)
     matches = matching_python_output_anchors(ports.written_ports | ports.conditional_written_ports, connected_anchors)
     if missing := set(connected_anchors).difference(matches):
-        raise UnsupportedLowering('Python Tool does not write connected output anchor: ' + ', '.join(sorted(missing)))
+        raise PythonToolBoundaryError(
+            'Python Tool does not write connected output anchor: ' + ', '.join(sorted(missing)),
+            'missing_output_anchor',
+        )
+    package_aliases = {
+        name.asname or name.name
+        for item in ast.walk(tree) if isinstance(item, ast.ImportFrom) and item.module == 'ayx'
+        for name in item.names if name.name == 'Package'
+    }
 
     reserved = set(bindings) | {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)}
 
@@ -271,17 +288,37 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
             return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Call(func=ast.Attribute(value=value, attr='copy', ctx=ast.Load()), args=[], keywords=[]))
 
         def visit_Call(self, node):
+            try:
+                return self.lower_call(node)
+            except PythonToolBoundaryError as error:
+                if audit_errors is None:
+                    raise
+                audit_errors.append(error)
+                # Continue visiting the original arguments and later calls.
+                return self.generic_visit(node)
+
+        def lower_call(self, node):
             nonlocal logging
             method = self.api(node)
             if method is None:
+                if _boundary_method(node, package_aliases) == 'installPackages':
+                    raise PythonToolBoundaryError(
+                        'Python Tool Package.installPackages requires a declared package environment',
+                        'package_setup', api='Package.installPackages', script_line=node.lineno,
+                    )
                 return self.generic_visit(node)
+            if method == 'write' and audit_errors is not None:
+                # Port diagnostics already describe this invalid write.
+                return self.generic_visit(node)
+            api = f'Alteryx.{method}'
             if method in {'read', 'readMetadata'} and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and not node.keywords:
                 anchor = str(node.args[0].value)
                 if anchor not in inputs and anchor.startswith('#'):
                     number = anchor[1:]
                     anchor = number if number in inputs else 'Input' if number == '1' else 'Input' + number
                 if anchor not in inputs:
-                    raise UnsupportedLowering(f'Python Tool input is not connected: {anchor}')
+                    raise PythonToolBoundaryError(f'Python Tool input is not connected: {anchor}', 'missing_input_anchor',
+                                                  api=api, script_line=node.lineno)
                 value = ast.parse(captured_inputs[anchor] + '.copy()', mode='eval').body
                 if method == 'readMetadata':
                     value = ast.Call(func=ast.Name(id=metadata_helper('dataframe_metadata'), ctx=ast.Load()), args=[value], keywords=[])
@@ -297,7 +334,8 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
             if method == 'getWorkflowConstant' and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and not node.keywords:
                 name = node.args[0].value
                 if name not in (constants or {}):
-                    raise UnsupportedLowering(f'Python Tool constant is unresolved: {name}')
+                    raise PythonToolBoundaryError(f'Python Tool constant is unresolved: {name}', 'missing_constant',
+                                                  api=api, script_line=node.lineno)
                 return ast.parse(repr(constants[name]), mode='eval').body
             if method == 'write_to_debug':
                 if logging is None:
@@ -305,11 +343,16 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                 target = ast.parse(f'{logging}.getLogger("workflow.python").debug', mode='eval').body
                 return ast.Call(func=target, args=[self.visit(arg) for arg in node.args],
                                 keywords=[self.visit(keyword) for keyword in node.keywords])
-            raise UnsupportedLowering(f'Python Tool API requires a native mapping: Alteryx.{method}')
+            if method in {'read', 'readMetadata', 'getWorkflowConstants', 'getWorkflowConstantNames',
+                          'getIncomingConnectionNames', 'getIncomingAnchorNames', 'getWorkflowConstant'}:
+                raise PythonToolBoundaryError(f'Python Tool API call has an unsupported signature: {api}',
+                                              'unsupported_api_signature', api=api, script_line=node.lineno)
+            raise PythonToolBoundaryError(f'Python Tool API requires a native mapping: {api}',
+                                          'unsupported_api', api=api, script_line=node.lineno)
 
     tree = Boundaries().visit(tree)
     residual = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id in aliases | packages}
-    if residual:
+    if residual and not audit_errors:
         raise UnsupportedLowering('Unmapped Python Tool vendor API: ' + ', '.join(sorted(residual)))
     anchors = tuple(canonical_python_output_anchor(port) for port in output_ports)
     prefix = [ast.Import(names=[ast.alias(name='pandas', asname=pandas)])]

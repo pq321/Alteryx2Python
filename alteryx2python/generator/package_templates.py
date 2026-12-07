@@ -41,7 +41,7 @@ def render_io_adapters() -> dict[str, str]:
                 def read_table(self, section: str, key: str, label: str) -> DataFrame: ...
                 def write_table(self, frame: DataFrame, key: str, label: str) -> str: ...
                 def list_files(self, key: str) -> DataFrame: ...
-                def read_blob(self, key: str, frame: DataFrame | None) -> DataFrame: ...
+                def read_blob(self, key: str, frame: DataFrame | None, **binding) -> DataFrame: ...
                 def run_operation(self, key: str, *args, **kwargs): ...
             ''').lstrip(),
         "adapters/local_fs.py": textwrap.dedent('''
@@ -56,8 +56,8 @@ def render_io_adapters() -> dict[str, str]:
                 def list_files(self, key):
                     return self.run_operation(key)
 
-                def read_blob(self, key, frame):
-                    return self.run_operation(key, frame)
+                def read_blob(self, key, frame, **binding):
+                    return self.run_operation(key, frame, **binding)
 
                 def run_operation(self, key, *args, **kwargs):
                     return self.operations[key](*args, **kwargs)
@@ -144,8 +144,8 @@ def render_io_adapters() -> dict[str, str]:
                 def list_files(self, key):
                     return self.run_operation(key)
 
-                def read_blob(self, key, frame):
-                    return self.run_operation(key, frame)
+                def read_blob(self, key, frame, **binding):
+                    return self.run_operation(key, frame, **binding)
 
                 def run_operation(self, key, *args, **kwargs):
                     operation = self._operations.get(key)
@@ -326,6 +326,10 @@ def render_runner_py(
         relative.append(f"from .io_utils import {', '.join(io_helpers)}")
     if "render_xlsx" in operation_helpers:
         relative.append("from .io_utils import resolve_output_path")
+    dynamic_yxdb = any(key.startswith("dynamic_input_") and entry.get("expected_suffix") == ".yxdb"
+                       for key, entry in spec.operations.items())
+    if dynamic_yxdb:
+        relative.append("from ._yxdb_amp import read_amp_yxdb_if_present")
     if operation_helpers:
         relative.append(f"from .helpers import {', '.join(dict.fromkeys(operation_helpers.values()))}")
     imports.extend(["if __package__:", *[f"    {line}" for line in relative], "else:"])
@@ -339,6 +343,7 @@ def render_runner_py(
                 return {operation_helpers['directory']}(directory, entry["file_spec"], entry["include_subdirs"])
         """).strip())
     if "dynamic" in operation_helpers:
+        amp_reader = "amp_yxdb_reader=read_amp_yxdb_if_present," if dynamic_yxdb else ""
         blocks.append(textwrap.dedent(f"""
             def _read_dynamic(entry, input_dir, parameters, frame, field, *, runtime=None):
                 template = parameters.get(entry.get("parameter"), entry["template"])
@@ -360,6 +365,7 @@ def render_runner_py(
                     schema_reference=entry.get("schema_reference"),
                     filename_mode=entry.get("filename_mode", "none"),
                     fallback_to_input_dir=bool((runtime or {{}}).get("fallback_to_input_dir")),
+                    {amp_reader}
                 )
         """).strip())
     if "file_exists" in operation_helpers:
@@ -372,10 +378,21 @@ def render_runner_py(
                 return {operation_helpers['file_exists']}(value)
         """).strip())
     if "blob_input" in operation_helpers:
+        bound_blob_options = ""
+        if normalize := operation_helpers.get("blob_input_options"):
+            bound_blob_options = f"""
+                if "blob_config" in entry:
+                    blob_config = {{**entry["blob_config"], **(binding or {{}})}}
+                    if amp and blob_config.get("native_output") and str(blob_config.get("modify_method", "")).casefold() == "none":
+                        raise ValueError("AMP Blob Input does not accept ModifyMethod=None")
+                    options = {normalize}(blob_config)
+            """
         blocks.append(textwrap.dedent(f"""
-            def _read_blob(entry, input_dir, frame, *, runtime=None):
+            def _read_blob(entry, input_dir, frame, *, runtime=None, binding=None, amp=False):
+                options = entry.get("options", ())
+                {bound_blob_options.strip()}
                 return {operation_helpers['blob_input']}(
-                    frame, input_dir, *entry["options"],
+                    frame, input_dir, *options,
                     fallback_to_input_dir=bool((runtime or {{}}).get("fallback_to_input_dir")),
                 )
         """).strip())
@@ -1146,22 +1163,25 @@ def render_io_utils_py(
         ).strip()
     )
 
+    dynamic_in = any("action_file_format" in entry for entry in spec.inputs.values())
+    dynamic_out = any("action_file_format" in entry for entry in spec.outputs.values())
+    multi_file_out = any("multi_file_field" in entry for entry in spec.outputs.values())
     has_yxdb_in = any(entry.get("format") == "yxdb" for entry in spec.inputs.values())
-    has_excel_in = needs_excel_in or any(entry.get("format") == "excel" for entry in spec.inputs.values())
-    has_csv_in = any(entry.get("format", "csv") == "csv" for entry in spec.inputs.values())
+    has_excel_in = dynamic_in or needs_excel_in or any(entry.get("format") == "excel" for entry in spec.inputs.values())
+    has_csv_in = dynamic_in or any(entry.get("format", "csv") == "csv" for entry in spec.inputs.values())
     has_parquet_in = any(entry.get("format") == "parquet" for entry in spec.inputs.values())
     has_json_in = any(entry.get("format") == "json" for entry in spec.inputs.values())
     has_xml_in = any(entry.get("format") == "xml" for entry in spec.inputs.values())
     has_flat_in = any(entry.get("format") == "flat" for entry in spec.inputs.values())
     has_structured_out = any(entry.get("format") in {"json", "parquet"} for entry in spec.outputs.values())
-    has_excel_out = needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
-    has_csv_out = any(
+    has_excel_out = dynamic_out or needs_excel_out or any(entry.get("format") == "excel" for entry in spec.outputs.values())
+    has_csv_out = dynamic_out or any(
         entry.get("format", "csv") == "csv"
         for entry in spec.outputs.values()
     )
 
     io_linker = SourceLinker()
-    from alteryx2python.generator.native_io import read_json_table, read_xml_table
+    from alteryx2python.generator.native_io import effective_table_binding, read_json_table, read_xml_table
     from alteryx2python.tools.dbfileinput import read_csv_text_table, read_excel_table, read_input_files
     from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
     from alteryx2python.tools.table_files import read_structured_file, write_structured_file
@@ -1172,7 +1192,11 @@ def render_io_utils_py(
     write_blob = io_linker.function(write_blob_rows) if any(
         entry.get("format") == "blob" for entry in spec.outputs.values()
     ) else None
-    blob_destination = io_linker.function(blob_output_destination) if write_blob else None
+    if write_blob:
+        from alteryx2python.tools.bloboutput import blob_output_options
+
+        blob_destination = io_linker.function(blob_output_destination)
+        blob_options = io_linker.function(blob_output_options)
     yxdb_writer = io_linker.function(write_yxdb_table) if any(
         entry.get("format") == "yxdb" for entry in spec.outputs.values()
     ) else None
@@ -1238,8 +1262,18 @@ def render_io_utils_py(
 
         excel_writer = io_linker.function(write_xlsx)
         output_selection = io_linker.function(excel_output_selection)
+    if dynamic_in or dynamic_out:
+        table_binding = io_linker.function(effective_table_binding)
+    if multi_file_out:
+        from alteryx2python.tools.dbfileoutput import multi_file_partitions, validate_multi_file_paths
+
+        output_selection = io_linker.function(excel_output_selection)
+        partitions = io_linker.function(multi_file_partitions)
+        validate_paths = io_linker.function(validate_multi_file_paths)
     if io_linker.definitions:
         sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
+    if dynamic_in or dynamic_out:
+        sections.append(f"apply_table_binding = {table_binding}")
 
     if email_event:
         sections.append(f"_deliver_email_message = {email_event}")
@@ -1324,7 +1358,7 @@ def render_io_utils_py(
             f'df = {csv_reader}(\n'
             '    path, encoding=entry.get("encoding") or None, delimiter=entry.get("delimiter", ","),\n'
             '    header=header, skiprows=skiprows, nrows=nrows,\n'
-            '    field_length=entry["field_length"] if fmt == "csv" else None,\n'
+            '    field_length=entry.get("field_length", 254) if fmt == "csv" else None,\n'
             '    **{key: entry[key] for key in ("quoting", "quotechar", "on_bad_lines", "quote_record_break") if key in entry},\n'
             ')'
         )
@@ -1508,8 +1542,13 @@ def render_io_utils_py(
                     output_dir, runtime.get("use_workflow_output_paths"),
                     capture_root=entry.get("capture_output_root"), capture_dir=runtime.get("capture_output_dir"),
                 )
-                paths = {write_blob}(out_df, input_dir, entry["blob_field"], entry["path"],
-                                     entry["modify_method"], entry["filename_field"], output_root=root,
+                options = {blob_options}({{
+                    "file_name": entry["path"],
+                    "blob_field": entry["blob_field"],
+                    "modify_method": entry["modify_method"],
+                    "modify_filename_field": entry["filename_field"],
+                }})
+                paths = {write_blob}(out_df, input_dir, *options, output_root=root,
                                      preserve_subdirs=preserve_subdirs)
                 return paths[-1] if paths else output_dir
         """).strip(), "    ")
@@ -1608,6 +1647,28 @@ def render_io_utils_py(
         )
     else:
         writer_code += '\n\n    raise ValueError(f"Unsupported output format: {fmt}")'
+    if multi_file_out:
+        writer_code += "\n\n\n" + textwrap.dedent(f'''
+            def _write_multi_file(frame, config, entry, key, audit, tool_label, started):
+                excel = entry["format"] == "excel"
+                planned = []
+                for name, selector, rows in {partitions}(
+                    frame, entry["multi_file_template"], entry["multi_file_field"],
+                    entry["multi_file_mode"], entry["keep_file_field"], entry.get("expected_suffix", ".csv"),
+                    excel=excel,
+                ):
+                    target = {{**entry, "path": name}}
+                    if excel:
+                        target["sheet_name"], target["cell_range"] = {output_selection}(selector)
+                    planned.append((resolve_output_path(config, target), target, rows))
+                {validate_paths}(path for path, _, _ in planned)
+                written = None
+                for _, target, rows in planned:
+                    written = _write_output_impl(rows, config, target)
+                    if audit is not None:
+                        audit.record_io("output", key, tool_label, rows, written, (time.perf_counter() - started) * 1000.0)
+                return written
+        ''').strip()
     writer_code += "\n\n\n" + textwrap.dedent(
         '''
         def write_output_table(
@@ -1625,6 +1686,7 @@ def render_io_utils_py(
             out_df = __PREPARE_OUTPUT__(df, entry.get("max_rows"), entry.get("suppress_blank_file"))
             if out_df is None:
                 return None
+        __MULTI_FILE_DISPATCH__
             written_path = _write_output_impl(out_df, config, entry)
             if audit is not None:
                 audit.record_io("output", key, tool_label, out_df, written_path, (time.perf_counter() - t0) * 1000.0)
@@ -1637,6 +1699,10 @@ def render_io_utils_py(
         '        if audit is not None and path is not None:\n'
         '            audit.record_io("output", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)\n'
         '        return path' if needs_email else "",
+    ).replace(
+        "__MULTI_FILE_DISPATCH__",
+        '    if "multi_file_field" in entry:\n'
+        '        return _write_multi_file(out_df, config, entry, key, audit, tool_label, t0)' if multi_file_out else "",
     )
     sections.append(writer_code)
 

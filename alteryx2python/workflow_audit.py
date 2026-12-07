@@ -14,19 +14,19 @@ from xml.etree import ElementTree as ET
 from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, decode_macro_caller_values
 from alteryx2python.audit_contracts import contract_root, expression_contract_issue, node_contract_issues
 from alteryx2python.diagnostics import (
-    attach_blocker_xml, compiler_blocker, inventory_finding, is_delivery_profile_requirement,
+    attach_blocker_xml, compiler_blocker, inventory_finding, is_delivery_profile_requirement, redact_report_values,
 )
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.expressions.parser import SUPPORTED_FUNCTIONS, parse_expression
 from alteryx2python.expressions.lexer import KEYWORDS, tokenize
-from alteryx2python.generator.macro_sources import resolve_macro_path
+from alteryx2python.generator.macro_sources import MacroResolutionError, resolve_macro_path
 from alteryx2python.input_bindings import portable_staging_bindings
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import (
     INTERFACE, _value, bind_answers, prepare_workflow,
 )
 from alteryx2python.runtime.context import WorkflowContext
-from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
+from alteryx2python.runtime.scheduling import SchedulingConflictError, container_guards, detour_exclusions
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 
@@ -103,20 +103,24 @@ def _event_checks(source_xml, *, validate_delivery=False, delivery_profile=None)
     isolated = ET.SubElement(ET.SubElement(probe, 'Properties'), 'Events')
     enabled = events.find('Enabled')
     for index, event in enumerate(events.findall('Event')):
+        origin = {'source_kind': 'workflow_event', 'event_id': str(index), 'xml_ref': ('Event', index)}
         isolated[:] = [deepcopy(enabled), deepcopy(event)] if enabled is not None else [deepcopy(event)]
         try:
             parsed = workflow_events(ET.tostring(probe, encoding='unicode'))
         except (ValueError, NotImplementedError) as error:
-            yield {'code': 'unsupported_workflow_event', 'event_id': str(index), 'message': str(error)}
+            message = re.sub(r'(?i)(\bworkflow event )0\b', rf'\g<1>{index}', str(error))
+            yield {**origin, 'code': 'unsupported_workflow_event', 'message': message}
         else:
             if parsed:
                 event = parsed[0]
-                yield {'code': 'event_not_run', 'event_id': str(index), 'when': event['when']}
+                event_kind = event.get('kind', 'command')
+                origin.update(event_kind=event_kind, when=event['when'])
+                yield {**origin, 'code': 'event_not_run'}
                 if validate_delivery and event.get('kind') == 'email':
                     config = {'from': event['sender'], 'to': event['recipient'], 'smtp_port': event['port'],
                               'encryption': event['security'], 'dcm': event['dcm']}
                     for finding in _delivery_findings('Email', config, delivery_profile):
-                        yield {**finding, 'tool_type': 'Email', 'event_id': str(index), 'xml_ref': ('Event', index)}
+                        yield {**finding, **origin, 'tool_type': 'Email'}
 
 
 def audit_events(workflow, context):
@@ -202,7 +206,8 @@ def _event_patterns(root):
             return next((value for name in names if (value := _value(event, name))), '')
 
         when = value('When', 'EventWhen', 'RunWhen')
-        timing = {'before': 'BeforeRun', 'beforerun': 'BeforeRun', 'after': 'AfterRun', 'afterrun': 'AfterRun'}
+        timing = {'before': 'BeforeRun', 'beforerun': 'BeforeRun', 'after': 'AfterRun', 'afterrun': 'AfterRun',
+                  'aftererror': 'AfterError', 'aftererrors': 'AfterError'}
         program = value('cmd_Program', 'Command', 'ProgramName')
         kind = value('EventType', 'Type', 'name') or 'RunCommand'
         if value('SendMail').strip().casefold() in {'true', '1'}:
@@ -212,7 +217,8 @@ def _event_patterns(root):
             program, value('cmd_CommandArguments', 'cmd_CommandLine', 'Arguments', 'CommandArguments'),
             value('InputFile'), value('OutputFile'), working_dir=value('cmd_WorkingDir', 'WorkingDir', 'WorkingDirectory'),
             source=f"Event:{timing.get(when.casefold(), when or 'Unspecified')}", event_id=str(index),
-            event_type=kind, enabled=enabled and (value('Enabled') or 'True').strip().casefold() in {'true', '1'},
+            event_type=kind, enabled=enabled and when.casefold() != 'disabled'
+            and (value('Enabled') or 'True').strip().casefold() in {'true', '1'},
         )
 
 
@@ -227,9 +233,7 @@ def _python_api_patterns(config):
     try:
         tree = ast.parse(script)
     except SyntaxError:
-        # Notebook magics or incomplete code can still contain recognizable API calls.
-        return [f'{owner}.{method}' for owner, method in
-                re.findall(r'\b(Alteryx|Package)\s*\.\s*([A-Za-z_]\w*)\s*\(', script)]
+        return []
     aliases = {'Alteryx': 'Alteryx', 'Package': 'Package'}
     for item in ast.walk(tree):
         if isinstance(item, ast.ImportFrom) and item.module == 'ayx':
@@ -316,7 +320,11 @@ def _macro_pattern(workflow, node, reference):
     embedded = workflow.metadata.get('embedded_macros', {})
     config = node.config.get('normalized', node.config)
     try:
-        path = resolve_macro_path(reference, config.get('base_dir', Path(workflow.source_file).parent), embedded)
+        path = resolve_macro_path(reference, config.get('base_dir', Path(workflow.source_file).parent), embedded,
+                                  bindings=workflow.metadata.get('embedded_macro_bindings'))
+    except MacroResolutionError as error:
+        return {'node_id': node.node_id, 'basename': basename, 'kind': kind, 'resolved': False, 'sink_only': False,
+                'resolution': error.code, 'candidates': list(map(str, error.candidates))}
     except (OSError, RuntimeError, ValueError):
         path = None
     return {'node_id': node.node_id, 'basename': basename, 'kind': kind,
@@ -506,7 +514,7 @@ def _python_tool_issues(workflow, node, config):
         yield {**compiler_blocker(error, 'lower', category='python_tool'), 'code': 'python_tool'}
         return
     for message in ports.diagnostics:
-        yield _static_finding('python_tool', detail=message)
+        yield _static_finding('python_tool', detail=message, reason_code='invalid_output_write')
 
     used = {edge.source_anchor for edge in workflow.edges if edge.source_node_id == node.node_id}
     definite = matching_python_output_anchors(ports.written_ports, used)
@@ -515,25 +523,21 @@ def _python_tool_issues(workflow, node, config):
         yield _static_finding('python_output_conditional', detail=f'Python Tool conditionally writes connected output anchor: {anchor}')
     if not ports.diagnostics:
         for anchor in sorted(used - definite.keys() - conditional.keys()):
-            yield _static_finding('python_tool', detail=f'Python Tool does not write connected output anchor: {anchor}')
-        inputs = {edge.target_anchor: f'_input_{index}' for index, edge in enumerate(workflow.edges)
-                  if edge.target_node_id == node.node_id}
-        try:
-            constants = workflow_variables(workflow)
-        except ValueError:
-            constants = {}
-        try:
-            lower_python_script(script, inputs, constants, SourceLinker())
-        except UnsupportedLowering as error:
-            yield {**compiler_blocker(error, 'lower', category='python_tool'), 'code': 'python_tool'}
-            # Keep independent unmapped APIs without inferring any port writes from probes.
-            for api in dict.fromkeys(_python_api_patterns(config)):
-                if api.startswith('Alteryx.'):
-                    try:
-                        lower_python_script(f'{api}()', inputs, constants, SourceLinker())
-                    except UnsupportedLowering as call_error:
-                        if str(call_error).endswith(f'native mapping: {api}') and str(call_error) != str(error):
-                            yield {**compiler_blocker(call_error, 'lower', category='python_tool'), 'code': 'python_tool'}
+            yield _static_finding('python_tool', detail=f'Python Tool does not write connected output anchor: {anchor}',
+                                  reason_code='missing_output_anchor', anchor=anchor)
+    inputs = {edge.target_anchor: f'_input_{index}' for index, edge in enumerate(workflow.edges)
+              if edge.target_node_id == node.node_id}
+    try:
+        constants = workflow_variables(workflow)
+    except ValueError:
+        constants = {}
+    errors = []
+    try:
+        lower_python_script(script, inputs, constants, SourceLinker(), audit_errors=errors)
+    except UnsupportedLowering as error:
+        errors.append(error)
+    for error in errors:
+        yield {**compiler_blocker(error, 'lower', category='python_tool'), 'code': 'python_tool'}
 
 
 def _delivery_findings(tool, config, profile):
@@ -573,13 +577,17 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
         except ValueError as error:
             yield {**compiler_blocker(error, 'lower', category='expression_or_formula'),
                    'code': 'unsupported_datetime_format'}
-    if tool == 'Filter' and (operator := config.get('unsupported_operator')):
-        yield _static_finding('unsupported_filter_operator', detail=f'Unsupported Filter operator: {operator}')
+    if tool == 'Filter' and str(config.get('mode') or '').strip() == 'Simple' and 'unsupported_operator' in config:
+        operator = config['unsupported_operator'] or '(empty)'
+        yield _static_finding('unsupported_filter_operator', detail=f'Unsupported Filter operator: {operator}',
+                              field='Configuration/Simple/Operator', mode='Simple')
     if contracts and tool not in {'Email', 'PortfolioComposerRender'}:
         for issue in node_contract_issues(node, engine, contracts):
             if delivery_scan and tool in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
                 # Direction, format and options are checked by the compiler's providers.
-                if issue.get('field', '').endswith('/@FileFormat') or '/FormatSpecificOptions/' in issue.get('field', ''):
+                field = issue.get('field') or ''
+                if field.endswith('/@FileFormat') or ('/FormatSpecificOptions/' in field
+                                                       and not field.endswith(('/MipSensitivity', '/MipTenantId'))):
                     continue
             yield _static_finding(**issue, impact='execution')
 
@@ -592,7 +600,7 @@ def _macro_output_findings(child, path, has_effects, output_connected):
 
     if not any(node.tool_type == 'MacroOutput' for node in child.nodes):
         if has_effects and not output_connected:
-            yield _static_finding('effect_only_macro', detail=f'Macro delivers side effects without an output anchor: {path.name}',
+            yield _static_finding('effect_only_macro', detail=f'Macro has effects without an output anchor: {path.name}',
                                   resolved_macro=str(path))
         else:
             yield _static_finding('macro_output_configuration', detail=f'Macro has no output: {path.name}')
@@ -665,18 +673,28 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
     by_id = {node.node_id: node for node in workflow.nodes}
     try:
         _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
+    except SchedulingConflictError as error:
+        detour_skips = ()
+        yield {**compiler_blocker(error, 'inventory', workflow=workflow), 'code': error.code,
+               'active': not inactive, 'source': workflow.source_file}
     except Exception as error:
         detour_skips = ()
         yield {**compiler_blocker(error, 'inventory', workflow=workflow), 'code': 'audit_failed', 'active': not inactive}
     for node in workflow.nodes:
         config = node.config.get('normalized', node.config)
-        if effects is not None and node.tool_type in _MACRO_EFFECT_TOOLS:
-            effects.add(node.tool_type)
-        location = {'source': workflow.source_file, 'macro_call_path': list(call_path), 'macro_chain': list(macro_chain),
+        location = {'source': workflow.source_file, 'source_kind': 'canvas_tool',
+                    'macro_call_path': list(call_path), 'macro_chain': list(macro_chain),
                     'node_id': node.node_id, 'tool_type': node.tool_type, 'active': not inactive}
         try:
             skipped = inactive or node.node_id in detour_skips or None in container_guards(node, by_id, workflow.edges)
             location['active'] = not skipped
+            if not skipped and effects is not None:
+                if node.tool_type in _MACRO_EFFECT_TOOLS or (
+                    node.tool_type == 'Message' and not diagnostic_message_only(
+                        node, config, by_id, workflow.edges, exposed=messages_exposed,
+                    )
+                ):
+                    effects.add(node.tool_type)
             for issue in _node_findings(workflow, node, config, engine, contracts, delivery_scan=delivery_scan,
                                         app=app, delivery_profile=delivery_profile):
                 yield {**issue, **location}
@@ -701,8 +719,9 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
             call_site = {**location, 'macro_chain': list(chain), 'reference': reference}
             try:
                 embedded = workflow.metadata.get('embedded_macros', {})
+                macro_bindings = workflow.metadata.get('embedded_macro_bindings', {})
                 base = config.get('base_dir', Path(workflow.source_file).parent)
-                path = resolve_macro_path(reference, base, embedded) if reference else None
+                path = resolve_macro_path(reference, base, embedded, bindings=macro_bindings) if reference else None
                 if path is None:
                     yield {**call_site, **_static_finding('unresolved_macro')}
                 elif path in parents:
@@ -723,6 +742,7 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                             yield {**issue, 'source': child.source_file, 'macro_chain': list(chain),
                                    'macro_call_path': [*call_path, node.node_id], 'active': location['active']}
                     child.metadata['embedded_macros'] = embedded
+                    child.metadata['embedded_macro_bindings'] = macro_bindings
                     from alteryx2python.generator.ir_optimizer import _extract_macro_caller_answers
 
                     try:
@@ -748,6 +768,8 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                     if delivery_scan:
                         attach_blocker_xml(findings, xml, source=child.source_file)
                     yield from findings
+            except MacroResolutionError as error:
+                yield {**compiler_blocker(error, 'macro_resolve'), **call_site, 'code': error.code}
             except Exception as error:
                 yield {**compiler_blocker(error, 'macro_resolve', category='macro_lowering'),
                        **call_site, 'code': 'unreadable_macro'}
@@ -905,6 +927,34 @@ def _canonical_python_compile_workflow(workflow):
     return replace(workflow, source_xml=xml, edges=edges)
 
 
+def _file_path_evidence(workflow, prepared, input_bindings, staged):
+    def paths(graph):
+        for node in graph.nodes:
+            if node.tool_type not in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
+                continue
+            config = node.config.get('normalized', node.config)
+            if node.tool_type == 'DynamicInput':
+                config = config.get('input_configuration') or {}
+            yield node.node_id, (node.tool_type, config.get('file'))
+
+    effective = dict(paths(prepared)) if prepared else {}
+    evidence = []
+    for node_id, (tool_type, saved) in paths(workflow):
+        path = effective.get(node_id, (None, None))[1]
+        if node_id in input_bindings:
+            binding = str(input_bindings[node_id])
+            _, separator, selector = str(path or '').partition('|||')
+            path = binding if '|||' in binding else binding + separator + selector
+            origin = 'staged_preflight' if node_id in staged else 'input_binding'
+        elif node_id not in effective:
+            origin = 'unavailable'
+        else:
+            origin = 'prepared' if path != saved else 'saved'
+        evidence.append({'node_id': node_id, 'tool_type': tool_type, 'saved_path': saved,
+                         'effective_path': path, 'effective_origin': origin})
+    return evidence
+
+
 def _macro_compile_deferral(error, issues):
     """Separate known compiler integration gaps from invalid saved macro configurations."""
     effect_paths = {item['resolved_macro'] for item in issues if item['code'] == 'effect_only_macro'}
@@ -946,11 +996,13 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
     target_format = 'package' if parameter_mode == 'dynamic' or delivery_scan else 'single-file'
     compilation = {'status': 'compiled'}
     simulated_inputs = {}
+    explicit_inputs = (runtime or {}).get('input_bindings') or {}
+    input_bindings = explicit_inputs
     stage = 'config_extract'
     try:
         if staged_input_preflight and prepared is not None:
             simulated_inputs = portable_staging_bindings(prepared)
-        input_bindings = {**simulated_inputs, **((runtime or {}).get('input_bindings') or {})}
+        input_bindings = {**simulated_inputs, **explicit_inputs}
         stage = 'lower'
         compile_workflow = _canonical_python_compile_workflow(workflow)
         if target_format == 'single-file':
@@ -994,6 +1046,7 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
             compilation['deferred_reason'] = deferred
     if simulated_inputs:
         compilation['staged_input_nodes'] = list(simulated_inputs)
+    file_paths = _file_path_evidence(workflow, prepared, input_bindings, simulated_inputs.keys() - explicit_inputs.keys())
 
     execution = {'status': 'not_requested'}
     if run and prepared is None:
@@ -1020,5 +1073,6 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
     status = 'needs_review' if (any(item['active'] for item in issues) or compilation['status'] != 'compiled' or
                                 execution.get('failure') or execution.get('deferred_checks') or
                                 any(node['status'] in {'failed', 'blocked', 'not_run'} for node in execution.get('nodes', ()))) else 'completed'
-    return {'command': 'audit', 'status': status, 'source': workflow.source_file,
-            'inventory': issues, 'phase_two': compilation, 'execution': execution}
+    return redact_report_values({'command': 'audit', 'status': status, 'source': workflow.source_file,
+                                 'inventory': issues, 'phase_two': compilation, 'execution': execution,
+                                 'file_paths': file_paths})

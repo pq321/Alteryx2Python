@@ -80,6 +80,51 @@ def prepare_output_frame(frame, max_records, suppress_blank):
     return None if suppress_blank and output.empty else output
 
 
+def multi_file_partitions(frame, template, field, mode, keep_field, expected_suffix, *, excel):
+    """Build first-seen partitions and validate their references before writing."""
+    if field not in frame.columns:
+        raise ValueError(f"MultiFile destination field {field!r} is missing")
+    paths = {}
+    base, saved_sheet = _split_alteryx_file_reference(template)
+    for index, value in enumerate(frame[field]):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"MultiFile destination field {field!r} contains a blank or non-text value")
+        if mode == "suffix":
+            if any(char in value for char in '/\\:*?"<>|'):
+                raise ValueError(f"MultiFile suffix in {field!r} is not a filename component")
+            path = PureWindowsPath(base)
+            name, selector = str(path.with_name(path.stem + value + path.suffix)), saved_sheet
+        else:
+            name, selector = _split_alteryx_file_reference(value.strip())
+            if selector is None:
+                selector = saved_sheet
+        suffix = PureWindowsPath(name).suffix.casefold()
+        if (excel and suffix != expected_suffix) or (not excel and suffix not in {".csv", ".txt", ".tsv", ".data", ".eml"}):
+            raise ValueError(f"MultiFile destination extension {suffix!r} does not match {expected_suffix}")
+        if selector and not excel:
+            raise ValueError("MultiFile worksheet or range selector requires Excel")
+        if excel:
+            validate_excel_output_sheet(excel_output_selection(selector)[0])
+        paths.setdefault((name, selector), []).append(index)
+    for (name, selector), indexes in paths.items():
+        rows = frame.iloc[indexes].copy()
+        if not keep_field:
+            rows = rows.drop(columns=[field])
+            if "alteryx_schema" in rows.attrs:
+                rows.attrs["alteryx_schema"] = [item for item in rows.attrs["alteryx_schema"] if item["name"] != field]
+        yield name, selector, rows
+
+
+def validate_multi_file_paths(paths):
+    """Detect distinct references that would overwrite a single delivered file."""
+    seen = set()
+    for path in paths:
+        identity = os.path.normcase(str(path.resolve()))
+        if identity in seen:
+            raise ValueError(f"MultiFile destinations collide at {path.name!r}")
+        seen.add(identity)
+
+
 def _line_ending(config: dict[str, Any]) -> str:
     style = _format_option(config, "LineEndStyle", "CRLF").upper()
     return {"LF": "\n", "CR": "\r"}.get(style, "\r\n")
@@ -113,6 +158,8 @@ def delimited_output_options(config):
     delimiter = _format_option(config, "Delimeter", ",") or ","
     if delimiter == r"\t":
         delimiter = "\t"
+    elif delimiter == r"\0":
+        delimiter = ""
     line_ending = _line_ending(config)
     code_page = _format_option(config, "CodePage", "28591")
     encoding = {"65001": "utf-8-sig" if _format_option(config, "WriteBOM", "False").lower() == "true" else "utf-8", "1200": "utf-16", "28591": "latin-1"}.get(code_page, f"cp{code_page}")
@@ -128,6 +175,8 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
         for field in frame.attrs.get("alteryx_schema") or []
         if native_rendering and field.get("type") in {"Float", "Double"}
     }
+    if not delimiter and len(frame.columns) != 1:
+        raise ValueError("Delimiter-free text output requires exactly one field")
     ensure_output_directory(path.parent)
 
     def format_value(value, column):
@@ -154,6 +203,11 @@ def write_delimited_table(path, frame, *, header, delimiter, line_ending, encodi
         return value
 
     with path.open("w", encoding=encoding, newline="") as stream:
+        if not delimiter:
+            if header:
+                stream.write(str(frame.columns[0]) + line_ending)
+            stream.writelines((format_value(value, frame.columns[0]) or "") + line_ending for value in frame.iloc[:, 0])
+            return
         if header:
             stream.write(delimiter.join(csv_field(str(column)) for column in frame.columns) + line_ending)
         if (path.suffix.lower() == ".eml" and not header and len(frame.columns) == 1
@@ -835,7 +889,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             start_col, start_row = 1, 1
             end_col, end_row = 16384, 1048576
             if cell_range:
-                start_col, start_row, end_col, end_row = range_boundaries(cell_range)
+                bounded_range = cell_range + str(end_row) if cell_range[-1].isalpha() else cell_range
+                start_col, start_row, end_col, end_row = range_boundaries(bounded_range)
+                if not (1 <= start_col <= end_col <= 16384 and 1 <= start_row <= end_row <= 1048576):
+                    raise ValueError(f"Invalid Excel range {cell_range}")
             if existing and mode in {"append", "delete_and_append"} and (append_map or cell_range or mode == "delete_and_append"):
                 frame, start_row, header = _excel_append_region(
                     page, frame, header, mode, start_col, start_row, end_col, end_row, append_map, append_fields,
@@ -845,8 +902,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             elif cell_range:
                 if frame.shape[1] > end_col - start_col + 1 or len(frame) + int(header) > end_row - start_row + 1:
                     raise ValueError(f"Output does not fit Excel range {cell_range}")
-                for cells in page.iter_rows(min_row=start_row, max_row=end_row, min_col=start_col, max_col=end_col):
-                    for cell in cells:
+                from openpyxl.cell.cell import MergedCell
+
+                for (row, col), cell in page._cells.items():
+                    if start_row <= row <= end_row and start_col <= col <= end_col and not isinstance(cell, MergedCell):
                         cell.value = None
                         if not preserve_format:
                             cell._style = None
@@ -915,7 +974,7 @@ def excel_output_selection(selector):
     import re
 
     text = (selector or "Sheet1").strip("'\x60")
-    match = re.fullmatch(r"(.+?)\$\$?([A-Za-z]+\$?[1-9]\d*:\$?[A-Za-z]+\$?[1-9]\d*)", text)
+    match = re.fullmatch(r"(.+?)\$\$?([A-Za-z]+\$?[1-9]\d*:\$?[A-Za-z]+(?:\$?[1-9]\d*)?)", text)
     return (match[1], match[2]) if match else (text.removesuffix("$"), None)
 
 
@@ -974,11 +1033,14 @@ def excel_append_map(config):
     return mode, pairs
 
 
-def xlsx_output_options(config, selector):
-
-    sheet, _ = excel_output_selection(selector)
+def validate_excel_output_sheet(sheet):
     if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
         raise NotImplementedError("Excel output requires a single worksheet name")
+
+
+def xlsx_output_options(config, selector):
+    sheet, _ = excel_output_selection(selector)
+    validate_excel_output_sheet(sheet)
     options = config.get("format_specific_options") or {}
     excel_output_mode(config)
     defaults = {
@@ -1029,6 +1091,24 @@ def dbfileoutput_tool(
     if output_frame is None:
         return {}
     kind = spec.format_name
+    if config.get("multi_file"):
+        partitions = list(multi_file_partitions(
+            output_frame, file_value, config["multi_file_field"], config["multi_file_type"].casefold(),
+            config["keep_file_field"], spec.suffix, excel=kind == "excel",
+        ))
+        destinations = [_resolve_path(name, base or config.get("base_dir")) for name, _, _ in partitions]
+        validate_multi_file_paths(destinations)
+        for target, (_, selection, rows) in zip(destinations, partitions, strict=True):
+            if kind == "csv":
+                _write_delimited_text(target, rows, config)
+            else:
+                sheet, header = xlsx_output_options(config, selection)
+                _, bounds = excel_output_selection(selection)
+                append_map, append_fields = excel_append_map(config)
+                write_xlsx(target, rows, sheet, header=header, mode=excel_output_mode(config), cell_range=bounds,
+                           preserve_format=excel_preserve_format(config), append_map=append_map,
+                           append_fields=append_fields, expected_suffix=spec.suffix)
+        return {}
     if kind == "csv":
         _write_delimited_text(path, output_frame, config)
     elif kind == "excel":

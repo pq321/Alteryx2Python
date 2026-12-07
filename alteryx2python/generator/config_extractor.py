@@ -47,6 +47,36 @@ from alteryx2python.tools.dbfileoutput import (
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
 
+def _csv_output_settings(config, *, amp, explicit_options):
+    header, delimiter, ending, encoding, quote_mode = delimited_output_options(config)
+    code_page = _format_option(config, "CodePage")
+    if code_page == "65001" and not _format_option(config, "WriteBOM"):
+        encoding = "utf-8" if amp else "utf-8-sig"
+    elif amp and not code_page and explicit_options:
+        encoding = "utf-16-le"
+    settings = {"delimiter": delimiter, "encoding": encoding, "has_header": header, "line_terminator": ending}
+    if quote_mode in {"true", "never"}:
+        settings["quote_mode"] = quote_mode
+    return settings
+
+
+def _excel_output_settings(config, selector):
+    sheet, header = xlsx_output_options(config, selector)
+    mode = excel_output_mode(config)
+    settings = {
+        "sheet_name": sheet, "has_header": header, "replace_sheet": mode == "overwrite_sheet", "excel_mode": mode,
+        "preserve_format": excel_preserve_format(config), "native_integer_style": True,
+    }
+    mapping, fields = excel_append_map(config)
+    if mapping:
+        if mode not in {"append", "delete_and_append"}:
+            raise ValueError("Excel AppendMap requires Append or Delete output mode")
+        settings.update(append_map=mapping, append_fields=fields)
+    if bounds := excel_output_selection(selector)[1]:
+        settings["cell_range"] = bounds
+    return settings
+
+
 def _slug(value: str, fallback: str = "item") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", str(value)).strip("_").lower()
     if not cleaned:
@@ -430,9 +460,13 @@ def extract_config(
 
     def configured_file(node):
         cfg = node.config.get("normalized", node.config)
-        if node.node_id in file_param_by_node:
+        if node.node_id in file_param_by_node or cfg.get("multi_file"):
             return None
         return normalize_static_file_path(cfg.get("file"), cfg.get("base_dir"))
+
+    format_actions = {str(binding["node_id"])
+                      for binding in workflow.metadata.get("action_bindings", ())
+                      if binding["kind"] == "file_format"}
 
     # 3. Extract I/O & Reference nodes
     for node in workflow.nodes:
@@ -466,6 +500,17 @@ def extract_config(
                 "has_header": bool(has_header),
                 "skip_rows": int(skiprows),
             }
+            if node.node_id in format_actions:
+                entry.update(action_file_format=capability.format_id, action_skip_rows=skiprows,
+                             action_max_rows=limit if limit is not None else -1)
+                if selector:
+                    entry["action_selector"] = selector
+                if is_excel:
+                    alternate = {"delimiter": input_delimiter(cfg), "field_length": csv_field_length(cfg),
+                                 **csv_input_options(cfg)}
+                    if enc := input_encoding(cfg):
+                        alternate["encoding"] = enc
+                    entry["action_alternate_options"] = alternate
             if not explicit_binding and _pure_path(portable).anchor:
                 entry["external_path"] = True
             name_mode, recursive = input_file_options(cfg)
@@ -561,7 +606,14 @@ def extract_config(
         elif kind == "BlobInput":
             from alteryx2python.generator.native_io import target_blob_input_options
 
-            spec.operations[f"blob_input_{node.node_id}"] = {"options": list(target_blob_input_options(cfg))}
+            if any(binding["node_id"] == node.node_id for binding in workflow.metadata.get("action_bindings", ())):
+                keys = ("file_name", "modify_method", "modify_filename_field", "stop_on_error",
+                        "split_blobs", "blob_chunk_size", "native_output")
+                spec.operations[f"blob_input_{node.node_id}"] = {
+                    "blob_config": {key: cfg[key] for key in keys if key in cfg},
+                }
+            else:
+                spec.operations[f"blob_input_{node.node_id}"] = {"options": list(target_blob_input_options(cfg))}
 
         elif kind == "BlobOutput":
             from alteryx2python.tools.bloboutput import blob_output_options
@@ -653,46 +705,15 @@ def extract_config(
             if not capability.supported:
                 raise UnsupportedLowering(capability.reason_detail)
             suffix, format_name = capability.suffix, capability.format_name
+            explicit_options = "FormatSpecificOptions" in node.config.get("raw", {})
+            out_entry = {"path": p.as_posix(), "filename": p.name, "format": format_name}
             if format_name == "excel":
-                sheet, header = xlsx_output_options(cfg, selector)
-                out_entry: dict[str, Any] = {
-                    "path": p.as_posix(),
-                    "filename": p.name,
-                    "format": "excel",
-                    "expected_suffix": f".{capability.subtype}",
-                    "sheet_name": sheet,
-                    "has_header": bool(header),
-                    "replace_sheet": excel_output_mode(cfg) == "overwrite_sheet",
-                    "excel_mode": excel_output_mode(cfg),
-                    "preserve_format": excel_preserve_format(cfg),
-                    "native_integer_style": True,
-                }
-                append_map, append_fields = excel_append_map(cfg)
-                if append_map:
-                    out_entry.update(append_map=append_map, append_fields=append_fields)
-                if bounds := excel_output_selection(selector)[1]:
-                    out_entry["cell_range"] = bounds
+                out_entry["expected_suffix"] = f".{capability.subtype}"
+                out_entry.update(_excel_output_settings(cfg, selector))
             elif format_name == "csv":
                 if not p.name:
                     raise UnsupportedLowering("DbFileOutput requires a filename")
-                has_header, delim, ending, encoding, quote_mode = delimited_output_options(cfg)
-                code_page = _format_option(cfg, "CodePage")
-                write_bom = _format_option(cfg, "WriteBOM")
-                if code_page == "65001" and not write_bom:
-                    encoding = "utf-8" if amp else "utf-8-sig"
-                elif amp and not code_page and "FormatSpecificOptions" in node.config.get("raw", {}):
-                    encoding = "utf-16-le"
-                out_entry = {
-                    "path": p.as_posix(),
-                    "filename": p.name,
-                    "format": "csv",
-                    "delimiter": delim,
-                    "encoding": encoding,
-                    "has_header": bool(has_header),
-                    "line_terminator": ending,
-                }
-                if quote_mode in {"true", "never"}:
-                    out_entry["quote_mode"] = quote_mode
+                out_entry.update(_csv_output_settings(cfg, amp=amp, explicit_options=explicit_options))
                 if node.node_id in alteryx_csv_outputs:
                     out_entry["alteryx_Compat_format"] = True
             elif format_name in {"json", "parquet", "yxdb"}:
@@ -704,6 +725,28 @@ def extract_config(
                     out_entry["compatible"] = _format_option(cfg, "WriteCompatibleVersion", "False").casefold() == "true"
                     out_entry["save_source"] = _format_option(cfg, "SaveSource", "True").casefold() == "true"
                     out_entry["text_input"] = node.node_id in text_input_sinks
+            if node.node_id in format_actions:
+                out_entry["action_file_format"] = capability.format_id
+                if selector:
+                    out_entry["action_selector"] = selector
+                try:
+                    if format_name == "csv":
+                        csv_only = {"Delimeter", "CodePage", "LineEndStyle", "WriteBOM", "ForceQuotes"}
+                        options = {name: value for name, value in cfg.get("format_specific_options", {}).items()
+                                   if name not in csv_only}
+                        alternate = _excel_output_settings({**cfg, "format_specific_options": options}, None)
+                    else:
+                        alternate = _csv_output_settings(cfg, amp=amp, explicit_options=explicit_options)
+                    out_entry["action_alternate_options"] = alternate
+                except (ValueError, NotImplementedError) as exc:
+                    out_entry["action_alternate_error"] = str(exc)
+            if cfg.get("multi_file"):
+                if node.node_id in format_actions or node.node_id in file_param_by_node:
+                    raise UnsupportedLowering("Combining MultiFile output with file or format Actions is unsupported")
+                out_entry.update(multi_file_field=cfg["multi_file_field"],
+                                 multi_file_mode=cfg["multi_file_type"].casefold(),
+                                 keep_file_field=cfg["keep_file_field"],
+                                 multi_file_template=file_val)
             if suppress_blank_output(cfg):
                 out_entry["suppress_blank_file"] = True
             if limit is not None:

@@ -79,6 +79,16 @@ def _text_to_blob(value: Any, mode: str, text_code_page: str) -> bytes:
     raise NotImplementedError(f"BlobConvert to-blob mode is not supported: {mode}")
 
 
+def convert_blob_field(frame, field, mode, to_blob, text_code_page):
+    if not field:
+        raise ValueError("BlobConvert config requires field")
+    ensure_fields_exist(frame, [field])
+    convert = _text_to_blob if to_blob else _blob_to_text
+    output = frame.copy()
+    output[field] = [convert(value, mode, text_code_page) for value in frame[field]]
+    return output
+
+
 def blobconvert_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
@@ -86,18 +96,10 @@ def blobconvert_tool(
 ) -> dict[str, pd.DataFrame]:
     input_frame = _input_frame(inputs)
     field = str(config.get("field", ""))
-    if not field:
-        raise ValueError("BlobConvert config requires field")
-    ensure_fields_exist(input_frame, [field])
-
     mode = str(config.get("mode", ""))
     text_code_page = str(config.get("text_code_page", ""))
     to_blob = bool(config.get("to_blob", False))
-    output = input_frame.copy()
-    if to_blob:
-        output[field] = [_text_to_blob(value, mode, text_code_page) for value in output[field]]
-    else:
-        output[field] = [_blob_to_text(value, mode, text_code_page) for value in output[field]]
+    output = convert_blob_field(input_frame, field, mode, to_blob, text_code_page)
 
     outputs = {"Output": output}
     context.record_node(

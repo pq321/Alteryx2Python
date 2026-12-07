@@ -70,7 +70,7 @@ def lower_appendfields_limit(config, source, imports):
     return [f'if len({source}) > {CARTESIAN_SOURCE_LIMIT}:', f'    {emit}']
 
 
-def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, explicit_renames=None):
+def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, explicit_renames=None, join_selection=None):
     if kind == 'FindReplace':
         from alteryx2python.tools.findreplace import findreplace_frames, findreplace_modes
 
@@ -146,14 +146,25 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
             for field in fields
         ]
         lines = []
-        if len(compact_fields) > 1:
+        if join_selection is not None:
+            fields_expr = join_selection
+        elif len(compact_fields) > 1:
             lines.append("join_fields = [")
             lines.extend(f"    {field!r}," for field in compact_fields)
             lines.append("]")
             fields_expr = "join_fields"
         else:
             fields_expr = repr(compact_fields)
-        if fields and explicit_renames is not None:
+        if join_selection is not None and config.get("output_connection"):
+            resolve = compiler.linker.function(resolve_join_output_names)
+            lines.extend([
+                f"selections = {fields_expr}",
+                "if selections:",
+                "    explicit = [field['source'] for field in selections "
+                "if field.get('rename') != field['source'].split('_', 1)[-1]]",
+                f"    selections = {resolve}({left}.columns, {right}.columns, selections, explicit)",
+            ])
+        elif join_selection is None and fields and explicit_renames is not None:
             resolve = compiler.linker.function(resolve_join_output_names)
             lines.append(f'selections = {resolve}({left}.columns, {right}.columns, {fields_expr}, {explicit_renames!r})')
         else:

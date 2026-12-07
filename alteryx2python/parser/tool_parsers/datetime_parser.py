@@ -6,7 +6,8 @@ from alteryx2python.parser.tool_parsers.common import ToolParserResult, attribut
 
 
 def parse_datetime_config(raw_config: dict[str, Any]) -> ToolParserResult:
-    format_name = text(raw_config.get("Format"))
+    format_choice = text(raw_config.get("Format"))
+    format_name = format_choice
     custom_format = text(raw_config.get("CustomFormat"))
     if not format_name or format_name.casefold() == "custom":
         format_name = custom_format or format_name
@@ -16,6 +17,8 @@ def parse_datetime_config(raw_config: dict[str, Any]) -> ToolParserResult:
             "input_field_name": text(raw_config.get("InputFieldName")),
             "language": text(raw_config.get("Language"), "English"),
             "format": format_name,
+            "format_choice": format_choice,
+            "custom_format": custom_format,
             "output_field_name": text(raw_config.get("OutputFieldName")),
         }
     )

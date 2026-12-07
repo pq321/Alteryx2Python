@@ -12,6 +12,17 @@ from xml.etree import ElementTree as ET
 
 _SCAN_MACRO_ROOTS = ContextVar("scan_macro_roots", default=None)
 _LOCAL_MACRO_SOURCES = ContextVar("local_macro_sources", default=None)
+MACRO_SUFFIXES = frozenset({".yxmc", ".yxmcbatch"})
+
+
+class MacroResolutionError(ValueError):
+    code = "ambiguous_macro"
+
+    def __init__(self, reference, candidates):
+        self.reference = reference
+        self.candidates = tuple(candidates)
+        details = ", ".join(str(candidate) for candidate in candidates)
+        super().__init__(f"Ambiguous macro reference {reference!r} matches multiple external files: {details}")
 
 
 @contextmanager
@@ -40,7 +51,7 @@ def _installed_macro_roots():
         yield macros
         yield macros / "CREW Macros" / "Macros"
         for folder in sorted(macros.glob("*")):
-            if folder.is_dir() and any(path.suffix.casefold() == ".yxmc" for path in folder.glob("*")):
+            if folder.is_dir() and any(path.suffix.casefold() in MACRO_SUFFIXES for path in folder.glob("*")):
                 yield folder
     if parent := os.environ.get("APPDATA"):
         yield Path(parent) / "Alteryx" / "Macros"
@@ -68,31 +79,35 @@ def _installed_macro_roots():
         yield folder / "HtmlPlugins"
 
 
-def resolve_macro_path(raw, base, embedded=()):
+def _binding_base(base):
+    return os.path.normcase(os.path.abspath(base))
+
+
+def resolve_macro_path(raw, base, embedded=(), *, bindings=None):
+    if bindings:
+        if selected := bindings.get(_binding_base(base), {}).get(raw):
+            if selected not in embedded:
+                raise ValueError(f"Embedded macro resolution for {raw!r} is missing its snapshot")
+            return Path(selected)
     roots = _SCAN_MACRO_ROOTS.get()
     local = _LOCAL_MACRO_SOURCES.get()
     if local is not None:
         directory, stage_source, staged, original_dirs = local
         base = original_dirs.get(Path(base), base)
-    path = Path(raw.replace("\\", "/") if roots is not None else raw)
+    path = Path(raw.replace("\\", "/"))
     if roots is not None and (
-        path.suffix.lower() != ".yxmc" or (PureWindowsPath(raw).drive and not path.is_absolute())
+        path.suffix.lower() not in MACRO_SUFFIXES or (PureWindowsPath(raw).drive and not path.is_absolute())
     ):
         return None
-    if path.is_absolute():
-        candidates = (path,)
-    else:
-        from itertools import chain
 
-        candidates = (root / path for root in chain((Path(base),), roots if roots is not None else _installed_macro_roots()))
-    for candidate in candidates:
+    def locate(candidate):
         if roots is not None and not any(Path(os.path.abspath(candidate)).is_relative_to(root) for root in roots):
-            continue
+            return None
         if local is not None and candidate in staged:
             return staged[candidate]
         selected = candidate.resolve()
         if roots is not None and not any(selected.is_relative_to(root) for root in roots):
-            continue
+            return None
         if str(selected) in embedded:
             return selected
         if selected.is_file():
@@ -104,6 +119,19 @@ def resolve_macro_path(raw, base, embedded=()):
                 staged[candidate] = staged[selected]
                 return staged[selected]
             return selected
+
+    direct = locate(path if path.is_absolute() else Path(base) / path)
+    if direct is not None or path.is_absolute():
+        return direct
+    if roots is None:
+        return next((match for root in _installed_macro_roots() if (match := locate(root / path)) is not None), None)
+    matches = tuple(dict.fromkeys(
+        match for root in roots if (match := locate(root / path)) is not None
+    ))
+    if len(matches) > 1:
+        raise MacroResolutionError(raw, matches)
+    if matches:
+        return matches[0]
     return None
 
 
@@ -118,12 +146,12 @@ def ordered_macro_outputs(root):
             if node.find('GuiSettings') is not None and 'MacroOutput' in node.find('GuiSettings').get('Plugin', '')]
 
 
-def attach_macro_ordering(workflow, embedded, *, tolerate_unreadable=False):
+def attach_macro_ordering(workflow, embedded, *, bindings=None, tolerate_unreadable=False):
     for node in workflow.nodes:
         if not node.tool_type.startswith('Macro_'):
             continue
         cfg = node.config.get('normalized', node.config)
-        path = resolve_macro_path(cfg.get('macro_path', ''), cfg.get('base_dir', '.'), embedded)
+        path = resolve_macro_path(cfg.get('macro_path', ''), cfg.get('base_dir', '.'), embedded, bindings=bindings)
         if path is not None:
             try:
                 root = ET.fromstring(embedded[str(path)]) if str(path) in embedded else ET.parse(path).getroot()
@@ -136,22 +164,26 @@ def attach_macro_ordering(workflow, embedded, *, tolerate_unreadable=False):
                 node.metadata['ordered_macro_outputs'] = outputs
 
 
-def collect_macro_sources(workflow):
+def collect_macro_sources(workflow, *, snapshot_bindings=None):
     from alteryx2python.tools.crew_macros import crew_macro_type
 
     sources, missing = {}, []
+    embedded = workflow.metadata.get("embedded_macros", {})
+    bindings = workflow.metadata.get("embedded_macro_bindings", {})
 
     def visit(raw, base):
         if crew_macro_type(raw):
             return
-        selected = resolve_macro_path(raw, base)
+        selected = resolve_macro_path(raw, base, embedded, bindings=bindings)
         if selected is None:
             missing.append(str(base / raw))
             return
         key = str(selected)
+        if snapshot_bindings is not None:
+            snapshot_bindings.setdefault(_binding_base(base), {})[raw] = key
         if key in sources:
             return
-        root = ET.parse(selected).getroot()
+        root = ET.fromstring(embedded[key]) if key in embedded else ET.parse(selected).getroot()
         sources[key] = ET.tostring(root, encoding="unicode")
         for settings in root.iter("EngineSettings"):
             if settings.get("Macro"):

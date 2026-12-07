@@ -437,7 +437,10 @@ class _IROptimizer:
 
     def run(self) -> OptimizationResult:
         from alteryx2python.ir.validators import unresolved_graph_nodes
-        from alteryx2python.runtime.scheduling import disabled_union_inputs, statically_disabled_members
+        from alteryx2python.runtime.scheduling import (
+            disabled_union_inputs, scheduling_dependencies, statically_disabled_members,
+        )
+        from alteryx2python.tools.crew_macros import BARRIER_TYPES
 
         dynamic_containers = {
             node.node_id for node in self.workflow.nodes if node.metadata.get("disabled_parameter") or node.metadata.get("disabled_binding")
@@ -455,6 +458,10 @@ class _IROptimizer:
         self._prune_static_detours()
         self._classify_and_process_macros()
         self._prune_static_detours()
+        # Validate ordering before dead-branch elimination can conceal a conflict.
+        if any(node.tool_type in BARRIER_TYPES | {"BlockUntilDone", "ControlContainer"}
+               or node.metadata.get("ordered_macro_outputs") for node in self.workflow.nodes):
+            scheduling_dependencies(self.workflow.nodes, self.workflow.edges)
         self._bind_static_replacements()
         if self.preserve_anchors:
             self._prune_noop_and_dead_branches()
@@ -670,6 +677,7 @@ class _IROptimizer:
             return
 
         embedded = self.workflow.metadata.get("embedded_macros", {})
+        bindings = self.workflow.metadata.get("embedded_macro_bindings", {})
         resolved_by_node: dict[str, Path] = {}
         counts_by_path: dict[str, int] = {}
 
@@ -677,7 +685,7 @@ class _IROptimizer:
             cfg = _norm_cfg(node)
             raw = str(cfg.get("macro_path", ""))
             base_dir = cfg.get("base_dir") or (Path(self.workflow.source_file).parent if self.workflow.source_file else ".")
-            path = resolve_macro_path(raw, base_dir, embedded)
+            path = resolve_macro_path(raw, base_dir, embedded, bindings=bindings)
             if path is None or str(path) in self._macro_stack:
                 raise UnsupportedLowering(f"Unresolved or recursive macro: {raw}")
             resolved_by_node[node.node_id] = path
@@ -710,6 +718,7 @@ class _IROptimizer:
 
             parsed_child = XmlWorkflowParser().parse_xml(xml, path)
             parsed_child.metadata["embedded_macros"] = embedded
+            parsed_child.metadata["embedded_macro_bindings"] = bindings
             decoded = decode_macro_caller_values(_extract_macro_caller_answers(_norm_cfg(parent)), parsed_child)
             caller_answers = decoded.answers
             effects = summarize_macro_effects(parsed_child, embedded, stack=(*self._macro_stack, str(path)))
@@ -738,7 +747,9 @@ class _IROptimizer:
                 if iter_el is not None:
                     raise UnsupportedLowering(f"Iterative macro {path.name} requires a MacroOutput feedback boundary")
                 if not effects.has_effects:
-                    raise UnsupportedLowering(f"Macro {path.name} has neither a MacroOutput boundary nor side effects")
+                    raise UnsupportedLowering(
+                        f"Macro {path.name} has neither a MacroOutput boundary nor side effects or validation"
+                    )
                 output_names = ()
 
             # Case 1a: Batch or Iterative Macro -> LoopMacroSpec
@@ -746,7 +757,10 @@ class _IROptimizer:
                 kind = "batch" if batch_el is not None else "iterative"
                 control_names = tuple(q.name for q in question_manifest(root) if q.kind == "ControlParam")
                 if batch_el is not None and decoded.macro_settings.get("BatchMacroGroupBy"):
-                    raise UnsupportedLowering("Batch macro group-by bindings are unsupported")
+                    raise UnsupportedLowering(
+                        f"Batch macro {path.name} at node #{parent.node_id} has unsupported BatchMacroGroupBy "
+                        "bindings. Group-to-input partitioning requires verified native behavior."
+                    )
                 static_answers = caller_answers
                 cache_sig = f"{path}::{kind}::{sorted(static_answers.items())}"
                 if cache_sig not in loop_key_by_path:
@@ -858,7 +872,7 @@ class _IROptimizer:
                 reusable_ok = str(path) in reusable_key_by_path
                 if not reusable_ok:
                     try:
-                        if question_manifest(root):
+                        if question_manifest(root) or effects.validation_tools:
                             prepared_child, param_exprs, param_specs = prepare_parameters(parsed_child, caller_answers)
                         else:
                             prepared_child = bind_workflow_variables(

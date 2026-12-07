@@ -5,11 +5,12 @@ from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list,
 
 
 EMAIL_FIELDS = {"From", "To", "Cc", "Bcc", "Subject", "Body"}
-_PASSWORD_TAGS = {"password", "smtppassword", "emailpassword", "encryptedpassword", "smtpauthpassword"}
+_PASSWORD_TAGS = {"password", "passwd", "pwd", "smtppassword", "emailpassword", "encryptedpassword", "smtpauthpassword"}
 
 
 def is_email_password_key(name):
-    return name.casefold().replace("_", "") in _PASSWORD_TAGS
+    local_name = name.rsplit("}", 1)[-1].rsplit(":", 1)[-1]
+    return local_name.casefold().replace("_", "").replace("-", "") in _PASSWORD_TAGS
 
 
 def _strip_passwords(node):

@@ -15,7 +15,8 @@ from xml.etree import ElementTree as ET
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
 from alteryx2python.generator.package_compiler import (
-    BindingSourceLinker, emit_action_code, lower_action_sqlite, lower_action_tabular, python_anchor_aliases,
+    BindingSourceLinker, action_configuration, emit_action_code, lower_action_sqlite, lower_action_tabular,
+    python_anchor_aliases,
 )
 from alteryx2python.generator.source_linker import UnsupportedLowering, strip_annotations, RemoveTracing, simplify_template
 from alteryx2python.generator.vectorized_lowering import expression_literal
@@ -352,7 +353,8 @@ class ReadablePythonGenerator:
             config = parent.config.get('normalized', parent.config)
             raw = config.get('macro_path', '')
             embedded = workflow.metadata.get('embedded_macros', {})
-            path = resolve_macro_path(raw, config.get('base_dir', '.'), embedded)
+            bindings = workflow.metadata.get('embedded_macro_bindings', {})
+            path = resolve_macro_path(raw, config.get('base_dir', '.'), embedded, bindings=bindings)
             if path is None or str(path) in stack:
                 raise UnsupportedLowering(f'Unresolved or recursive macro: {raw}')
             xml = embedded.get(str(path)) or path.read_text(encoding='utf-8-sig')
@@ -362,6 +364,7 @@ class ReadablePythonGenerator:
                 raise UnsupportedLowering(f'Macro-local workflow events require a dedicated template: {raw}')
             parsed = XmlWorkflowParser().parse_xml(xml, path)
             parsed.metadata["embedded_macros"] = embedded
+            parsed.metadata["embedded_macro_bindings"] = bindings
             decoded = decode_macro_caller_values(_extract_macro_caller_answers(config), parsed)
             effects = summarize_macro_effects(parsed, embedded, stack=(*stack, str(path)))
             boundaries = {node.node_id: root.findtext(f".//Node[@ToolID='{node.node_id}']/Properties/Configuration/Name")
@@ -699,10 +702,11 @@ class ReadablePythonGenerator:
             if self.profile not in {delivery.PROFILE, delivery.SMTP_PROFILE}:
                 raise UnsupportedLowering(f'{kind} requires explicit html-draft-v1 profile; metadata output is not a report')
             if kind == 'PortfolioComposerTable':
-                if config.get('grouping_fields') or config.get('table_mode', 'Basic') != 'Basic' or config.get('show_bar_graph'):
-                    raise UnsupportedLowering('Only an ungrouped Basic HTML table is supported')
+                if config.get('table_mode', 'Basic') != 'Basic' or config.get('show_bar_graph'):
+                    raise UnsupportedLowering('Only a Basic HTML table is supported')
                 function = self.linker.function(delivery.report_table)
-                return [f'return {function}({frame}, {config.get("table_fields", [])!r}, {config.get("show_header") is not False!r})']
+                return [f'return {function}({frame}, {config.get("table_fields", [])!r}, '
+                        f'{config.get("show_header") is not False!r}, {config.get("grouping_fields", [])!r})']
             if kind == 'PortfolioComposerText':
                 if config.get('raw_mode') or config.get('rich_text_mode') or config.get('header_mode'):
                     raise UnsupportedLowering('Rich/dynamic report text needs a verified template')
@@ -1034,6 +1038,8 @@ class ReadablePythonGenerator:
                                            for key in BindingExpression.from_dict(binding['expression']).parameters)
                     if binding['kind'] == 'file':
                         config['_file_parameter'] = code
+                    elif binding['kind'] == 'file_format':
+                        raise UnsupportedLowering("FileFormat Actions require a generated modular package")
                     elif binding['kind'] == 'cell':
                         config.setdefault('_cell_parameters', {})[':'.join(map(str, binding['path'][1:]))] = code
                     elif binding['kind'] == 'disabled':
@@ -1085,7 +1091,12 @@ class ReadablePythonGenerator:
                 if body is None:
                     body = lower_tabular(self, node.tool_type, config, next(iter(arguments.values()), None))
                 if body is None:
-                    body = lower_relational(self, node.tool_type, config, arguments)
+                    join_selection = None
+                    if node.tool_type == "Join" and any(binding["path"][0] == "select_fields" for binding in bindings):
+                        join_selection = action_configuration(
+                            config, "select_fields", bindings, self.parameter_names, self.linker,
+                        )
+                    body = lower_relational(self, node.tool_type, config, arguments, join_selection=join_selection)
                 if body is None:
                     body = lower_reshape(self, node.tool_type, config, next(iter(arguments.values()), None))
                 if body is not None:

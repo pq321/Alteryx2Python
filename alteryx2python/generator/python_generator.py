@@ -12,7 +12,8 @@ class PythonGenerator(BaseGenerator):
         nodes = [asdict(node) for node in workflow.nodes]
         from alteryx2python.generator.macro_sources import collect_macro_sources
 
-        embedded, missing = collect_macro_sources(workflow)
+        bindings = {}
+        embedded, missing = collect_macro_sources(workflow, snapshot_bindings=bindings)
         workflow_data = {
             k: v for k, v in asdict(workflow).items() if k not in {"nodes", "edges"}
         }
@@ -20,6 +21,7 @@ class PythonGenerator(BaseGenerator):
             workflow_data["metadata"] = {
                 **workflow_data["metadata"],
                 "embedded_macros": embedded,
+                "embedded_macro_bindings": bindings,
                 "unresolved_macros": missing,
             }
         edges = [

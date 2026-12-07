@@ -18,6 +18,7 @@ from alteryx2python.tools.dbfileinput import (
 )
 from alteryx2python.tools.flat_ascii import read_flat_ascii
 from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename, mounted_input_path
+from alteryx2python.yxdb_file import read_yxdb_frame
 
 
 READ_LIST_ACTIONS = {"Path", "Prefix", "Suffix", "FileName"}
@@ -52,6 +53,8 @@ def read_list_options(config, *, allow_legacy_xls=None):
         options.update(delimiter=delimiter, encoding=_encoding(template), **csv_input_options(template))
     elif spec.format_name == "flat":
         options.update(flat_input_options(template, spec), file_family="flat")
+    elif spec.format_name == "yxdb":
+        options = {"nrows": options["nrows"], "filename_mode": filename_mode}
     elif spec.subtype == "xls97":
         options["allow_legacy_xls"] = True
     return field, reference, behaviour, options
@@ -78,11 +81,12 @@ def dynamic_source_reference(value, template, action, *, fallback_to_input_dir: 
 def read_file_list(
     frame, field, template, read_options, input_dir, behaviour="error", on_warning=None, *,
     action="Path", path_aliases=None, schema_reference=None, filename_mode="none",
-    fallback_to_input_dir: bool = False,
+    fallback_to_input_dir: bool = False, amp_yxdb_reader=None,
 ):
     template_path, _, template_sheet = template.partition("|||")
     suffix = Path(template_path).suffix.lower()
     workbook = suffix in (*EXCEL_SUFFIXES, ".xls")
+    yxdb = suffix == ".yxdb"
     read_options = dict(read_options)
     flat = read_options.pop("file_family", None) == "flat" or suffix == ".flat"
     filename_mode = read_options.pop("filename_mode", filename_mode)
@@ -109,6 +113,10 @@ def read_file_list(
             if sheet or template_sheet:
                 raise NotImplementedError("Flat ASCII Dynamic Input does not support sheet selectors")
             data = read_flat_ascii(path, **options)
+        elif yxdb:
+            if sheet or template_sheet:
+                raise NotImplementedError("YXDB Dynamic Input does not support sheet selectors")
+            data = read_yxdb_frame(path, limit=options.get("nrows"), amp_reader=amp_yxdb_reader)
         elif not workbook:
             if sheet or template_sheet:
                 raise NotImplementedError("Delimited Dynamic Input does not support sheet selectors")
@@ -118,6 +126,14 @@ def read_file_list(
             if options["header"] is None:
                 data.columns = [f"F{index}" for index in range(1, len(data.columns) + 1)]
         return add_input_filename(data, source, filename_mode)
+
+    def shape(data):
+        if yxdb:
+            return [
+                tuple(column.get(key) for key in ("name", "type", "size", "scale"))
+                for column in data.attrs["alteryx_schema"]
+            ]
+        return list(data.columns)
 
     paths = frame[field].tolist()
     valid_paths = {value for value in paths if isinstance(value, str) and value.strip()}
@@ -130,10 +146,11 @@ def read_file_list(
     try:
         # A header-only Excel parse can drop trailing blank headers whose columns contain data.
         schema_options = read_options if workbook else {**read_options, "nrows": 0}
-        expected_columns = list(read_one(schema_reference or template, schema_options).columns) if references else None
+        schema_frame = read_one(schema_reference or template, schema_options) if references else None
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         # A portable workflow can still use a complete source path when its saved template is unavailable.
-        expected_columns = None
+        schema_frame = None
+    expected_shape = shape(schema_frame) if schema_frame is not None else None
     first_failure = None
     for reference in references:
         try:
@@ -143,8 +160,9 @@ def read_file_list(
                     reference, template, action, fallback_to_input_dir=fallback_to_input_dir,
                 )
             data = read_one(actual_reference, read_options)
-            if expected_columns is not None and list(data.columns) != expected_columns:
-                raise ValueError("column names differ from the Dynamic Input schema")
+            if expected_shape is not None and shape(data) != expected_shape:
+                subject = "YXDB field definitions" if yxdb else "column names"
+                raise ValueError(f"{subject} differ from the Dynamic Input schema")
         except (OSError, ValueError, BadZipFile) as error:
             if behaviour != "warning":
                 raise
@@ -156,13 +174,17 @@ def read_file_list(
             else:
                 on_warning(message)
         else:
-            if expected_columns is None:
-                expected_columns = list(data.columns)
+            if expected_shape is None:
+                schema_frame = data
+                expected_shape = shape(data)
             frames.append(data)
     if frames:
-        return pd.concat(frames, ignore_index=True)
+        output = pd.concat(frames, ignore_index=True)
+        if yxdb:
+            output.attrs["alteryx_schema"] = schema_frame.attrs["alteryx_schema"]
+        return output
     try:
-        return read_one(schema_reference or template, read_options).iloc[:0]
+        return read_one(schema_reference or template, schema_options if yxdb else read_options).iloc[:0]
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         if first_failure is not None:
             message, error = first_failure
@@ -176,6 +198,8 @@ def dynamicinput_tool(
     context: WorkflowContext,
     *, allow_legacy_xls: bool = False,
 ) -> dict[str, pd.DataFrame]:
+    from alteryx2python.yxdb_amp import read_amp_yxdb_if_present
+
     runtime = context.runtime_config or {}
     field, template, behaviour, options = read_list_options(
         config, allow_legacy_xls=True if allow_legacy_xls or runtime.get("allow_legacy_xls") else None,
@@ -187,7 +211,7 @@ def dynamicinput_tool(
     schema_reference = runtime.get("dynamic_input_templates", {}).get(str(config.get("node_id")))
     output = read_file_list(input_frame, field, template, options, base, behaviour, context.record_warning,
                             action=config["read_list_type"], path_aliases=runtime.get("input_path_aliases"),
-                            schema_reference=schema_reference)
+                            schema_reference=schema_reference, amp_yxdb_reader=read_amp_yxdb_if_present)
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

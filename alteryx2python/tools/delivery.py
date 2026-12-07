@@ -51,13 +51,13 @@ def xlsx_report_table(frame, fields, group_fields, show_header):
 def xlsx_render_options(config):
     filename = PureWindowsPath(config.get("output_file") or "report.xlsx").name
     field = config.get("data_field") or "Table"
-    if (Path(filename).suffix.lower() != ".xlsx" or config.get("temp_file_type", "").lower() not in {"", "xlsx"}
+    if (Path(filename).suffix.lower() != ".xlsx" or (config.get("temp_file_type") or "").lower() not in {"", "xlsx"}
             or field not in {"Table", "Layout"} or config.get("show_header") or config.get("show_footer")):
         raise NotImplementedError("XLSX Render supports basic table workbooks without a page header or footer")
     group = config.get("group_field") if config.get("batch_mode") else None
     modifier = config.get("filename_modifier") if group else None
-    if config.get("batch_mode") and (not group or modifier not in {"Prepend", "ReplacePath"}):
-        raise NotImplementedError("Batched XLSX Render requires a group field and Prepend or ReplacePath filename mode")
+    if config.get("batch_mode") and (not group or modifier not in {"Prepend", "Append", "ReplacePath"}):
+        raise NotImplementedError("Batched XLSX Render requires a group field and Prepend, Append or ReplacePath filename mode")
     return filename, field, group, modifier
 
 
@@ -155,10 +155,10 @@ def render_xlsx_tables(frame, destination, data_field, group=None, modifier=None
                 raise ValueError(f"XLSX Render replacement requires an .xlsx filename: {label!r}")
             path = delivery_output_path(label, destination.parent, workflow_base, workflow_base is not None)
         elif group:
-            prefix = str(label).strip()
-            if pd.isna(label) or not prefix or any(char in prefix for char in '/\\:*?"<>|\r\n') or prefix in {".", ".."}:
+            fragment = str(label).strip()
+            if pd.isna(label) or not fragment or any(char in fragment for char in '/\\:*?"<>|\r\n') or fragment in {".", ".."}:
                 raise ValueError(f"Invalid XLSX Render filename group: {label!r}")
-            name = prefix + name
+            name = destination.stem + fragment + destination.suffix if modifier == "Append" else fragment + name
             path = destination.with_name(name)
         identity = str(path).casefold()
         if identity in outputs:
@@ -175,15 +175,25 @@ def render_xlsx_tables(frame, destination, data_field, group=None, modifier=None
     return {path.name: str(label) if group else None for path, _, label in outputs.values()}
 
 
-def report_table(frame, fields, show_header=True):
-    selected = frame.loc[:, fields] if fields else frame
-    return pd.DataFrame({'Report': [selected.to_html(index=False, border=0, header=show_header, escape=True)]})
+def report_table(frame, fields, show_header=True, group_fields=()):
+    group_fields = list(group_fields)
+    if {'Report', 'Table'}.intersection(group_fields):
+        raise ValueError('HTML table output cannot also be a group field')
+    groups = frame.groupby(group_fields, sort=True, dropna=False, observed=True) if group_fields else [((), frame)]
+    records = []
+    for keys, group in groups:
+        if not isinstance(keys, tuple):
+            keys = (keys,)
+        selected = group.loc[:, fields] if fields else group
+        report = selected.to_html(index=False, border=0, header=show_header, escape=True)
+        records.append({**dict(zip(group_fields, keys)), 'Report': report})
+    return pd.DataFrame(records, columns=[*group_fields, 'Report'])
 
 
 def html_report_field(frame, field):
     # Native Table snippets are named Table. The HTML profile historically
     # exposes that snippet as Report on its Python checkpoints.
-    if field == 'Table' and list(frame.columns) == ['Report']:
+    if field == 'Table' and 'Table' not in frame and 'Report' in frame:
         return 'Report'
     return field
 
@@ -529,6 +539,11 @@ def command_source_options(filename, options):
     suffix = PureWindowsPath(raw).suffix.lower()
     file_format = _file_attribute(options, "FileFormat")
     limit = _max_records(options)
+    if file_format == "21":
+        if selector or suffix not in {".bat", ".cmd", ".txt"} or options.get("flat_file_xml"):
+            raise NotImplementedError("Flat Run Command Write Source supports a layout-free script/text destination")
+        _, _, ending, encoding, _ = delimited_output_options(options)
+        return "flat_text", limit, (False, "", ending, encoding, "false")
     if file_format == "0" or suffix in {".csv", ".eml", ".txt"}:
         return "delimited", limit, delimited_output_options(options)
     if suffix == ".xlsx":
@@ -540,6 +555,9 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
                         timeout=30, *, write_source_options=None, isolate_write_source=False, skip_delays=False,
                         flatten_write_source=False):
     """Execute allowed external programs and handle recognized pure delays in Python."""
+    flat_write = write_source_options and write_source_options[0] == "flat_text"
+    if flat_write and not allowed_programs:
+        raise PermissionError(f'Command is not explicitly allowed: {program}')
     candidate = Path(working_dir) / program
     if not Path(program).is_absolute() and candidate.is_file():
         program = str(candidate.resolve())
@@ -567,7 +585,7 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
         if write_source_options:
             file_kind, limit, options = write_source_options
             output_frame = input_frame if limit is None else input_frame.head(limit)
-            if file_kind == "delimited":
+            if file_kind in {"delimited", "flat_text"}:
                 write_delimited_frame(destination, output_frame, *options)
             else:
                 sheet, header = options

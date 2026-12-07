@@ -52,6 +52,73 @@ def target_table_format(code: str, suffix: str) -> str | None:
     return table_format(code, suffix)
 
 
+def effective_table_binding(entry, file_reference, file_format, binding, *, input_side):
+    """Resolve the supported Action-driven table formats using the effective reference."""
+    filename, _, selector = str(file_reference).partition("|||")
+    formats = {"0": "csv", "25": "excel", "56": "excel"}
+    code = str(file_format).strip()
+    family = formats.get(code)
+    if family is None:
+        raise ValueError(f"Unsupported Action FileFormat: {code}")
+    suffix = PureWindowsPath(filename).suffix.casefold()
+    allowed = {"0": {".csv", ".tsv", ".txt", ".data", ".eml"},
+               "25": {".xlsx", ".xlsm"}, "56": {".xlsm"}}
+    if suffix not in allowed[code]:
+        raise ValueError(f"Action FileFormat {code} does not match the file extension: {suffix}")
+    if selector and family != "excel":
+        raise ValueError("A worksheet or range selector requires Excel FileFormat")
+
+    original_family = entry["format"]
+    entry = dict(entry)
+    alternate = entry.pop("action_alternate_options", {})
+    alternate_error = entry.pop("action_alternate_error", None)
+    if original_family != family:
+        if alternate_error:
+            raise ValueError(f"Unsupported settings for Action FileFormat {code}: {alternate_error}")
+        for key in ("encoding", "delimiter", "quote_mode", "line_terminator", "quoting", "quotechar",
+                    "on_bad_lines", "quote_record_break", "replace_sheet", "preserve_format", "excel_mode",
+                    "append_map", "append_fields", "initial_workbook", "sheet_index", "allow_legacy_xls"):
+            entry.pop(key, None)
+        entry.update(alternate)
+    entry.update(binding, format=family, expected_suffix=suffix)
+    delimiter = entry.pop("_action_delimiter", None)
+    quote_mode = entry.pop("_action_quote_mode", None)
+    output_mode = entry.pop("_action_output_option", None)
+    preserve_format = entry.pop("_action_preserve_format", None)
+    if family == "csv":
+        if delimiter is not None:
+            entry["delimiter"] = delimiter
+        if quote_mode is not None:
+            entry["quote_mode"] = quote_mode
+    elif not input_side:
+        if output_mode is not None:
+            entry["excel_mode"] = excel_output_mode({"format_specific_options": {"OutputOption": output_mode}})
+            if entry.get("append_map") and entry["excel_mode"] not in {"append", "delete_and_append"}:
+                raise ValueError("Excel AppendMap requires Append or Delete output mode")
+        if preserve_format is not None:
+            entry["preserve_format"] = preserve_format
+    if input_side:
+        limit = entry.pop("action_max_rows", None)
+        entry.update(skip_rows=entry.pop("action_skip_rows", 0), max_rows=limit if limit != -1 else None)
+        for key in ("sheet_name", "defined_name", "usecols", "sheet_list"):
+            entry.pop(key, None)
+        if family == "excel":
+            selected = excel_selection_options(selector, {
+                "skiprows": entry.get("skip_rows", 0), "nrows": entry.get("max_rows"),
+                "header": 0 if entry.get("has_header", True) else None,
+            })
+            for key in ("sheet_name", "defined_name", "usecols", "sheet_list"):
+                if key in selected:
+                    entry[key] = selected[key]
+            entry.update(skip_rows=selected["skiprows"], max_rows=selected["nrows"])
+    elif family == "excel":
+        sheet, bounds = excel_output_selection(selector)
+        if not sheet or any(character in sheet for character in ":\\/?*[]") or len(sheet) > 31:
+            raise ValueError("Excel output requires a single worksheet name")
+        entry.update(sheet_name=sheet, cell_range=bounds)
+    return entry
+
+
 def csv_field_length(config: dict) -> int:
     value = int(_option(config, "FieldLen", "254") or "254")
     if value <= 0:
@@ -256,6 +323,47 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
     if not spec.supported:
         raise UnsupportedLowering(spec.reason_detail)
     kind = spec.format_name
+    if config.get("multi_file"):
+        from alteryx2python.tools.dbfileoutput import multi_file_partitions, validate_multi_file_paths
+
+        if config.get("_file_parameter") or output_parameter:
+            raise UnsupportedLowering("MultiFile output owns its destinations through a data field")
+        split = compiler.linker.function(multi_file_partitions)
+        validate = compiler.linker.function(validate_multi_file_paths)
+        prepare = compiler.linker.function(prepare_output_frame)
+        field, mode = config["multi_file_field"], config["multi_file_type"].casefold()
+        keys = (config["file"], field, mode, config["keep_file_field"], spec.suffix)
+        args = ", ".join(map(repr, keys))
+        lines = [
+            f"output = {prepare}({frame}, {_max_records(config)!r}, {suppress_blank_output(config)!r})",
+            "if output is None:",
+            "    return None",
+            f"groups = list({split}(output, {args}, excel={kind == 'excel'}))",
+            f"paths = [{resolve_output}(name, output_dir, input_dir, use_workflow_output_paths) for name, _, _ in groups]",
+            f"{validate}(paths)",
+            "for path, (name, selector, rows) in zip(paths, groups, strict=True):",
+        ]
+        if kind == "excel":
+            writer = compiler.linker.function(write_xlsx)
+            selection = compiler.linker.function(excel_output_selection)
+            _, header = xlsx_output_options(config, selector)
+            append_map, append_fields = excel_append_map(config)
+            lines += [
+                f"    sheet, bounds = {selection}(selector)",
+                f"    {writer}(path, rows, sheet, header={header!r}, mode={excel_output_mode(config)!r}, "
+                f"cell_range=bounds, expected_suffix={spec.suffix!r}, preserve_format={excel_preserve_format(config)!r}, "
+                f"append_map={append_map!r}, append_fields={append_fields!r})",
+            ]
+        else:
+            writer = compiler.linker.function(write_delimited_table)
+            header, delimiter, ending, encoding, quote_mode = delimited_output_options(config)
+            lines.append(
+                f"    {writer}(path, rows, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, "
+                f"encoding={encoding!r}, quote_mode={quote_mode!r})",
+            )
+        if register:
+            lines.append("    email_outputs[os.path.normcase(os.path.normpath(name))] = path")
+        return [*lines, "return None"]
     if kind == "excel":
         expected_suffix = f".{spec.subtype}"
         append_map, append_fields = excel_append_map(config)

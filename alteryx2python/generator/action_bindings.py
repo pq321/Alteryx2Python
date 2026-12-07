@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from xml.etree import ElementTree as ET
 
 from alteryx2python.app_bindings import (
-    ConditionalWrites, FIELD_LIST_TAGS, parse_action_field_list, select_field_states,
+    ConditionalWrites, _field_list, parse_action_field_list, parse_text_action_rows, select_field_states,
 )
 from alteryx2python.expressions.ast import (
     BinaryExpression, ConditionalExpression, ExpressionNode, FieldReference, FunctionExpression,
@@ -224,13 +224,18 @@ def emit_binding_expression(expression: BindingExpression | dict, parameter_name
         return call(FUNCTION_REGISTRY["TOSTRING"], *rendered, f"boolean_sign={value}")
     if op == "cell_text":
         return call(normalize_cell_text, rendered[0])
+    if op == "text_rows":
+        return call(parse_text_action_rows, rendered[0])
     if op == "field_list":
         tool, tag = value
         return call(build_action_field_list, repr(tool), repr(tag), rendered[0])
     if op == "select_states":
         return call(apply_select_field_states, *rendered, repr(value))
     if op == "field_names":
-        return f"[{{'field': field, 'selected': True}} for field in {rendered[0]}]"
+        names = call(_field_list, rendered[0])
+        if value == "UniqueFields":
+            return names
+        return f"[{{'field': field, 'selected': True}} for field in {names}]"
     if op == "function":
         if value in {"fileexists", "datetimenow", "datetimetoday", "datetimestart"}:
             raise UnsupportedLowering(f"Action formula needs access to runtime context: {value}")
@@ -258,7 +263,7 @@ def serialize_action_list(value):
 def build_action_field_list(tool, tag, payload):
     """Validate a native subtree and project it to the tool's configuration list."""
     records = parse_action_field_list(tag, payload)
-    if tag == "Fields":
+    if tag in {"Fields", "UniqueFields"}:
         return [record.get("name", record.get("field")) for record in records if record.get("selected", True)]
     if tag == "SortInfo":
         return [{"field": record["field"], "order": record.get("order", "Ascending")} for record in records]
@@ -269,7 +274,10 @@ def build_action_field_list(tool, tag, payload):
             rename = source
             if tool == "Join":
                 prefix = record.get("input", "")
-                rename = source.removeprefix(prefix) if prefix and source.startswith(prefix) else source.removeprefix("Left_").removeprefix("Right_")
+                if prefix and source.startswith(prefix):
+                    rename = source.removeprefix(prefix)
+                elif source.startswith(("Left_", "Right_")):
+                    rename = source.split("_", 1)[1]
             entry = {"source": source, "rename": record.get("rename", rename), "selected": record.get("selected", True)}
             if tool == "Join":
                 entry["input"] = record.get("input", "")
@@ -324,14 +332,28 @@ def _slot(node, dest, positions):
     first, last = path[0], path[-1]
     if tool == "Formula" and path == ("FormulaFields", "FormulaField") and attr == "expression":
         return ("formula_fields", positions[-1], "expression"), "expression"
+    if tool == "Filter" and path in {("Simple", "Operands", "Operand"), ("Operands", "Operand")} and not attr:
+        config = node.config.get("normalized", node.config)
+        if tuple(config.get("simple_operand_path", ())) != path:
+            raise UnsupportedLowering(f"Action does not target the active Simple Filter operand: {dest.path}")
+        return ("simple_operand",), "simple_operand"
+    if tool == "TextInput" and path == ("Fields", "Field") and attr == "name":
+        return ("fields", positions[-1]), "option"
+    if tool == "TextInput" and path == ("Data",) and dest.write_to == "subtree":
+        return ("rows",), "text_rows"
     if tool == "TextInput" and path == ("Data", "r", "c") and not attr:
         return ("rows", positions[1], positions[2]), "cell"
     if tool in {"ToolContainer", "ControlContainer"} and path == ("Disabled",) and attr == "value":
         return ("disabled",), "disabled"
     if tool == "Detour" and path == ("DetourRight",) and attr == "value":
         return ("detour_right",), "detour"
-    if last == "SelectFields" and tool in {"Select", "Join", "JoinMultiple"}:
+    if dest.write_to == "subtree" and (
+        tool == "Select" and path == ("SelectFields",)
+        or tool in {"Join", "JoinMultiple"} and path == ("SelectConfiguration", "Configuration", "SelectFields")
+    ):
         return ("select_fields",), "select"
+    if tool == "Unique" and path == ("UniqueFields",) and dest.write_to == "subtree":
+        return ("unique_fields",), "field_list"
     if first == "SummarizeFields" and tool == "Summarize" and path == (first,):
         return ("summarize_fields",), "field_list"
     if first == "SortInfo" and tool == "Sort":
@@ -345,6 +367,8 @@ def _slot(node, dest, positions):
         prefix = ("input_configuration",) if tool == "DynamicInput" else ()
         file_path = path[2:] if prefix and path[:2] == ("InputConfiguration", "Configuration") else path
         if file_path == ("File",):
+            if attr == "FileFormat":
+                return (*prefix, "file_attributes", attr), "file_format"
             if attr:
                 return (*prefix, "file_attributes", attr), "option"
             return (*prefix, "file"), "dynamic_template" if prefix else "file"
@@ -357,12 +381,42 @@ def _slot(node, dest, positions):
         return (("query",) if "query" in config else ("Query",)), "scalar"
     if tool == "RunCommand" and first in {"ProgramName", "Arguments", "WorkingDir"} and len(path) == 1 and not attr:
         return ({"ProgramName": "program_name", "Arguments": "arguments", "WorkingDir": "working_dir"}[first],), "command"
+    if tool == "BlobConvert" and len(path) == 1 and not attr:
+        config = node.config.get("normalized", node.config)
+        prefix = "to_" if config.get("to_blob") else "from_"
+        if first.startswith(prefix):
+            key = {"Field": "field", "Mode": "mode", "textCodePage": "text_code_page"}.get(first.removeprefix(prefix))
+            if key:
+                return (key,), "option"
+    if tool == "Sample" and path == ("Value",) and not attr:
+        config = node.config.get("normalized", node.config)
+        active = {"First": "NNumber", "NPercent": "NPercent"}.get(config.get("mode"))
+        if active and dest.index[-1] == ("name", active):
+            return ("n",), "option"
+    if tool == "BlobInput" and attr == "value" and len(path) == 1:
+        key = {"ModifyFilename_StopOnError": "stop_on_error", "SplitBlobs": "split_blobs"}.get(first)
+        if key:
+            return (key,), "native_bool"
+    if not attr and (key := _SCALAR_SLOTS.get(tool, {}).get(path)):
+        return (key,), "file" if key in {"output_file", "file_name"} else "option"
     from alteryx2python.generator.wireless_questions import expression_slots
 
     for key, _ in expression_slots(node):
         if len(key) == 1 and key[0].replace("_", "").casefold() == last.replace("_", "").casefold():
             return key, "expression"
     raise UnsupportedLowering(f"Action changes unsupported configuration {tool}/{dest.path.partition('/')[2]}")
+
+
+_SCALAR_SLOTS = {
+    "DateTime": {("Format",): "format_choice", ("CustomFormat",): "custom_format"},
+    "Email": {("Subject",): "subject"},
+    "PortfolioComposerRender": {("OutputFile",): "output_file"},
+    "BlobInput": {("FileName",): "file_name", ("ModifyMethod",): "modify_method",
+                  ("ModifyFilename_Field",): "modify_filename_field", ("BlobChunkSize",): "blob_chunk_size"},
+    "BlobOutput": {("FileName",): "file_name", ("ModifyMethod",): "modify_method",
+                   ("ModifyFilename_Field",): "modify_filename_field", ("BlobField",): "blob_field"},
+    "Sample": {("Mode",): "mode", ("N",): "n"},
+}
 
 
 def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
@@ -423,10 +477,6 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
                 validation.append(_expr("validate", predicate, value=write.message))
                 continue
             dest = write.destination
-            if write.mode == "UpdateRawXml" and (
-                dest.attribute or dest.element_path[-1] not in FIELD_LIST_TAGS
-            ):
-                raise UnsupportedLowering(f"UpdateRawXml has unsupported subtree: {dest.path}")
             targets = dest.indexed_targets(root)
             if write.mode in {"UpdateValue", "UpdateValueReplace", "UpdateValueFormula"}:
                 targets = targets[:1]
@@ -434,6 +484,22 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
                 raise UnsupportedLowering(f"Action requires one structural destination: {dest.path}")
             (element, positions), = targets
             path, kind = _slot(nodes[dest.target_id], dest, positions)
+            if write.mode == "UpdateRawXml" and kind not in {"select", "field_list", "text_rows"}:
+                raise UnsupportedLowering(f"UpdateRawXml has unsupported subtree: {dest.path}")
+            if kind == "file_format" and (nodes[dest.target_id].tool_type == "DynamicInput"
+                                          or write.operation == "replace_substring"):
+                raise UnsupportedLowering(f"FileFormat Action requires an exact file-tool scalar: {dest.path}")
+            if kind == "simple_operand":
+                # Only the one operand used by the supported Simple modes may vary.
+                operand_parent = replace(dest, element_path=dest.element_path[:-1], index=dest.index[:-1])
+                parent, = operand_parent.targets(root)
+                if len(parent.findall("Operand")) != 1:
+                    raise UnsupportedLowering(f"Simple Filter Action requires one operand: {dest.path}")
+            if kind in {"cell", "text_rows"} and any(
+                other_id == dest.target_id and {other_kind, kind} == {"cell", "text_rows"}
+                for other_id, _, other_kind in native_targets
+            ):
+                raise UnsupportedLowering("Text Input whole Data and cell Actions require separate destinations")
             key = dest.target_id, path, kind
             native_targets.setdefault(key, dest.path)
             old = element.get(dest.attribute, "") if dest.attribute else element.text or ""
@@ -453,12 +519,12 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
             if write.mode == "UpdateSelect":
                 value = _expr("select_states", previous, value)
             elif write.mode == "UpdateFieldList":
-                value = _expr("field_names", value)
+                value = _expr("field_names", value, value=element.tag)
             else:
                 value = _serialized(value)
             if write.operation == "replace_substring":
                 value = _replace_text(previous, write.replace_text, value)
-            if write.mode == "UpdateRawXml" and value.operation == "literal":
+            if write.mode == "UpdateRawXml" and value.operation == "literal" and kind != "text_rows":
                 parse_action_field_list(element.tag, value.value)
             if write.mode == "Dynamic" and kind in {"disabled", "detour"}:
                 value = _serialized(_truth(value, xml=True))
@@ -476,13 +542,19 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
         if not value.parameters:
             continue
         native = native_targets[node_id, path, kind]
-        if kind in {"disabled", "detour"}:
+        if kind == "select" and nodes[node_id].tool_type == "JoinMultiple":
+            raise UnsupportedLowering(f"Dynamic Join Multiple field projection is unsupported: {native}")
+        if kind in {"disabled", "detour", "native_bool"}:
             value = _truth(value, xml=True)
         elif kind == "cell":
             value = _expr("cell_text", value)
+        elif kind == "text_rows":
+            value = _expr("text_rows", value)
         elif kind in {"select", "field_list"}:
             tag = native.rsplit("/", 1)[-1].split("[", 1)[0]
             value = _lower_field_list(value, nodes[node_id].tool_type, tag)
+        if kind == "native_bool":
+            kind = "option"
         result.append(ConfigurationBinding(node_id, path, kind, value, native))
     return result, validation
 

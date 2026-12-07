@@ -18,6 +18,7 @@ _FILE_TOOLS = {"DbFileInput", "DbFileOutput", "DynamicInput"}
 _OPTION_PATH = "Configuration/FormatSpecificOptions/"
 _FILE_PATH = "Configuration/File"
 _INSTANCE_PATHS = {"Configuration/Data", "Configuration/Passwords"}
+_EMPTY_MIP_OPTIONS = {"MipSensitivity", "MipTenantId"}
 _RUN_COMMAND_PATHS = (
     "Output", "WriteSource", "Command", "ProgramName", "Arguments", "WorkingDir",
     "RunMinimized", "RunSilent", "Input", "ReadResults",
@@ -73,8 +74,8 @@ def _tool_schema(root: Path, tool: str) -> dict:
 
 
 def _configuration(node: dict, path="Configuration"):
-    yield path, node.get("text", "")
-    for key, value in node.get("attributes", {}).items():
+    yield path, node.get("text") or ""
+    for key, value in (node.get("attributes") or {}).items():
         yield f"{path}/@{key}", value
     if path in _INSTANCE_PATHS:
         return
@@ -153,11 +154,19 @@ def _option_issues(values, direction, family, format_name, engine, documents, op
         f"{direction.capitalize()}Options", {}
     )
     implementation = documents["target_audit"]["file_options_implemented"].get(family, {}).get(direction, ())
+    lookup = dict(values)
     for path, value in values:
         if not path.startswith(option_path):
             continue
         name = path.removeprefix(option_path)
         if "/" in name or name in {"@FileFormat", "@RecordLimit", "@MaxRecords", "@Table"}:
+            continue
+        if name in _EMPTY_MIP_OPTIONS:
+            value = value or lookup.get(path + "/@value") or ""
+            if not value.strip():
+                continue
+            yield {"code": "unimplemented_format_option", "field": path, "value": value,
+                   "confidence": "static_only"}
             continue
         if family == "excel" and direction == "output" and name in {"AppendMap", "PreSQL", "PostSQL", "OutputOption"}:
             continue  # Whole-option and mode semantics are classified by the matrix.
@@ -202,6 +211,13 @@ def node_contract_issues(node, engine: str, root: Path):
     schema = _tool_schema(root, node.tool_type)
     documents = _documents(root)
     values = list(_configuration(raw))
+    if node.tool_type == "Filter":
+        mode = str(node.config.get("normalized", node.config).get("mode") or "").strip()
+        inactive = ("Configuration/Expression",) if mode == "Simple" else (
+            "Configuration/Simple", "Configuration/Operands",
+        )
+        values = [(path, value) for path, value in values
+                  if not any(path == prefix or path.startswith(prefix + "/") for prefix in inactive)]
     lookup = dict(values)
     if schema or node.tool_type in documents["base_tools"]["tools"]:
         yield from _configuration_issues(values, _config_axes(root, node.tool_type))

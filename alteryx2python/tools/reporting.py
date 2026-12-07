@@ -112,9 +112,11 @@ def _report_fragment_tool(
         from alteryx2python.tools.delivery import report_table, report_text, report_layout
         frame = _first_input(inputs)
         if tool_type == 'PortfolioComposerTable':
-            if config.get('grouping_fields') or config.get('table_mode', 'Basic') != 'Basic' or config.get('show_bar_graph'):
-                raise NotImplementedError('HTML profile requires an ungrouped Basic table')
-            outputs = {output_anchor: report_table(frame, config.get('table_fields', []), config.get('show_header') is not False)}
+            if config.get('table_mode', 'Basic') != 'Basic' or config.get('show_bar_graph'):
+                raise NotImplementedError('HTML profile requires a Basic table')
+            outputs = {output_anchor: report_table(frame, config.get('table_fields', []),
+                                                   config.get('show_header') is not False,
+                                                   config.get('grouping_fields', []))}
         elif tool_type == 'PortfolioComposerText':
             if config.get('raw_mode') or config.get('rich_text_mode') or config.get('header_mode'):
                 raise NotImplementedError('Rich/dynamic report text is unsupported in HTML profile')

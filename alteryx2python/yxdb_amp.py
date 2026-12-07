@@ -615,3 +615,7 @@ def read_amp_yxdb(path, *, allow_unverified: bool = False) -> tuple[list[dict], 
     if len(rows) != container.num_records:
         raise YxdbAmpFormatError(f"decoded {len(rows)} records, footer says {container.num_records}")
     return schema, rows
+
+
+def read_amp_yxdb_if_present(path):
+    return read_amp_yxdb(path) if is_amp_yxdb(path) else None

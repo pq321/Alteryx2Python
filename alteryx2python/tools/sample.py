@@ -56,6 +56,17 @@ def _sample_frame(frame: pd.DataFrame, mode: str, n: int) -> pd.DataFrame:
     raise NotImplementedError(f"Sample mode is not supported: {mode}")
 
 
+def sample_rows(frame, mode, n, group_fields):
+    mode = sample_mode({"mode": mode})
+    n = int(n or 0)
+    if n < 0:
+        raise ValueError("Sample N must be non-negative")
+    if mode == "Random":
+        rng = np.random.default_rng(0)
+        return _apply_grouped(frame, group_fields, lambda group: sample_by_chance(group, n, rng))
+    return _apply_grouped(frame, group_fields, lambda group: _sample_frame(group, mode, n))
+
+
 def sample_tool(
     inputs: dict[str, pd.DataFrame],
     config: dict[str, Any],
@@ -70,13 +81,7 @@ def sample_tool(
     n = int(config.get("n", 0))
     group_fields = [str(field) for field in config.get("group_fields", [])]
 
-    if n < 0:
-        raise ValueError("Sample N must be non-negative")
-    if mode == "Random":
-        rng = np.random.default_rng(0)
-        output = _apply_grouped(input_frame, group_fields, lambda frame: sample_by_chance(frame, n, rng))
-    else:
-        output = _apply_grouped(input_frame, group_fields, lambda frame: _sample_frame(frame, mode, n))
+    output = sample_rows(input_frame, mode, n, group_fields)
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

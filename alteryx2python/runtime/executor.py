@@ -165,7 +165,11 @@ def _run_workflow_graph(
     target_node_ids: set[str] | None = None,
 ) -> WorkflowGraphResult:
     if workflow.metadata.get("embedded_macros"):
-        context.runtime_config = {**(context.runtime_config or {}), "_embedded_macros": workflow.metadata["embedded_macros"]}
+        context.runtime_config = {
+            **(context.runtime_config or {}),
+            "_embedded_macros": workflow.metadata["embedded_macros"],
+            "_embedded_macro_bindings": workflow.metadata.get("embedded_macro_bindings", {}),
+        }
     if workflow.source_xml and not workflow.metadata.get("configuration_applied"):
         runtime_config = context.runtime_config or {}
         if not runtime_config.get("skip_app_configuration"):
@@ -181,8 +185,9 @@ def _run_workflow_graph(
     from alteryx2python.generator.macro_effects import attach_macro_effects
 
     embedded = (context.runtime_config or {}).get("_embedded_macros", {})
-    attach_macro_ordering(workflow, embedded, tolerate_unreadable=audit)
-    attach_macro_effects(workflow, embedded)
+    bindings = (context.runtime_config or {}).get("_embedded_macro_bindings", {})
+    attach_macro_ordering(workflow, embedded, bindings=bindings, tolerate_unreadable=audit)
+    attach_macro_effects(workflow, embedded, bindings=bindings)
     for node in workflow.nodes:
         if node.tool_type.startswith("Macro_"):
             node.metadata["connected_output_anchors"] = sorted({
@@ -423,7 +428,8 @@ def _metadata_for_node(node: "NodeIR", context: "WorkflowContext") -> "ToolMetad
         from xml.etree import ElementTree as ET
         cfg = _execution_config(node)
         embedded = (context.runtime_config or {}).get("_embedded_macros", {})
-        available = resolve_macro_path(cfg.get("macro_path", ""), cfg.get("base_dir", "."), embedded)
+        bindings = (context.runtime_config or {}).get("_embedded_macro_bindings", {})
+        available = resolve_macro_path(cfg.get("macro_path", ""), cfg.get("base_dir", "."), embedded, bindings=bindings)
         declared_outputs = tuple(anchor.name for anchor in node.output_anchors)
         if available is not None:
             root = ET.fromstring(embedded[str(available)]) if str(available) in embedded else ET.parse(available).getroot()

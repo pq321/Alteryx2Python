@@ -7,8 +7,13 @@ from xml.etree import ElementTree as ET
 import pandas as pd
 
 
-def read_yxdb_frame(path: Path, *, limit: int | None = None) -> pd.DataFrame:
-    schema, rows = read_yxdb_records(path, limit=limit, include_field_metadata=True)
+def read_yxdb_frame(path: Path, *, limit: int | None = None, amp_reader=None) -> pd.DataFrame:
+    amp_data = amp_reader(path) if amp_reader is not None else None
+    if amp_data is None:
+        schema, rows = read_yxdb_records(path, limit=limit, include_field_metadata=True)
+    else:
+        schema, rows = amp_data
+        rows = rows[:limit]
     frame = pd.DataFrame(rows, columns=[field["name"] for field in schema], dtype=object)
     frame.attrs["alteryx_schema"] = schema
     return frame

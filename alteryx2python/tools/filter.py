@@ -6,10 +6,23 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.expressions.evaluator import evaluate_expression
+from alteryx2python.expressions.fields import field_value
+from alteryx2python.expressions.functions import _contains, _filter_operand
+from alteryx2python.expressions.numeric import compare_values
 from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+
+
+def simple_filter_mask(frame, field, operator, operand):
+    """Evaluate a fixed Simple Filter operator with a runtime operand."""
+    values = (field_value(record, field) for record in frame.to_dict("records"))
+    if operator in {"Contains", "DoesNotContain", "NotContains"}:
+        matches = [_contains(value, operand) == (operator == "Contains") for value in values]
+    else:
+        matches = [bool(compare_values(value, _filter_operand(value, operand), operator)) for value in values]
+    return pd.Series(matches, index=frame.index, dtype=bool)
 
 
 def filter_tool(

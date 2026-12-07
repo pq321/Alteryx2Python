@@ -4,6 +4,70 @@ from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.tools.field_contracts import field_contract
 
 
+def lower_bound_tabular(compiler, kind, config, frame, roots, bound, outputs=None):
+    linker = compiler.linker
+    if kind == "Filter" and "simple_operand" in roots:
+        from alteryx2python.tools.filter import simple_filter_mask
+
+        mask = linker.function(simple_filter_mask)
+        field, operator = config["simple_field"], config["simple_operator"]
+        lines = [f"mask = {mask}({frame}, {field!r}, {operator!r}, {bound('simple_operand')})"]
+        selections = {"True": "mask", "False": "~mask"}
+        return lines + ["return " + ", ".join(
+            f"{frame}.loc[{selections[anchor]}].copy()" for anchor in (outputs or ("True", "False"))
+        )]
+    if kind == "DateTime" and roots & {"format_choice", "custom_format"}:
+        from alteryx2python.tools.datetime import convert_datetime_series, datetime_tool_format
+
+        if config.get("language", "English").casefold() != "english":
+            raise UnsupportedLowering("DateTime target currently supports the English locale")
+        input_field, output_field = config.get("input_field_name"), config.get("output_field_name")
+        if not input_field or not output_field:
+            raise UnsupportedLowering("DateTime requires input and output fields")
+        convert, pattern = map(linker.function, (convert_datetime_series, datetime_tool_format))
+        return [
+            f"format_name = {bound('format_choice')}",
+            "if not format_name or format_name.casefold() == 'custom':",
+            f"    format_name = {bound('custom_format')} or format_name",
+            f"output = {frame}.copy()",
+            f"output[{output_field!r}] = {convert}({frame}[{input_field!r}], {pattern}(format_name), {bool(config.get('is_from'))!r})",
+            "return output",
+        ]
+    if kind == "BlobConvert" and roots & {"field", "mode", "text_code_page"}:
+        from alteryx2python.tools.blobconvert import convert_blob_field
+
+        convert = linker.function(convert_blob_field)
+        return [f"return {convert}({frame}, {bound('field')}, {bound('mode')}, "
+                f"{bool(config.get('to_blob'))!r}, {bound('text_code_page')})"]
+    if kind == "Sample" and roots & {"n", "mode"}:
+        from alteryx2python.tools.sample import sample_rows
+
+        sample = linker.function(sample_rows)
+        return [f"return {sample}({frame}, {bound('mode')}, {bound('n')}, {config.get('group_fields', [])!r})"]
+    if kind == "TextInput" and roots & {"fields", "rows"}:
+        from alteryx2python.tools.textinput import _infer_types, _normalize_row
+
+        infer, normalize = map(linker.function, (_infer_types, _normalize_row))
+        return [
+            f"fields = {bound('fields')}",
+            "if not fields or any(not field for field in fields) or len(set(fields)) != len(fields):",
+            '    raise ValueError("TextInput requires nonempty, unique fields")',
+            f"rows = [{normalize}(row, fields) for row in {bound('rows')}]",
+            f"return {infer}(pd.DataFrame(rows, columns=fields, dtype=object))",
+        ]
+    if kind == "Unique" and "unique_fields" in roots:
+        selections = {"Unique": "~duplicate", "Duplicates": "duplicate"}
+        return [
+            f"keys = {bound('unique_fields')} or list({frame}.columns)",
+            f'ordered = {frame}.sort_values(keys, kind="stable", na_position="first")',
+            'duplicate = ordered.duplicated(subset=keys, keep="first")',
+            "return " + ", ".join(
+                f"ordered.loc[{selections[anchor]}].copy()" for anchor in (outputs or ("Unique", "Duplicates"))
+            ),
+        ]
+    return None
+
+
 def lower_tabular(compiler, kind, config, frame):
     if kind == 'DataCleansing':
         from alteryx2python.tools.datacleansing import _clean_series
