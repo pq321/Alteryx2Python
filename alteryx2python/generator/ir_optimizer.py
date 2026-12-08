@@ -35,7 +35,9 @@ from alteryx2python.expressions.ast import (
 )
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.app_bindings import decode_macro_caller_values
-from alteryx2python.generator.macro_effects import EFFECT_TOOLS, MacroEffectSummary, summarize_macro_effects
+from alteryx2python.generator.macro_effects import (
+    EFFECT_TOOLS, POTENTIAL_EFFECT_TOOLS, MacroEffectSummary, effect_is_enabled, summarize_macro_effects,
+)
 from alteryx2python.generator.macro_sources import ordered_macro_outputs, resolve_macro_path
 from alteryx2python.generator.parameters import ParameterExpression, prepare_parameters
 from alteryx2python.generator.source_linker import UnsupportedLowering
@@ -43,7 +45,7 @@ from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 
 
 UI_NOOP_TOOLS = frozenset({"BrowseV2", "TextBox", "HtmlBox"})
-OBSERVABLE_SINK_TOOLS = EFFECT_TOOLS | {"MacroOutput"}
+EXPLICIT_SINK_TOOLS = EFFECT_TOOLS | {"MacroOutput"}
 
 
 @dataclass
@@ -695,6 +697,7 @@ class _IROptimizer:
         reusable_key_by_path: dict[str, str] = {}
         loop_key_by_path: dict[str, str] = {}
         used_keys = self._macro_keys
+        by_id = {node.node_id: node for node in self.workflow.nodes}
 
         def allocate_key(stem: str) -> str:
             base = _slug(stem)
@@ -722,7 +725,7 @@ class _IROptimizer:
             parsed_child.metadata["embedded_macro_bindings"] = bindings
             decoded = decode_macro_caller_values(_extract_macro_caller_answers(_norm_cfg(parent)), parsed_child)
             caller_answers = decoded.answers
-            effects = summarize_macro_effects(parsed_child, embedded, stack=(*self._macro_stack, str(path)))
+            effects = summarize_macro_effects(parsed_child, embedded, bindings=bindings, stack=(*self._macro_stack, str(path)))
             parent.metadata["macro_effects"] = asdict(effects)
             parent.metadata["macro_input_field_maps"] = decoded.input_field_maps
             boundary_names = {
@@ -747,10 +750,17 @@ class _IROptimizer:
                                               f"anchor; connected outputs: {connected}")
                 if iter_el is not None:
                     raise UnsupportedLowering(f"Iterative macro {path.name} requires a MacroOutput feedback boundary")
-                if not effects.has_effects:
+                if not (effects.has_effects or effects.has_disabled_python):
                     raise UnsupportedLowering(
                         f"Macro {path.name} has neither a MacroOutput boundary nor side effects or validation"
                     )
+                if (effects.sink_tools == ("JupyterCode",) and not effects.validation_tools
+                        and not effect_is_enabled(parent, by_id, self.workflow.edges,
+                                                  dynamic_containers=self._dynamic_nodes)):
+                    self.workflow.nodes.remove(parent)
+                    self.workflow.edges = [edge for edge in self.workflow.edges if edge.target_node_id != parent.node_id]
+                    self._record_elimination(parent.node_id, None, "eliminated", "disabled_python_effect_macro")
+                    continue
                 output_names = ()
 
             # Case 1a: Batch or Iterative Macro -> LoopMacroSpec
@@ -1037,6 +1047,9 @@ class _IROptimizer:
             if cfg.get("child_node_ids"):
                 cfg["child_node_ids"] = [prefix + str(v) for v in cfg["child_node_ids"]]
             cloned.metadata.setdefault("macro_source", macro_path)
+            cloned.metadata["macro_definition_chain"] = [
+                macro_path, *cloned.metadata.get("macro_definition_chain", ()),
+            ]
             cloned.metadata["macro_parent"] = (
                 prefix + str(cloned.metadata["macro_parent"])
                 if cloned.metadata.get("macro_parent")
@@ -1369,7 +1382,11 @@ class _IROptimizer:
         kept_nodes: list[NodeIR] = []
         removed_ids: set[str] = set()
         for node in self.workflow.nodes:
-            if node.tool_type in UI_NOOP_TOOLS:
+            if node.metadata.get("saved_metadata_placeholder"):
+                removed_ids.add(node.node_id)
+                self._record_elimination(node.node_id, None, "eliminated", "saved_metadata_placeholder")
+                changed = True
+            elif node.tool_type in UI_NOOP_TOOLS:
                 removed_ids.add(node.node_id)
                 self._record_elimination(node.node_id, None, "eliminated", f"ui_noop:{node.tool_type}")
                 changed = True
@@ -1429,9 +1446,8 @@ class _IROptimizer:
                 self._record_elimination(node.node_id, up.source_node_id, "eliminated", "identity_select")
                 return True
 
-        # 3c. Backward reachability from observable sinks (only when workflow has explicit sinks)
-        has_explicit_sinks = any(n.tool_type in OBSERVABLE_SINK_TOOLS or n.metadata.get("macro_effects", {}).get("has_effects")
-                                 for n in self.workflow.nodes)
+        # 3c. Explicit sinks choose the workflow's results. Effects keep additional branches live.
+        has_explicit_sinks = any(n.tool_type in EXPLICIT_SINK_TOOLS for n in self.workflow.nodes)
         if has_explicit_sinks:
             incoming.clear()
             outgoing.clear()
@@ -1439,12 +1455,17 @@ class _IROptimizer:
                 incoming.setdefault(edge.target_node_id, []).append(edge)
                 outgoing.setdefault(edge.source_node_id, []).append(edge)
             by_id = {n.node_id: n for n in self.workflow.nodes}
+            dynamic = self._dynamic_nodes | {n.node_id for n in self.workflow.nodes
+                                             if n.metadata.get("disabled_parameter") or n.metadata.get("disabled_binding")}
 
             roots: list[str] = [
                 n.node_id
                 for n in self.workflow.nodes
-                if n.tool_type in OBSERVABLE_SINK_TOOLS or n.tool_type in {"Message", "MacroInput", "MacroBoundaryInput"}
+                if n.tool_type in EXPLICIT_SINK_TOOLS or n.tool_type in {"Message", "MacroInput", "MacroBoundaryInput"}
+                or (n.tool_type in POTENTIAL_EFFECT_TOOLS
+                    and effect_is_enabled(n, by_id, self.workflow.edges, dynamic_containers=dynamic))
                 or n.metadata.get("macro_effects", {}).get("has_effects")
+                or n.tool_type == "UNKNOWN"
                 or (n.tool_type == "ControlContainer" and outgoing.get(n.node_id))
             ]
             # Preserve active containers that guard reachable nodes

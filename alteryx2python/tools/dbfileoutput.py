@@ -9,8 +9,10 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.file_capabilities import option_has_content, resolve_file_capability, xlsx_replacement_reference
+from alteryx2python.file_capabilities import split_file_selection as _split_alteryx_file_reference
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.flat_ascii import _xml_element
 from alteryx2python.tools.dbfileinput import _ExcelError, _normalize_excel_mixed_columns
 
 
@@ -30,13 +32,6 @@ def _format_option(config: dict[str, Any], name: str, default: str = "") -> str:
     if isinstance(value, dict):
         return str(value.get("text", (value.get("attributes") or {}).get("value", default)))
     return default if value is None else str(value)
-
-
-def _split_alteryx_file_reference(file_value: str) -> tuple[str, str | None]:
-    if "|||" not in file_value:
-        return file_value, None
-    path, selector = file_value.split("|||", 1)
-    return path, selector.strip()
 
 
 def _resolve_path(path_value: str, base_dir: str | None) -> Path:
@@ -81,22 +76,25 @@ def prepare_output_frame(frame, max_records, suppress_blank):
 
 
 def multi_file_partitions(frame, template, field, mode, keep_field, expected_suffix, *, excel, migrate_biff97=False):
-    """Build first-seen partitions and validate their references before writing."""
+    """Build row groups and validate their references before writing."""
     if field not in frame.columns:
         raise ValueError(f"MultiFile destination field {field!r} is missing")
     paths = {}
-    base, saved_sheet = _split_alteryx_file_reference(template)
+    base, saved_sheet = _split_alteryx_file_reference(template, "25" if excel else None)
     for index, value in enumerate(frame[field]):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"MultiFile destination field {field!r} contains a blank or non-text value")
-        if mode == "suffix":
+        if mode == "filename":
+            name, selector = base, value.strip()
+            validate_excel_output_sheet(selector)
+        elif mode == "suffix":
             if any(char in value for char in '/\\:*?"<>|'):
                 raise ValueError(f"MultiFile suffix in {field!r} is not a filename component")
             path = PureWindowsPath(base)
             name, selector = str(path.with_name(path.stem + value + path.suffix)), saved_sheet
         else:
             reference = xlsx_replacement_reference(value.strip()) if migrate_biff97 else value.strip()
-            name, selector = _split_alteryx_file_reference(reference)
+            name, selector = _split_alteryx_file_reference(reference, "25" if excel else None)
             if selector is None:
                 selector = saved_sheet
         suffix = PureWindowsPath(name).suffix.casefold()
@@ -107,6 +105,16 @@ def multi_file_partitions(frame, template, field, mode, keep_field, expected_suf
         if excel:
             validate_excel_output_sheet(excel_output_selection(selector)[0])
         paths.setdefault((name, selector), []).append(index)
+    if mode == "filename":
+        names = {}
+        grouped = {}
+        # Designer processes exact-name groups in ordinal order, then writes
+        # case variants to the same worksheet in that order.
+        for (name, selector), indexes in sorted(paths.items()):
+            identity = selector.casefold()
+            key = names.setdefault(identity, (name, selector))
+            grouped.setdefault(key, []).extend(indexes)
+        paths = grouped
     for (name, selector), indexes in paths.items():
         rows = frame.iloc[indexes].copy()
         if not keep_field:
@@ -114,6 +122,61 @@ def multi_file_partitions(frame, template, field, mode, keep_field, expected_suf
             if "alteryx_schema" in rows.attrs:
                 rows.attrs["alteryx_schema"] = [item for item in rows.attrs["alteryx_schema"] if item["name"] != field]
         yield name, selector, rows
+
+
+def write_excel_partitions(paths, partitions, *, mode, **settings):
+    """Build and verify each workbook before publishing this node's destinations."""
+    from shutil import copyfile
+    from tempfile import TemporaryDirectory
+
+    planned = {}
+    original_paths = {}
+    seen_sheets = set()
+    needed_directories = set()
+    with TemporaryDirectory(prefix="alteryx-excel-") as temporary:
+        for path, (reference, selector, rows) in zip(paths, partitions, strict=True):
+            target_path = path.resolve()
+            identity = str(target_path).casefold()
+            parents = {str(parent).casefold() for parent in target_path.parents}
+            if identity in needed_directories or parents.intersection(planned):
+                raise ValueError(f"Excel destination conflicts with a required directory: {path}")
+            needed_directories.update(parents)
+            sheet, bounds = excel_output_selection(selector)
+            validate_excel_output_sheet(sheet)
+            sheet_key = (identity, sheet.casefold())
+            if sheet_key in seen_sheets or (identity in original_paths and original_paths[identity] != reference):
+                raise ValueError(f"MultiFile destinations collide at {path} ({sheet})")
+            seen_sheets.add(sheet_key)
+            if identity not in planned:
+                if path.exists() and not path.is_file():
+                    raise ValueError(f"Excel destination is not a file: {path}")
+                for parent in path.parents:
+                    if parent.exists() and not parent.is_dir():
+                        raise ValueError(f"Excel destination parent is not a directory: {parent}")
+                scratch = Path(temporary) / f"{len(planned)}{path.suffix}"
+                planned[identity] = (path, scratch)
+                original_paths[identity] = reference
+                initial = path if path.is_file() else None
+                write_mode = mode
+            else:
+                _, scratch = planned[identity]
+                initial = None
+                write_mode = "overwrite_sheet" if mode == "replace_file" else mode
+            try:
+                write_xlsx(scratch, rows, sheet, mode=write_mode, cell_range=bounds,
+                           initial_workbook=initial, **settings)
+            except Exception as exc:
+                raise ValueError(f"Excel preflight failed for {path} ({sheet}): {exc}") from exc
+
+        committed = []
+        for path, scratch in planned.values():
+            try:
+                ensure_output_directory(path.parent)
+                _stage_excel_write(path, lambda target: copyfile(scratch, target))
+            except OSError as exc:
+                completed = ", ".join(map(str, committed)) or "none"
+                raise OSError(f"Excel commit failed for {path}; committed destinations: {completed}. {exc}") from exc
+            committed.append(path)
 
 
 def validate_multi_file_paths(paths):
@@ -805,6 +868,9 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     suffix = path.suffix.casefold()
     if suffix not in {".xlsx", ".xlsm"} or (expected_suffix and suffix != expected_suffix):
         raise ValueError(f"Excel output requires a {expected_suffix or '.xlsx or .xlsm'} destination: {path}")
+    validate_excel_output_sheet(sheet)
+    if frame.shape[1] > 16384 or len(frame) + int(header and bool(frame.shape[1])) > 1048576:
+        raise ValueError("Output exceeds Excel worksheet capacity")
     ensure_output_directory(path.parent)
     frame = _normalize_excel_mixed_columns(frame.copy(deep=False))
     frame = _convert_excel_temporal_columns(frame)
@@ -876,7 +942,10 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                 for row in zip(*col_lists):
                     page.append(stream_row(page, row))
         else:
-            existing = sheet in book.sheetnames
+            existing_title = next((title for title in book.sheetnames if title.casefold() == sheet.casefold()), None)
+            existing = existing_title is not None
+            if existing:
+                sheet = existing_title
             if mode == "create" and existing:
                 raise ValueError(f"Worksheet already exists: {sheet}")
             if existing and mode == "overwrite_sheet" and not cell_range:
@@ -894,7 +963,7 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                 start_col, start_row, end_col, end_row = range_boundaries(bounded_range)
                 if not (1 <= start_col <= end_col <= 16384 and 1 <= start_row <= end_row <= 1048576):
                     raise ValueError(f"Invalid Excel range {cell_range}")
-            if existing and mode in {"append", "delete_and_append"} and (append_map or cell_range or mode == "delete_and_append"):
+            if mode in {"append", "delete_and_append"} and (append_map or cell_range or mode == "delete_and_append"):
                 frame, start_row, header = _excel_append_region(
                     page, frame, header, mode, start_col, start_row, end_col, end_row, append_map, append_fields,
                 )
@@ -916,6 +985,8 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                 if last_row:
                     start_row = last_row + 1
                     header = False
+                if start_row + len(frame) + int(header) - 1 > end_row:
+                    raise ValueError("Output exceeds Excel worksheet capacity")
             if sheet_index is not None and mode == "overwrite_sheet":
                 current = book.sheetnames.index(sheet)
                 book.move_sheet(sheet, offset=min(sheet_index, len(book.sheetnames) - 1) - current)
@@ -987,12 +1058,12 @@ def excel_preserve_format(config):
     return _format_option(config, "PreserveFormat", "False").strip().lower() in {"true", "1"}
 
 
-def excel_append_map(config):
+def excel_append_map(config, *, mode=None):
     """Return (mode, source/destination pairs) from the whole native option."""
     from xml.etree import ElementTree as ET
 
-    from alteryx2python.tools.flat_ascii import _xml_element
-
+    if (mode if mode is not None else excel_output_mode(config)) not in {"append", "delete_and_append"}:
+        return None, []
     option = (config.get("format_specific_options") or {}).get("AppendMap")
     if not option_has_content(option):
         return None, []
@@ -1023,11 +1094,13 @@ def excel_append_map(config):
     pairs = []
     for field in root:
         attrs = {key.casefold(): value for key, value in field.attrib.items()}
-        source, target = attrs.get("source"), attrs.get("destination")
+        source = attrs.get("source")
+        destinations = {attrs[key] for key in ("dest", "destination") if key in attrs}
+        target = next(iter(destinations)) if len(destinations) == 1 else None
         if (field.tag.casefold() not in {"field", "appendfield"} or len(field) or (field.text or "").strip()
-                or not source or not target or attrs.keys() - {"source", "destination", "keycol"}
+                or not source or not target or attrs.keys() - {"source", "dest", "destination", "keycol"}
                 or attrs.get("keycol", "").casefold() not in {"", "0", "false"}):
-            raise ValueError("Excel AppendMap requires unambiguous Source and Destination attributes")
+            raise ValueError("Excel AppendMap requires unambiguous Source and Dest/Destination attributes")
         pairs.append([source, target])
     if any(len(set(names)) != len(pairs) for names in zip(*pairs)):
         raise ValueError("Excel AppendMap contains duplicate source or destination names")
@@ -1088,7 +1161,7 @@ def dbfileoutput_tool(
     file_value = str(config.get("file", ""))
     if not file_value:
         raise ValueError("DbFileOutput config requires file")
-    raw_path, selector = _split_alteryx_file_reference(file_value)
+    raw_path, selector = _split_alteryx_file_reference(file_value, _file_attribute(config, "FileFormat"))
     runtime = context.runtime_config or {}
     base = runtime.get('input_dir') if runtime.get('use_workflow_output_paths') else None
     path = _resolve_path(raw_path, base or config.get("base_dir"))
@@ -1107,17 +1180,18 @@ def dbfileoutput_tool(
             config["keep_file_field"], spec.suffix, excel=kind == "excel", migrate_biff97="_saved_biff97_file" in config,
         ))
         destinations = [_resolve_path(name, base or config.get("base_dir")) for name, _, _ in partitions]
-        validate_multi_file_paths(destinations)
-        for target, (_, selection, rows) in zip(destinations, partitions, strict=True):
-            if kind == "csv":
+        if kind == "excel":
+            _, header = xlsx_output_options(config, selector if config["multi_file_type"].casefold() == "suffix" else None)
+            append_map, append_fields = excel_append_map(config)
+            write_excel_partitions(
+                destinations, partitions, header=header, mode=excel_output_mode(config),
+                preserve_format=excel_preserve_format(config), append_map=append_map,
+                append_fields=append_fields, expected_suffix=spec.suffix,
+            )
+        else:
+            validate_multi_file_paths(destinations)
+            for target, (_, _, rows) in zip(destinations, partitions, strict=True):
                 _write_delimited_text(target, rows, config)
-            else:
-                sheet, header = xlsx_output_options(config, selection)
-                _, bounds = excel_output_selection(selection)
-                append_map, append_fields = excel_append_map(config)
-                write_xlsx(target, rows, sheet, header=header, mode=excel_output_mode(config), cell_range=bounds,
-                           preserve_format=excel_preserve_format(config), append_map=append_map,
-                           append_fields=append_fields, expected_suffix=spec.suffix)
         return {}
     if kind == "csv":
         _write_delimited_text(path, output_frame, config)

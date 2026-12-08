@@ -25,7 +25,9 @@ from .diagnostics import (
     additional_blockers, attach_blocker_xml, blocker_summary, blocker_summary_markdown, compiler_blocker,
     markdown_cell, missing_macro_references, workflow_identity, workflow_label,
 )
-from .generator.macro_sources import collect_macro_sources, explicit_macro_roots, local_macro_sources, portfolio_macro_roots
+from .generator.macro_sources import (
+    collect_macro_sources, explicit_macro_roots, local_macro_sources, package_macro_roots, portfolio_macro_roots,
+)
 from .generator.package_compiler import ModularPackageGenerator
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
@@ -158,6 +160,7 @@ def _compile_one(
     }
     definition_path = workflow_path if members or cached else source
     roots = (definition_path.parent, *macro_roots)
+    owners = macro_roots[:1] if members else ()
     workflow = None
     data = None
     stage = "parse"
@@ -171,7 +174,7 @@ def _compile_one(
         entry["node_count"] = len(workflow.nodes)
         entry["tool_types"] = sorted({node.tool_type for node in workflow.nodes})
         stage = "macro_resolve"
-        with portfolio_macro_roots(roots):
+        with package_macro_roots(owners), portfolio_macro_roots(roots):
             bindings = {}
             macro_sources, missing_macros = collect_macro_sources(workflow, snapshot_bindings=bindings)
             if macro_sources:
@@ -210,7 +213,7 @@ def _compile_one(
         entry["blockers"] = [{**blocker, "primary": True}, *recovered]
         if workflow is not None:
             try:
-                with portfolio_macro_roots(roots):
+                with package_macro_roots(owners), portfolio_macro_roots(roots):
                     inventory, _ = collect_workflow_inventory(
                         workflow, delivery_scan=True, delivery_profile=delivery_profile, prepare=False,
                     )

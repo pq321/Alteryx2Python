@@ -7,7 +7,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 
 import pandas as pd
 
-from alteryx2python.file_capabilities import resolve_file_capability, table_format
+from alteryx2python.file_capabilities import resolve_file_capability, split_table_reference, table_format
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_text
 from alteryx2python.tools.blobinput import blob_input_options as target_blob_input_options, read_blob_rows
@@ -54,16 +54,18 @@ def target_table_format(code: str, suffix: str) -> str | None:
 
 def effective_table_binding(entry, file_reference, file_format, binding, *, input_side):
     """Resolve the supported Action-driven table formats using the effective reference."""
-    filename, _, selector = str(file_reference).partition("|||")
     formats = {"0": "csv", "25": "excel", "56": "excel"}
     code = str(file_format).strip()
     family = formats.get(code)
     if family is None:
         raise ValueError(f"Unsupported Action FileFormat: {code}")
+    filename, marker, selector = split_table_reference(file_reference, code)
+    if not marker and family == entry.get("format") == "excel":
+        selector = entry.get("action_selector", "")
     suffix = PureWindowsPath(filename).suffix.casefold()
     allowed = {"0": {".csv", ".tsv", ".txt", ".data", ".eml"},
                "25": {".xlsx", ".xlsm"}, "56": {".xlsm"}}
-    if suffix not in allowed[code]:
+    if suffix not in allowed[code] and not (code == "25" and input_side and suffix not in {".csv", ".tsv", ".txt", ".data", ".eml"}):
         raise ValueError(f"Action FileFormat {code} does not match the file extension: {suffix}")
     if selector and family != "excel":
         raise ValueError("A worksheet or range selector requires Excel FileFormat")
@@ -77,7 +79,7 @@ def effective_table_binding(entry, file_reference, file_format, binding, *, inpu
             raise ValueError(f"Unsupported settings for Action FileFormat {code}: {alternate_error}")
         for key in ("encoding", "delimiter", "quote_mode", "line_terminator", "quoting", "quotechar",
                     "on_bad_lines", "quote_record_break", "replace_sheet", "preserve_format", "excel_mode",
-                    "append_map", "append_fields", "initial_workbook", "sheet_index", "allow_legacy_xls"):
+                    "append_map", "append_fields", "saved_append_map", "initial_workbook", "sheet_index", "allow_legacy_xls"):
             entry.pop(key, None)
         entry.update(alternate)
     entry.update(binding, format=family, expected_suffix=suffix)
@@ -92,14 +94,14 @@ def effective_table_binding(entry, file_reference, file_format, binding, *, inpu
             entry["quote_mode"] = quote_mode
     elif not input_side:
         if output_mode is not None:
-            entry["excel_mode"] = excel_output_mode({"format_specific_options": {"OutputOption": output_mode}})
-            if entry.get("append_map") and entry["excel_mode"] not in {"append", "delete_and_append"}:
-                raise ValueError("Excel AppendMap requires Append or Delete output mode")
+            entry["_action_output_option"] = output_mode
         if preserve_format is not None:
             entry["preserve_format"] = preserve_format
     if input_side:
         limit = entry.pop("action_max_rows", None)
-        entry.update(skip_rows=entry.pop("action_skip_rows", 0), max_rows=limit if limit != -1 else None)
+        skip = entry.pop("action_skip_rows", 0)
+        entry.update(skip_rows=skip, max_rows=limit if limit != -1 else None,
+                     selector_skip_rows=skip, selector_max_rows=-1 if limit is None else limit)
         for key in ("sheet_name", "defined_name", "usecols", "sheet_list"):
             entry.pop(key, None)
         if family == "excel":
@@ -324,7 +326,7 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         raise UnsupportedLowering(spec.reason_detail)
     kind = spec.format_name
     if config.get("multi_file"):
-        from alteryx2python.tools.dbfileoutput import multi_file_partitions, validate_multi_file_paths
+        from alteryx2python.tools.dbfileoutput import multi_file_partitions, validate_multi_file_paths, write_excel_partitions
 
         if config.get("_file_parameter") or output_parameter:
             raise UnsupportedLowering("MultiFile output owns its destinations through a data field")
@@ -341,29 +343,30 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
             f"groups = list({split}(output, {args}, excel={kind == 'excel'}, "
             f"migrate_biff97={'_saved_biff97_file' in config}))",
             f"paths = [{resolve_output}(name, output_dir, input_dir, use_workflow_output_paths) for name, _, _ in groups]",
-            f"{validate}(paths)",
-            "for path, (name, selector, rows) in zip(paths, groups, strict=True):",
         ]
         if kind == "excel":
-            writer = compiler.linker.function(write_xlsx)
-            selection = compiler.linker.function(excel_output_selection)
-            _, header = xlsx_output_options(config, selector)
+            writer = compiler.linker.function(write_excel_partitions)
+            _, header = xlsx_output_options(config, selector if mode == "suffix" else None)
             append_map, append_fields = excel_append_map(config)
-            lines += [
-                f"    sheet, bounds = {selection}(selector)",
-                f"    {writer}(path, rows, sheet, header={header!r}, mode={excel_output_mode(config)!r}, "
-                f"cell_range=bounds, expected_suffix={spec.suffix!r}, preserve_format={excel_preserve_format(config)!r}, "
-                f"append_map={append_map!r}, append_fields={append_fields!r})",
-            ]
+            lines.append(
+                f"{writer}(paths, groups, header={header!r}, mode={excel_output_mode(config)!r}, "
+                f"expected_suffix={spec.suffix!r}, preserve_format={excel_preserve_format(config)!r}, "
+                f"append_map={append_map!r}, append_fields={append_fields!r})"
+            )
+            if register:
+                lines += ["for path, (name, _, _) in zip(paths, groups, strict=True):",
+                          "    email_outputs[os.path.normcase(os.path.normpath(name))] = path"]
         else:
             writer = compiler.linker.function(write_delimited_table)
             header, delimiter, ending, encoding, quote_mode = delimited_output_options(config)
-            lines.append(
+            lines += [
+                f"{validate}(paths)",
+                "for path, (name, selector, rows) in zip(paths, groups, strict=True):",
                 f"    {writer}(path, rows, header={header!r}, delimiter={delimiter!r}, line_ending={ending!r}, "
                 f"encoding={encoding!r}, quote_mode={quote_mode!r})",
-            )
-        if register:
-            lines.append("    email_outputs[os.path.normcase(os.path.normpath(name))] = path")
+            ]
+            if register:
+                lines.append("    email_outputs[os.path.normcase(os.path.normpath(name))] = path")
         return [*lines, "return None"]
     if kind == "excel":
         expected_suffix = f".{spec.subtype}"
@@ -379,11 +382,12 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
         bounds_expr = repr(bounds)
         if not output_parameter and (parameter := config.get("_file_parameter")):
             selection = compiler.linker.function(excel_output_selection)
+            split_reference = compiler.linker.function(split_table_reference)
             lines += [
-                f'filename, _, selector = str({parameter} or {raw!r}).partition("|||")',
+                f"filename, marker, selector = {split_reference}({parameter} or {raw!r}, '25')",
                 f'if Path(filename).suffix.lower() != {expected_suffix!r}:',
                 f'    raise ValueError("Excel output requires a {expected_suffix} destination")',
-                f"sheet, bounds = {selection}(selector) if selector else {(sheet, bounds)!r}",
+                f"sheet, bounds = {selection}(selector) if marker else {(sheet, bounds)!r}",
             ]
             destination = f"{resolve_output}(filename, output_dir, input_dir, use_workflow_output_paths)"
             sheet_expr = "sheet"
@@ -446,11 +450,11 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
 
 def lower_sqlite_input(config, linker):
     """Emit a local SQLite reader; the caller owns any bound query parameter."""
-    from alteryx2python.tools.indb import read_sqlite_input, sqlite_input_options
+    from alteryx2python.tools.indb import read_sqlite_input, resolve_sqlite_connection, sqlite_input_options
 
     try:
-        database, query = sqlite_input_options(config)
-    except ValueError as exc:
+        database, query, mapped = sqlite_input_options(config)
+    except (ValueError, NotImplementedError) as exc:
         raise UnsupportedLowering(
             f"LockInInput requires a supported local SQLite connection and table/query: {exc}"
         ) from exc
@@ -460,7 +464,11 @@ def lower_sqlite_input(config, linker):
     ):
         raise UnsupportedLowering("LockInInput query binding must be a named Python parameter")
     reader = linker.function(read_sqlite_input)
-    return [f"return {reader}({database!r}, {query_parameter if query_parameter else repr(query)})"]
+    source = repr(database)
+    if mapped:
+        resolve = linker.function(resolve_sqlite_connection)
+        source = f"{resolve}({source})"
+    return [f"return {reader}({source}, {query_parameter if query_parameter else repr(query)})"]
 
 
 def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[str] | None:
@@ -513,7 +521,7 @@ def lower_io(kind: str, config: dict, frame: str | None, compiler=None) -> list[
         file_value = str(config.get("file", ""))
         if not file_value:
             raise UnsupportedLowering(f"{kind} config requires file")
-        raw, selector = _split_alteryx_file_reference(file_value)
+        raw, selector = _split_alteryx_file_reference(file_value, (config.get("file_attributes") or {}).get("FileFormat"))
         return _input(config, raw, selector, compiler) if kind == "DbFileInput" else _output(config, raw, selector, frame, compiler)
     except (ValueError, TypeError, OverflowError, NotImplementedError) as exc:
         if isinstance(exc, UnsupportedLowering):

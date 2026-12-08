@@ -201,10 +201,16 @@ def test_excel_blank_header_names_and_explicit_range_width(tmp_path, selector, l
 
 
 def test_excel_missing_engine_retains_runtime_blocker(tmp_path, monkeypatch):
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.save(tmp_path / "input.xlsx")
+    book.close()
+
     def missing_engine(*args, **kwargs):
         raise ImportError("missing optional engine")
 
-    config = {"file": "input.xlsx", "base_dir": str(tmp_path)}
+    config = {"file": "input.xlsx|||<List of Sheet Names>", "base_dir": str(tmp_path)}
     run = _compile("DbFileInput", config)
     monkeypatch.setattr(pd, "ExcelFile", missing_engine)
     with pytest.raises(NotImplementedError, match="optional Excel engine"):

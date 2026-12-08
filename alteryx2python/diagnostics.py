@@ -224,7 +224,9 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
                     recursive = resolved is not None
         traceback = traceback.tb_next
 
-    match = re.search(r"\b(?:node|tool)(?:[_ ]id)?[: ]+\s*#?['\"]?(\d+)\b|#(\d+)\b", message, re.I)
+    match = None if getattr(error, "api", None) or issue.get("api") else re.search(
+        r"\b(?:node|tool)(?:[_ ]id)?[: ]+\s*#?['\"]?(\d+)\b|#(\d+)\b", message, re.I,
+    )
     reported_id = (match[1] or match[2]) if match else None
     if node and (reported_id is None or reported_id in (node.node_id, node.source_tool_id)) and (
         node_id is None or node_id == node.node_id
@@ -259,8 +261,8 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         "macro_chain": chain,
         "location": location,
     }
-    for key in ("reason_code", "api", "script_line"):
-        if (value := getattr(error, key, None)) is not None:
+    for key in ("reason_code", "api", "script_line", "edges"):
+        if (value := issue.get(key, getattr(error, key, None))) is not None:
             blocker[key] = value
     if code in {"ambiguous_macro", "inferred_scheduling_conflict"}:
         blocker["reason_code"] = code
@@ -277,6 +279,23 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
             blocker["source"] = workflow.source_file
     if macro_reference:
         blocker["reference"] = str(macro_reference)
+    sites = getattr(error, "macro_call_sites", ())
+    if sites:
+        blocker.update(sites[0])
+        blocker["macro_call_sites"] = sites
+    for key in ("source", "macro_chain", "macro_call_path"):
+        if key in issue:
+            blocker[key] = issue[key]
+    if node is not None:
+        blocker["source_tool_id"] = node.source_tool_id
+        if node.metadata.get("macro_parent") and (sites or "macro_call_path" not in issue):
+            parent_path = node.metadata["macro_parent"].split("__")
+            blocker["macro_call_path"] = [*blocker.get("macro_call_path", ()), *parent_path]
+            blocker["node_id"] = node.source_tool_id
+            if definitions := node.metadata.get("macro_definition_chain"):
+                prefix = blocker["macro_chain"] if sites else []
+                blocker["macro_chain"] = [*prefix, *definitions]
+                blocker["source"] = definitions[-1]
     if action is not None and workflow is not None and workflow.source_xml:
         from alteryx2python.runtime.app_config import _value
 
@@ -365,7 +384,10 @@ def _blocker_site(blocker):
     reference = blocker.get("xml_ref")
     chain = tuple(PureWindowsPath(path).name.casefold() for path in blocker.get("macro_chain") or ())
     node = tuple(reference) if reference else blocker.get("node_id")
-    return chain, tuple(blocker.get("macro_call_path") or ()), node
+    call = (blocker.get("api"), blocker.get("script_line")) if blocker.get("reason_code") in {
+        "conflicting_input_name", "missing_input_anchor",
+    } else None
+    return chain, tuple(blocker.get("macro_call_path") or ()), node, call
 
 
 def _evidence_rank(item):
@@ -378,6 +400,17 @@ def _merge_blockers(left, right):
     for key in ("node_id", "tool_type", "location", "source", "macro_chain"):
         if not merged.get(key) and other.get(key):
             merged[key] = other[key]
+    observations = []
+    for item in (left, right):
+        evidence = item.get("observations") or [{
+            key: item[key] for key in ("origin", "code", "stage", "location", "source", "xml_line")
+            if item.get(key) is not None
+        }]
+        for observation in evidence:
+            if observation and observation not in observations:
+                observations.append(observation)
+    if observations:
+        merged["observations"] = observations
     if snippet := max((left.get("xml_snippet") or "", right.get("xml_snippet") or ""), key=len):
         merged["xml_snippet"] = snippet
     return merged
@@ -399,12 +432,13 @@ def deduplicate_blockers(blockers):
     unique = []
     for sites in by_key.values():
         for site, item in list(sites.items()):
-            chain, call_path, node = site
+            chain, call_path, node, call = site
             matches = [
                 other for other in sites if other != site and other[2] is not None
                 and (node is None or other[2] == node)
                 and (not chain or chain == other[0])
                 and (not call_path or call_path == other[1])
+                and (call is None or call == other[3])
             ]
             if len(matches) == 1:
                 match = matches[0]
@@ -694,8 +728,8 @@ def blocker_summary(entries):
                     'label': workflow_label(entry), 'source': entry['source'],
                     'definition_source': blocker.get('source'),
                     **{key: blocker.get(key) for key in ('node_id', 'tool_type', 'message', 'xml_snippet',
-                        'source_kind', 'event_id', 'event_kind', 'when', 'macro_chain', 'macro_call_path',
-                        'reason_code', 'api', 'script_line', 'cycle', 'constraints', 'candidates')},
+                        'source_kind', 'event_id', 'event_kind', 'when', 'enabled', 'macro_chain', 'macro_call_path',
+                        'reason_code', 'api', 'script_line', 'edges', 'cycle', 'constraints', 'candidates')},
                 })
 
     def ranked(groups):
@@ -763,8 +797,8 @@ def blocker_details_markdown(summary):
             if item['definition_source'] and item['definition_source'] != (item['local_cached_path'] or item['source']):
                 evidence_keys.append('definition_source')
             evidence_keys.extend(key for key in (
-                'source_kind', 'event_id', 'event_kind', 'when', 'macro_chain', 'macro_call_path',
-                'reason_code', 'api', 'script_line', 'cycle', 'constraints', 'candidates',
+                'source_kind', 'event_id', 'event_kind', 'when', 'enabled', 'macro_chain', 'macro_call_path',
+                'reason_code', 'api', 'script_line', 'edges', 'cycle', 'constraints', 'candidates',
             ) if item.get(key) is not None and item[key] != [])
             lines.extend(f'- {key} `{item[key] or "—"}`' for key in evidence_keys)
             lines.extend(['', *fenced(item['message'])])

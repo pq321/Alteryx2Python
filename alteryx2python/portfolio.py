@@ -32,7 +32,7 @@ from .diagnostics import (
 )
 from .generator.macro_sources import (
     MACRO_SUFFIXES, MacroResolutionError, explicit_macro_roots, fingerprint_macro_sources, local_macro_sources,
-    portfolio_macro_roots,
+    package_macro_roots, portfolio_macro_roots, track_macro_lookups,
 )
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
@@ -43,6 +43,7 @@ from .workflow_audit import (
 )
 
 
+ANALYSIS_CONTRACT_VERSION = 2
 WORKFLOWS = {".yxmd", ".yxwz"}
 PACKAGES = {".yxzp", ".zip"}
 SOURCES = WORKFLOWS | PACKAGES
@@ -64,7 +65,7 @@ PUBLIC_FINDINGS = {
     "inferred_scheduling_conflict",
     "external_path_binding", "input_unreadable", "invalid_workflow", "macro_caller_configuration", "macro_workflow_event",
     "macro_output_configuration", "missing_file_configuration", "no_final_file_output",
-    "python_output_conditional", "python_tool", "recursive_macro", "side_effect_delivery",
+    "python_output_conditional", "python_tool", "recursive_macro", "saved_metadata_placeholder", "side_effect_delivery",
     "target_contract_boundary", "unimplemented_format_option", "unreadable_macro",
     "unbound_question", "unregistered_expression_functions", "unresolved_macro", "unsupported_action_destination",
     "unsupported_action_mode", "unsupported_datetime_format", "unsupported_filter_operator",
@@ -258,6 +259,28 @@ def _cache_key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
+def _content_hash(path):
+    try:
+        with Path(path).open("rb") as stream:
+            digest = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+            return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _definition_manifest(directory):
+    return {path.relative_to(directory).as_posix(): _content_hash(path)
+            for path in sorted(directory.rglob("*"))
+            if path.suffix.casefold() in DEFINITIONS and path.is_file()}
+
+
+def _cache_members_match(entry):
+    saved = entry.get("definitions")
+    return saved is not None and _definition_manifest(Path(entry["local_dir"])) == saved
+
+
 def _cache_stem(stem):
     safe = re.sub(r'[^\w.-]+', '_', stem).strip(' .')[:72].rstrip(' .')
     return safe if safe and not PureWindowsPath(safe).is_reserved() else f'archive_{safe}'
@@ -357,11 +380,12 @@ class _ExtractionCache:
             info = source.stat()
             self._load()
             entry = self.entries.get(key)
+            source_hash = _content_hash(source)
             previous_limit = entry.get('max_xml_bytes', 32 * 1024**2) if entry else 0
             if (entry and entry['source_size'] == info.st_size and entry['source_mtime_ns'] == info.st_mtime_ns
                     and (previous_limit == _xml_limit() or previous_limit < _xml_limit() and not entry['errors'])
-                    and Path(entry['local_dir']).is_dir()
-                    and all(Path(workflow['local_path']).is_file() for workflow in entry['workflows'])):
+                    and entry.get('source_hash') == source_hash
+                    and Path(entry['local_dir']).is_dir() and _cache_members_match(entry)):
                 return entry
 
             parent = self.extracted if archive else self.extracted / 'standalone'
@@ -369,12 +393,12 @@ class _ExtractionCache:
             build = parent / f'.{uuid4().hex}.tmp'
             build.mkdir()
             try:
-                return self._build(source, key, info, archive, parent, build)
+                return self._build(source, key, info, source_hash, archive, parent, build)
             finally:
                 if build.exists():
                     rmtree(build, ignore_errors=True)
 
-    def _build(self, source, key, info, archive, parent, build):
+    def _build(self, source, key, info, source_hash, archive, parent, build):
         if archive:
             staged = stage_remote_source(source, self.directory / 'downloads' / uuid4().hex)
             definitions, errors = _cache_archive(staged, source, (), build / 'definitions', PackageBudget())
@@ -399,7 +423,8 @@ class _ExtractionCache:
         entry = {
             'source_path': str(source), 'archive_name': source.name if archive else None,
             'archive_stem': source.stem if archive else None, 'source_size': info.st_size,
-            'source_mtime_ns': info.st_mtime_ns, 'max_xml_bytes': _xml_limit(),
+            'source_mtime_ns': info.st_mtime_ns, 'source_hash': source_hash, 'max_xml_bytes': _xml_limit(),
+            'definitions': _definition_manifest(target),
             'local_dir': str(target), 'errors': errors,
             'workflows': [
                 {'member': ' / '.join(members) or path.name, 'members': list(members), 'workflow_name': path.name,
@@ -433,7 +458,12 @@ def _project_macro_patterns(patterns, findings):
         macro["sink_only"] = macro["node_id"] in sink_only
 
 
-def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=False):
+def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=False, owners=()):
+    with package_macro_roots(owners):
+        return _audit_workflow_file(path, source, members, roots, delivery_profile, cached=cached)
+
+
+def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cached):
     stage = "parse"
     workflow = None
     data = None
@@ -523,7 +553,7 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
     primary = next((item for item in candidates if item["category"] != "delivery_policy"), None)
     if primary is not None:
         primary["primary"] = True
-    wave = 3 if primary is not None else 2 if findings else 1
+    wave = 3 if primary is not None else 2 if any(item.get("impact") != "observation" for item in findings) else 1
     attach_blocker_xml([*findings, *saved_findings], data, source=workflow.source_file)
     return {"source": str(source), "members": list(members), "wave": wave, "kind": "workflow",
             "tools": sorted({node.tool_type for node in workflow.nodes}), "findings": findings,
@@ -551,7 +581,7 @@ def _scan_package(path, source, members, work_dir, budget, macro_roots, delivery
                 f"{work_dir.name}-{index}"
             ), budget, roots, delivery_profile))
         elif suffix in WORKFLOWS:
-            rows.append(_scan_workflow(work_dir / member, source, location, roots, delivery_profile))
+            rows.append(_scan_workflow(work_dir / member, source, location, roots, delivery_profile, owners=(work_dir,)))
     if not any(row["kind"] != "skipped_asset" for row in rows):
         if members and all(member.suffix.lower() in PACKAGES for member in entries):
             rows.append({"source": str(source), "members": list(members), "kind": "skipped_asset",
@@ -693,7 +723,8 @@ def _scan_cached(job, macro_roots, cache, cached_path, delivery_profile):
             macro_roots = (root, *macro_roots)
     rows = list(errors)
     for local, members, roots in definitions:
-        row = _scan_workflow(local, source, members, (*roots, *macro_roots), delivery_profile, cached=True)
+        row = _scan_workflow(local, source, members, (*roots, *macro_roots), delivery_profile,
+                             cached=True, owners=roots[:1] if members else ())
         rows.append({**row, **workflow_identity(source, members, local)})
     return rows
 
@@ -728,7 +759,8 @@ def _aggregate(rows, source_count):
         waves[f"wave_{row['wave']}"] += 1
         tools.update({tool if tool in known_tools else "UnknownOrCustom" for tool in row.get("tools", ())})
         keys = set()
-        findings = [finding for finding in row["findings"] if finding.get("category") is None]
+        findings = [finding for finding in row["findings"] if finding.get("category") is None
+                    and finding.get("impact") != "observation"]
         for finding in (*findings, *row.get("blockers", ())):
             code = finding["code"] if finding["code"] in PUBLIC_FINDINGS else "other_review"
             if tool := finding.get("tool_type"):
@@ -906,6 +938,35 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
                                    refresh_every, cache_dir, max_xml_bytes, delivery_profile)
 
 
+def _checkpoint_dependencies(paths):
+    return {str(path): _content_hash(path) for path in sorted(paths)}
+
+
+def _scan_result(scan, args, max_xml_bytes, macro_roots, *, save_checkpoint):
+    if not save_checkpoint:
+        return _scan_with_limit(scan, args, max_xml_bytes, macro_roots), None, {}
+    source = args[0][0]
+    source_hash = _content_hash(source)
+    with track_macro_lookups() as lookups:
+        rows = _scan_with_limit(scan, args, max_xml_bytes, macro_roots)
+    return rows, source_hash, _checkpoint_dependencies(lookups)
+
+
+def _checkpoint_matches(record, source, root, cache, cached_path):
+    if (not record or record.get("discovery_root") != str(root)
+            or not record.get("source_hash") or record["source_hash"] != _content_hash(source)):
+        return False
+    lookups = record.get("macro_lookups")
+    if lookups is None or _checkpoint_dependencies(map(Path, lookups)) != lookups:
+        return False
+    if cached_path is not None:
+        return record.get("extracted_definitions") == _definition_manifest(cached_path[2][0])
+    if cache is not None and (source.suffix.casefold() in PACKAGES or _remote(source)):
+        entry = cache.entries.get(_cache_key(source))
+        return bool(entry and entry.get("source_hash") == record["source_hash"] and _cache_members_match(entry))
+    return True
+
+
 def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, verbose, refresh_every,
                         cache_dir, max_xml_bytes, delivery_profile):
     checkpoint = None
@@ -915,8 +976,12 @@ def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, v
         archived = rescan and _archive_scan_reports(output_dir)
         if not (resume or archived) and any(path.name != ".scan.lock" for path in output_dir.iterdir()):
             raise FileExistsError(output_dir)
-        checkpoint = SourceCheckpoint(output_dir, resume=resume, compatibility={"delivery_profile": delivery_profile},
-                                      allow_existing=True)
+        checkpoint = SourceCheckpoint(output_dir, resume=resume, compatibility={
+            "analysis_contract": ANALYSIS_CONTRACT_VERSION,
+            "delivery_profile": delivery_profile,
+            "max_xml_bytes": max_xml_bytes,
+            "macro_roots": [str(path) for path in macro_roots],
+        }, allow_existing=True)
     in_memory_completed = set()
     completed = checkpoint.records.keys() if checkpoint is not None else in_memory_completed
     reused = len(completed)
@@ -941,9 +1006,14 @@ def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, v
             })
         return unique, summary
 
-    def record(source, result):
+    def record(job, result):
+        path, root = job
+        source = str(path)
+        result, source_hash, lookups = result
         if checkpoint is not None:
-            checkpoint.append(source, result)
+            cached = cached_paths.get(Path(source))
+            checkpoint.append(source, result, source_hash=source_hash, discovery_root=str(root), macro_lookups=lookups,
+                              extracted_definitions=_definition_manifest(cached[2][0]) if cached else None)
         else:
             rows.extend(result)
             in_memory_completed.add(source)
@@ -958,10 +1028,36 @@ def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, v
             print(f"[scan-portfolio] Discovering sources ({len(completed)} checkpointed)", file=sys.stderr, flush=True)
         cached_paths = {}
         cache = _ExtractionCache(cache_dir) if cache_dir is not None else None
-        work, errors = _discover(inputs, completed=completed, cached_paths=cached_paths,
+        offline = {}
+        if checkpoint is not None:
+            for supplied in inputs:
+                absolute = Path(os.path.abspath(supplied))
+                saved = checkpoint.records.get(str(absolute))
+                if (saved and absolute.suffix.casefold() in WORKFLOWS and not _remote(absolute)
+                        and saved.get("extracted_definitions") is None
+                        and saved.get("discovery_root") == str(absolute.parent)
+                        and saved.get("source_hash") and not absolute.exists()
+                        and saved.get("macro_lookups") == _checkpoint_dependencies(
+                            map(Path, saved.get("macro_lookups", ()))
+                        )):
+                    offline[str(absolute)] = saved
+            if offline:
+                print(f"[scan-portfolio] Reusing {len(offline)} offline sources explicitly listed on resume",
+                      file=sys.stderr, flush=True)
+        work, errors = _discover(inputs, completed=offline, cached_paths=cached_paths,
                                  cache_directory=cache.directory if cache is not None else None)
         rows.extend(errors)
-        total += len(work)
+        total = len(work) + len(offline)
+        if checkpoint is not None and completed:
+            verified = {
+                str(source): saved for source, root in work
+                if _checkpoint_matches(saved := checkpoint.records.get(str(source)), source, root, cache,
+                                       cached_paths.get(source))
+            }
+            checkpoint.records = {**offline, **verified}
+            completed = checkpoint.records.keys()
+            work = [job for job in work if str(job[0]) not in completed]
+            reused = len(completed)
         if checkpoint is not None or verbose:
             print(f"[scan-portfolio] {total} total sources, {reused} analyses reused, {len(work)} to scan",
                   file=sys.stderr, flush=True)
@@ -972,13 +1068,13 @@ def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, v
             try:
                 for job in work:
                     if cache is not None or job[0] in cached_paths:
-                        future = executor.submit(_scan_with_limit, _scan_cached,
+                        future = executor.submit(_scan_result, _scan_cached,
                                                  (job, macro_roots, cache, cached_paths.get(job[0]), delivery_profile),
-                                                 max_xml_bytes, macro_roots)
+                                                 max_xml_bytes, macro_roots, save_checkpoint=checkpoint is not None)
                     else:
-                        future = executor.submit(_scan_with_limit, _scan, (job, macro_roots, delivery_profile),
-                                                 max_xml_bytes, macro_roots)
-                    futures[future] = str(job[0])
+                        future = executor.submit(_scan_result, _scan, (job, macro_roots, delivery_profile),
+                                                 max_xml_bytes, macro_roots, save_checkpoint=checkpoint is not None)
+                    futures[future] = job
                 for index, future in enumerate(as_completed(futures), 1):
                     record(futures[future], future.result())
                     if checkpoint is not None and index % refresh_every == 0:
@@ -987,15 +1083,14 @@ def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, v
                 for future in futures:
                     future.cancel()
                 if checkpoint is not None:
-                    checkpoint.reload()
                     refresh("interrupted")
                 # Keep any in-flight work that finishes while the executor shuts down.
                 for future in as_completed(futures):
-                    source = futures[future]
-                    if future.cancelled() or source in completed:
+                    job = futures[future]
+                    if future.cancelled() or str(job[0]) in completed:
                         continue
                     if future.exception() is None:
-                        record(source, future.result())
+                        record(job, future.result())
                 raise
         return refresh("completed")
     except KeyboardInterrupt:

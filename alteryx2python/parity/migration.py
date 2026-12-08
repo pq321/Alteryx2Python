@@ -22,7 +22,6 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import _target_ancestor_node_ids, _topological_order, run_workflow_graph
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
 from alteryx2python.runtime.variables import TOKEN, resolve_variable_tokens, workflow_variables
-from alteryx2python.tools.delivery import XLSX_PROFILE
 from alteryx2python.tools.blobinput import blob_input_options
 from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_list_options
 from alteryx2python.workflow_audit import audit_workflow
@@ -534,7 +533,6 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
     has_render = any(node.tool_type == "PortfolioComposerRender" for node in staged_workflow.nodes)
     write_json(directory / "audit.json", audit_workflow(
         staged_workflow, answers=answers, parameter_mode="specialized", log_event_ids=log_event_ids,
-        delivery_profile=XLSX_PROFILE if has_render else None,
     ))
     native = directory / "native"
     if instrumented_filename is None:

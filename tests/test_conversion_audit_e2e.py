@@ -211,3 +211,27 @@ def test_scan_reports_app_prepared_path_and_saved_only_blocker(tmp_path):
     }
     assert not any(item.get("code") == "file_extension_mismatch" for item in row["blockers"])
     assert any(item["code"] == "file_extension_mismatch" for item in row["saved_findings"])
+
+
+def test_scan_defers_dynamic_excel_bytes_and_ignores_inactive_append_map(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Path"], [["some-source.xls|Chosen$"]])
+    dynamic = builder._node("DynamicInput", """
+        <InputConfiguration><Configuration><File FileFormat="25">template.xlsx|Saved$</File></Configuration></InputConfiguration>
+        <Mode>ReadList</Mode><ReadList_Type>Path</ReadList_Type><ReadList_Field>Path</ReadList_Field>
+    """, (100, 0))
+    sink = builder._node("DbFileOutput", """
+        <File FileFormat="25">checked.xlsx|Result</File>
+        <FormatSpecificOptions><OutputOption>Overwrite</OutputOption><AppendMap mode="inactive-invalid"/></FormatSpecificOptions>
+    """, (200, 0))
+    builder.connect(source, dynamic)
+    builder.connect(dynamic, sink)
+    row, _ = _scan(tmp_path, builder)
+    assert row["compilation"]["status"] == "compiled"
+    assert not any(item["code"] == "unsupported_excel_append_map" for item in row["findings"])
+    runtime_codes = {item["code"] for item in row["runtime_checks"]}
+    assert {"dynamic_input_row_reference", "excel_input_payload"} <= runtime_codes
+    path, = [item for item in row["file_paths"] if item["node_id"] == str(dynamic)]
+    assert path["saved_path"] == path["path_template"] == "template.xlsx|Saved$"
+    assert (path["effective_origin"], path["effective_path"], path["path_field"]) == ("row_field", None, "Path")
+    assert not (tmp_path / "checked.xlsx").exists()

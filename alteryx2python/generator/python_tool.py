@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import ast
 import json
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -42,6 +43,12 @@ def matching_python_output_anchors(
             if (port := canonical_python_output_port(anchor)) is not None and port in ports}
 
 
+def skipped_python_outputs(connected_anchors):
+    """Expose empty placeholders for the connected ports of a disabled tool."""
+    ports = {port for anchor in connected_anchors if (port := canonical_python_output_port(anchor)) is not None}
+    return tuple(canonical_python_output_anchor(port) for port in sorted(ports))
+
+
 def output_anchor(number):
     """Normalize a saved Alteryx.write literal, including legacy numeric strings."""
     if isinstance(number, str) and number.lstrip('#').isdecimal():
@@ -60,11 +67,55 @@ class PythonOutputPorts:
 
 
 class PythonToolBoundaryError(UnsupportedLowering):
-    def __init__(self, message, reason_code, *, api=None, script_line=None):
+    def __init__(self, message, reason_code, *, api=None, script_line=None, edges=()):
         super().__init__(message)
         self.reason_code = reason_code
         self.api = api
         self.script_line = script_line
+        self.edges = [
+            {'edge_id': edge.edge_id, 'xml_ref': edge.metadata.get('xml_ref'),
+             'target_anchor': edge.target_anchor, 'connection_name': _saved_connection_name(edge)}
+            for edge in edges
+        ] or None
+
+
+def _saved_connection_name(edge):
+    from alteryx2python.runtime.executor import _edge_connection_name
+
+    return _edge_connection_name(edge)
+
+
+def _logical_inputs(inputs, input_edges):
+    """Map saved names first, then assign free compatibility numbers in edge order."""
+    explicit = defaultdict(list)
+    for key, edge in input_edges.items():
+        if name := _saved_connection_name(edge):
+            explicit[name].append(key)
+
+    reserved = set(explicit)
+    logical = {}
+    number = 1
+    for key in inputs:
+        edge = input_edges.get(key)
+        name = _saved_connection_name(edge) if edge is not None else ''
+        if not name:
+            physical = edge.target_anchor if edge is not None else key
+            legacy = re.fullmatch(r'(?:Input|#)?([1-9][0-9]*)', physical)
+            if legacy and f'#{legacy[1]}' not in reserved:
+                name = f'#{legacy[1]}'
+            else:
+                while f'#{number}' in reserved:
+                    number += 1
+                name = f'#{number}'
+            reserved.add(name)
+        logical.setdefault(name, key)
+
+    conflicts = {}
+    for name, keys in explicit.items():
+        claimed = [*keys, name] if name in inputs and name not in keys else keys
+        if len(claimed) > 1:
+            conflicts[name] = tuple(input_edges[key] for key in claimed if key in input_edges)
+    return logical, conflicts
 
 
 def saved_python_script(config):
@@ -178,9 +229,12 @@ def inspect_python_output_ports(script: str) -> PythonOutputPorts:
 
 
 def lower_python_script(script, inputs, constants=None, linker=None, *, connected_anchors: Iterable[str] = (),
-                        audit_errors: list[PythonToolBoundaryError] | None = None):
+                        audit_errors: list[PythonToolBoundaryError] | None = None, input_edges=None):
     """Return native statements and canonical anchors; never execute the script here."""
     tree = _parse_python_script(script)
+    input_edges = input_edges or {}
+    logical_inputs, conflicts = _logical_inputs(inputs, input_edges)
+    reported_conflicts = set()
     aliases, packages, bindings = _python_names(tree)
     ports, write_statements = _inspect_python_writes(tree, aliases, bindings)
     if ports.diagnostics and audit_errors is None:
@@ -218,6 +272,13 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
         if linker is None:
             raise UnsupportedLowering('Python Tool metadata requires the native source linker')
         return linker.function(getattr(python_metadata, name))
+
+    def input_conflict(name, api=None, line=None):
+        reported_conflicts.add(name)
+        edges = conflicts[name]
+        identities = ', '.join(edge.edge_id for edge in edges)
+        return PythonToolBoundaryError(f'Python Tool input name {name!r} conflicts on saved edges: {identities}',
+                                       'conflicting_input_name', api=api, script_line=line, edges=edges)
 
     class Boundaries(ast.NodeTransformer):
         scope_outputs = None
@@ -312,13 +373,13 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                 return self.generic_visit(node)
             api = f'Alteryx.{method}'
             if method in {'read', 'readMetadata'} and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and not node.keywords:
-                anchor = str(node.args[0].value)
-                if anchor not in inputs and anchor.startswith('#'):
-                    number = anchor[1:]
-                    anchor = number if number in inputs else 'Input' if number == '1' else 'Input' + number
-                if anchor not in inputs:
-                    raise PythonToolBoundaryError(f'Python Tool input is not connected: {anchor}', 'missing_input_anchor',
-                                                  api=api, script_line=node.lineno)
+                name = str(node.args[0].value)
+                if name in conflicts:
+                    raise input_conflict(name, api, node.lineno)
+                anchor = logical_inputs.get(name, name)
+                if anchor not in inputs or (name.startswith('#') and name not in logical_inputs):
+                    raise PythonToolBoundaryError(f'Python Tool input is not connected: {name}', 'missing_input_anchor',
+                                                  api=api, script_line=node.lineno, edges=input_edges.values())
                 value = ast.parse(captured_inputs[anchor] + '.copy()', mode='eval').body
                 if method == 'readMetadata':
                     value = ast.Call(func=ast.Name(id=metadata_helper('dataframe_metadata'), ctx=ast.Load()), args=[value], keywords=[])
@@ -329,8 +390,12 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                 values = dict(constants or {}) if method == 'getWorkflowConstants' else list(constants or {})
                 return ast.parse(repr(values), mode='eval').body
             if method in {'getIncomingConnectionNames', 'getIncomingAnchorNames'} and not node.args and not node.keywords:
-                names = ['#' + ('1' if name == 'Input' else name.removeprefix('Input').lstrip('#')) for name in inputs]
-                return ast.parse(repr(names), mode='eval').body
+                if conflicts:
+                    errors = [input_conflict(name, api, node.lineno) for name in conflicts]
+                    if audit_errors is None:
+                        raise errors[0]
+                    audit_errors.extend(errors)
+                return ast.parse(repr(list(logical_inputs)), mode='eval').body
             if method == 'getWorkflowConstant' and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and not node.keywords:
                 name = node.args[0].value
                 if name not in (constants or {}):
@@ -351,6 +416,13 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                                           'unsupported_api', api=api, script_line=node.lineno)
 
     tree = Boundaries().visit(tree)
+    for name in conflicts:
+        if name in reported_conflicts:
+            continue
+        error = input_conflict(name)
+        if audit_errors is None:
+            raise error
+        audit_errors.append(error)
     residual = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id in aliases | packages}
     if residual and not audit_errors:
         raise UnsupportedLowering('Unmapped Python Tool vendor API: ' + ', '.join(sorted(residual)))

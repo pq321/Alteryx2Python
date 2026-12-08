@@ -366,14 +366,14 @@ class ReadablePythonGenerator:
             parsed.metadata["embedded_macros"] = embedded
             parsed.metadata["embedded_macro_bindings"] = bindings
             decoded = decode_macro_caller_values(_extract_macro_caller_answers(config), parsed)
-            effects = summarize_macro_effects(parsed, embedded, stack=(*stack, str(path)))
+            effects = summarize_macro_effects(parsed, embedded, bindings=bindings, stack=(*stack, str(path)))
             boundaries = {node.node_id: root.findtext(f".//Node[@ToolID='{node.node_id}']/Properties/Configuration/Name")
                           for node in parsed.nodes if node.tool_type in {'MacroInput', 'MacroOutput'}}
             has_outputs = any(node.tool_type == 'MacroOutput' for node in parsed.nodes)
             if not has_outputs:
                 if connected := sorted({edge.source_anchor for edge in result.edges if edge.source_node_id == parent.node_id}):
                     raise UnsupportedLowering(f"Macro {path.name} has no MacroOutput anchor; connected outputs: {connected}")
-                if not effects.has_effects:
+                if not (effects.has_effects or effects.has_disabled_python):
                     raise UnsupportedLowering(f"Macro {path.name} has neither a MacroOutput boundary nor side effects")
             if root.find('./Properties/RuntimeProperties/IterativeMacro') is not None:
                 raise UnsupportedLowering(f'Iterative macro needs package export: {raw}')
@@ -414,6 +414,7 @@ class ReadablePythonGenerator:
                 if node.config.get('child_node_ids'):
                     node.config['child_node_ids'] = [prefix + value for value in node.config['child_node_ids']]
                 node.metadata.setdefault('macro_source', str(path))
+                node.metadata['macro_definition_chain'] = [str(path), *node.metadata.get('macro_definition_chain', ())]
                 node.metadata['macro_parent'] = prefix + node.metadata['macro_parent'] if node.metadata.get('macro_parent') else parent.node_id
                 if node.tool_type == 'MacroInput':
                     node.tool_type = 'MacroBoundaryInput'
@@ -672,73 +673,56 @@ class ReadablePythonGenerator:
                     'timeout=command_timeout_seconds, skip_delays=skip_delay_commands, '
                     f'write_source_options={write_options!r}, '
                     'isolate_write_source=bool(command_working_dir))']
-        if kind.startswith('PortfolioComposer') or kind == 'Email':
-            if self.profile == delivery.XLSX_PROFILE:
-                if kind == 'PortfolioComposerLayout':
-                    try:
-                        groups, fields, section_field = delivery.xlsx_layout_options(config)
-                    except NotImplementedError as exc:
-                        raise UnsupportedLowering(str(exc)) from exc
-                    function = self.linker.function(delivery.xlsx_report_layout)
-                    return [f'return {function}({frame}, {groups!r}, {fields!r}, {section_field!r})']
-                if kind == 'PortfolioComposerTable':
-                    if config.get('table_mode', 'Basic') != 'Basic' or config.get('show_bar_graph'):
-                        raise UnsupportedLowering('XLSX profile requires a Basic reporting table')
-                    function = self.linker.function(delivery.xlsx_report_table)
-                    return [f'return {function}({frame}, {config.get("table_fields", [])!r}, '
-                            f'{config.get("grouping_fields", [])!r}, {config.get("show_header") is not False!r})']
-                if kind == 'PortfolioComposerRender':
-                    try:
-                        filename, field, group, modifier = delivery.xlsx_render_options(config)
-                    except NotImplementedError as exc:
-                        raise UnsupportedLowering(str(exc)) from exc
-                    function = self.linker.function(delivery.render_xlsx_tables)
-                    resolve_output = self.linker.function(delivery.delivery_output_path)
-                    configured = config.get('output_file') or filename
-                    return [f'destination = {resolve_output}({configured!r}, output_dir, input_dir, use_workflow_output_paths)',
-                            f'{function}({frame}, destination, {field!r}, {group!r}, {modifier!r}, '
-                            f'workflow_base=input_dir if use_workflow_output_paths else None)', 'return None']
-                raise UnsupportedLowering(f'XLSX table profile does not support {kind}')
-            if self.profile not in {delivery.PROFILE, delivery.SMTP_PROFILE}:
-                raise UnsupportedLowering(f'{kind} requires explicit html-draft-v1 profile; metadata output is not a report')
-            if kind == 'PortfolioComposerTable':
-                if config.get('table_mode', 'Basic') != 'Basic' or config.get('show_bar_graph'):
-                    raise UnsupportedLowering('Only a Basic HTML table is supported')
-                function = self.linker.function(delivery.report_table)
-                return [f'return {function}({frame}, {config.get("table_fields", [])!r}, '
-                        f'{config.get("show_header") is not False!r}, {config.get("grouping_fields", [])!r})']
-            if kind == 'PortfolioComposerText':
-                if config.get('raw_mode') or config.get('rich_text_mode') or config.get('header_mode'):
-                    raise UnsupportedLowering('Rich/dynamic report text needs a verified template')
-                function = self.linker.function(delivery.report_text)
-                return [f'return {function}({config.get("message", "")!r}, {config.get("output_field", "Report")!r})']
-            if kind == 'PortfolioComposerLayout':
-                if config.get('grouping_fields') or config.get('orientation', '').lower() not in {'', 'vertical'}:
-                    raise UnsupportedLowering('Only ungrouped vertical HTML layout is supported')
-                function = self.linker.function(delivery.report_layout)
-                return [f'return {function}({frame}, {config.get("layout_fields", [])!r})']
-            if kind == 'PortfolioComposerRender':
-                try:
-                    filename = delivery.html_render_filename(config)
-                except NotImplementedError as exc:
-                    raise UnsupportedLowering(str(exc)) from exc
-                function = self.linker.function(delivery.render_html)
-                lines = [f'destination = output_dir / {filename!r}',
-                         f'{function}({frame}, {config.get("data_field") or "Report"!r}, destination)']
-                if config.get('_track_email_outputs'):
-                    name = config.get('output_file') or filename
-                    lines.append(f'email_outputs[os.path.normcase(os.path.normpath({name!r}))] = destination')
-                return [*lines, 'return None']
-            if kind == 'Email':
-                if config.get('unsupported_options'):
-                    raise UnsupportedLowering(f"Email configuration needs a template: {config['unsupported_options']}")
-                send = self.linker.function(delivery.deliver_native_email)
-                queue = self.linker.function(delivery.queue_email_delivery)
-                spec = {key: value for key, value in config.items() if key not in {"base_dir", "expected_output_schema"}}
-                draft = f'output_dir / {"email-" + node.node_id + ".eml"!r}' if self.profile == delivery.PROFILE else "None"
-                return [f"snapshot = {frame}.copy()",
-                        f"{queue}(email_queue, lambda: {send}(snapshot, {spec!r}, {self.profile!r}, "
-                        f"input_dir, output_dir, destination={draft}, attachment_aliases=email_outputs))", "return None"]
+        if kind in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout'}:
+            from alteryx2python.tools.report_fragments import report_operation, report_text
+
+            try:
+                operation, options = report_operation(kind, config)
+            except (ValueError, NotImplementedError) as exc:
+                raise UnsupportedLowering(str(exc)) from exc
+            function = self.linker.function(operation)
+            arguments = [repr(value) for value in options]
+            if operation is not report_text:
+                arguments.insert(0, frame)
+            return [f"return {function}({', '.join(arguments)})"]
+        if kind == 'PortfolioComposerRender':
+            try:
+                entry = delivery.render_options(config, self.profile)
+            except (ValueError, NotImplementedError) as exc:
+                raise UnsupportedLowering(str(exc)) from exc
+            function = self.linker.function(delivery.render_report)
+            resolve_output = self.linker.function(delivery.delivery_output_path)
+            lines = [f'entry = {entry!r}']
+            if file_parameter := config.get('_file_parameter'):
+                bind = self.linker.function(delivery.render_options)
+                settings = {name: config[name] for name in ("render_format", "temp_file_type", "batch_mode", "data_field",
+                            "group_field", "filename_modifier", "show_header", "show_footer", "header_field", "footer_field")
+                            if name in config}
+                lines = [f'entry = {bind}({{**{settings!r}, "output_file": str({file_parameter})}}, {self.profile!r})']
+            lines.extend([f'destination = {resolve_output}(entry["path"], output_dir, input_dir, use_workflow_output_paths)',
+                     f'paths = {function}({frame}, destination, entry, '
+                     'workflow_base=input_dir if use_workflow_output_paths else None)'])
+            if config.get('_track_email_outputs'):
+                lines.extend(['if len(paths) == 1:',
+                              '    email_outputs[os.path.normcase(os.path.normpath(entry["path"]))] = next(iter(paths))'])
+            return [*lines, 'return None']
+        if kind == 'Email':
+            from alteryx2python.generator.config_extractor import validate_delivery_config
+
+            validation = validate_delivery_config(kind, config, self.profile)
+            if validation["requires_profile"]:
+                raise UnsupportedLowering("Email requires explicit html-draft-v1 or html-smtp-v1 profile")
+            if validation["defects"]:
+                raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
+            send = self.linker.function(delivery.deliver_native_email)
+            queue = self.linker.function(delivery.queue_email_delivery)
+            spec = {key: value for key, value in config.items() if key not in {"base_dir", "expected_output_schema"}}
+            draft = f'output_dir / {"email-" + node.node_id + ".eml"!r}' if self.profile == delivery.PROFILE else "None"
+            subject = spec.pop('_email_subject', None)
+            settings = repr(spec) if subject is None else f'{{**{spec!r}, "subject": str({subject})}}'
+            return [f"snapshot = {frame}.copy()",
+                    f"{queue}(email_queue, lambda: {send}(snapshot, {settings}, {self.profile!r}, "
+                    f"input_dir, output_dir, destination={draft}, attachment_aliases=email_outputs))", "return None"]
         raise UnsupportedLowering(f'No deterministic template for {kind}')
 
     def _batch_effect_body(self, node, arguments):
@@ -813,6 +797,7 @@ class ReadablePythonGenerator:
         from alteryx2python.runtime.executor import (
             _edge_connection_name, _next_input_anchor_name, _normalized_config, _topological_order, cancels_on_error,
         )
+        from alteryx2python.runtime.scheduling import container_guards
         from alteryx2python.tools.registry import TOOL_REGISTRY
         original = deepcopy(workflow)
         if parameter_mode in {'dynamic', 'reusable'}:
@@ -866,6 +851,7 @@ class ReadablePythonGenerator:
             self.parameter_names[parameter['name']] = name
         workflow = self._expand_macros(prepared, _macro_stack)
         bindings_by_id = {}
+        self.parameter_names['__as_of__'] = 'as_of'
         for binding in prepared.metadata.get('action_bindings', ()):
             if binding['kind'] != 'expression':
                 bindings_by_id.setdefault(binding['node_id'], []).append(binding)
@@ -923,18 +909,23 @@ class ReadablePythonGenerator:
         for node_id in order:
             call_start = len(calls)
             node = by_id[node_id]
+            if node.metadata.get('saved_metadata_placeholder'):
+                continue
             config = deepcopy(_normalized_config(node))
             config.update(node_id=node_id, source_tool_id=node.source_tool_id,
                           expected_output_schema=node.expected_output_schema)
             if node_id in shared_group_keys:
                 config['_shared_group_keys'] = shared_group_keys[node_id]
             arguments, input_vars, connection_names = {}, {}, {}
+            python_input_edges = {}
             for edge in workflow.edges:
                 if edge.target_node_id != node_id:
                     continue
                 anchor = _next_input_anchor_name(arguments, edge.target_anchor)
                 arguments[anchor] = identifier(anchor) + '_frame'
                 input_vars[anchor] = variables.get((edge.source_node_id, edge.source_anchor), 'missing_input')
+                if node.tool_type == 'JupyterCode':
+                    python_input_edges[anchor] = edge
                 connection_name = _edge_connection_name(edge)
                 if connection_name:
                     connection_names[anchor] = connection_name
@@ -983,7 +974,7 @@ class ReadablePythonGenerator:
                     ['input_dir', 'command_working_dir', 'allowed_commands', 'command_timeout_seconds',
                      'skip_delay_commands'] if node.tool_type == 'RunCommand' else
                     ['output_dir'] if node.tool_type in {'DbFileOutput', 'Email', 'PortfolioComposerRender'} else [])
-                if node.tool_type == 'DbFileOutput' or (node.tool_type == 'PortfolioComposerRender' and self.profile == 'xlsx-table-v1'):
+                if node.tool_type in {'DbFileOutput', 'PortfolioComposerRender'}:
                     runtime_arguments.extend(['input_dir', 'use_workflow_output_paths'])
                 if node.tool_type == 'AppendFields' and not stop_on_error:
                     config['_cancel_on_error'] = False
@@ -1046,6 +1037,8 @@ class ReadablePythonGenerator:
                         config['_disabled_parameter'] = code
                     elif binding['kind'] == 'command':
                         config.setdefault('_command_parameters', {})[binding['path'][0]] = code
+                    elif binding['kind'] == 'option' and node.tool_type == 'Email' and binding['path'] == ['subject']:
+                        config['_email_subject'] = code
                 if node.tool_type == 'Email':
                     runtime_arguments.extend(['input_dir', 'email_queue', 'email_outputs'])
                 elif (has_email or _macro_stack) and node.tool_type in {'DbFileOutput', 'PortfolioComposerRender'}:
@@ -1070,10 +1063,19 @@ class ReadablePythonGenerator:
                 from alteryx2python.generator.native_reshape import lower_reshape
                 aliases = {}
                 if node.tool_type == 'JupyterCode':
-                    from alteryx2python.generator.python_tool import lower_python_script, saved_python_script
-                    body, outputs = lower_python_script(saved_python_script(config), arguments, self.current_constants, self.linker)
-                    aliases = python_anchor_aliases(outputs, {edge.source_anchor for edge in workflow.edges
-                                                             if edge.source_node_id == node_id}, node_id)
+                    from alteryx2python.generator.python_tool import (
+                        lower_python_script, saved_python_script, skipped_python_outputs,
+                    )
+
+                    connected = {edge.source_anchor for edge in workflow.edges if edge.source_node_id == node_id}
+                    if None in container_guards(node, by_id, workflow.edges, dynamic_containers=dynamic_containers):
+                        body, outputs = ['return None'], skipped_python_outputs(connected)
+                    else:
+                        body, outputs = lower_python_script(
+                            saved_python_script(config), arguments, self.current_constants, self.linker,
+                            input_edges=python_input_edges,
+                        )
+                    aliases = python_anchor_aliases(outputs, connected, node_id)
                 elif node.tool_type == 'LockInInput':
                     body = lower_action_sqlite(config, bindings, self.parameter_names, self.linker)
                 elif node.tool_type == 'MacroBatchEffect':
@@ -1159,7 +1161,6 @@ class ReadablePythonGenerator:
                 kwargs = ', '.join(f'{value}={value}' for value in runtime_arguments)
                 call = f'{name}(' + ', '.join(value for value in [args, kwargs] if value) + ')'
                 calls.append('    # ' + node.tool_type + ' / source node ' + node_id)
-                from alteryx2python.runtime.scheduling import container_guards
                 guards = container_guards(node, by_id, workflow.edges, dynamic_containers=dynamic_containers)
                 conditions = ['False' if guard is None else f'len({variables[guard]}.index) > 0' for guard in guards]
                 missing_inputs = sorted((set(input_vars.values()) | {variables[guard] for guard in guards if guard is not None}) & possibly_missing_outputs)
@@ -1215,7 +1216,13 @@ class ReadablePythonGenerator:
             except (UnsupportedLowering, UnsupportedExpressionError, KeyError, ValueError) as exc:
                 if isinstance(exc, UnsupportedExpressionError) and not collect_expression_issues:
                     raise
-                issues.append({'node_id': node_id, 'tool_type': node.tool_type, 'reason': str(exc)})
+                issue = {'node_id': node_id, 'tool_type': node.tool_type, 'reason': str(exc)}
+                issue.update({key: value for key in ('reason_code', 'api', 'script_line', 'edges')
+                              if (value := getattr(exc, key, None)) is not None})
+                if parent := node.metadata.get('macro_parent'):
+                    issue.update(node_id=node.source_tool_id, macro_call_path=parent.split('__'),
+                                 macro_chain=node.metadata['macro_definition_chain'], source=node.metadata['macro_source'])
+                issues.append(issue)
         if issues:
             error = UnsupportedLowering(json.dumps({'status': 'blocked', 'nodes': issues}, indent=2))
             error.issues = issues
@@ -1232,6 +1239,8 @@ class ReadablePythonGenerator:
                     'event_working_dir=None, command_working_dir=None, checkpoints=None, as_of=None, '
                     'use_workflow_output_paths=False, command_timeout_seconds=30, skip_delay_commands=False'
                     + parameter_signature + private_signature + '):\n')
+        self.linker.imports.add("from datetime import datetime as _RunClock")
+        pipeline += '    as_of = as_of or _RunClock.now().isoformat()\n'
         pipeline += '    if use_workflow_output_paths and output_dir is not None:\n'
         pipeline += '        raise ValueError("Choose workflow output paths or an isolated output directory")\n'
         pipeline += '    input_dir = Path(input_dir or Path(__file__).resolve().parent).resolve()\n'
@@ -1262,7 +1271,7 @@ class ReadablePythonGenerator:
             pipeline += textwrap.indent('\n'.join(validation_lines(item, name)), '    ') + '\n'
         from alteryx2python.workflow_events import workflow_events, attachment_bindings, attachment_output, bind_logging_events
         from alteryx2python.workflow_logging import configure_workflow_logging, start_workflow_log, emit_workflow_log
-        from alteryx2python.tools.delivery import run_checked_command, deliver_event_email, PROFILE, SMTP_PROFILE
+        from alteryx2python.tools.delivery import run_checked_command, deliver_event_email, PROFILE
         from alteryx2python.runtime.variables import resolve_variable_tokens, TOKEN
         raw_events = bind_logging_events(workflow_events(original.source_xml), log_event_ids)
         has_log = any(event.get('kind') == 'logging' for event in raw_events)
@@ -1295,10 +1304,13 @@ class ReadablePythonGenerator:
                         call = (f'{function}(log_run, {Path(original.source_file).stem!r}, {event["id"]!r}, '
                                 f'input_dir, len(workflow_warnings), {int(not success)}, {error})')
                     elif event.get('kind') == 'email':
-                        if delivery_profile not in {PROFILE, SMTP_PROFILE}:
+                        from alteryx2python.generator.config_extractor import validate_event_email
+
+                        validation = validate_event_email(event, delivery_profile)
+                        if validation["requires_profile"]:
                             raise UnsupportedLowering('Email events require an explicit html-draft-v1 or html-smtp-v1 profile')
-                        if event['dcm'] and delivery_profile == SMTP_PROFILE:
-                            raise UnsupportedLowering('Email event DCM connection needs an explicit SMTP adapter')
+                        if validation["defects"]:
+                            raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
                         function = self.linker.function(deliver_event_email)
                         arguments = ', '.join(event_value(event[key]) for key in ('sender', 'recipient', 'subject', 'body'))
                         attachments = []

@@ -9,6 +9,8 @@ sample workflows; no network/database-driver calls are made implicitly.
 from __future__ import annotations
 
 from contextlib import closing
+import json
+import os
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable
@@ -44,33 +46,73 @@ def _config(config: dict[str, Any], *names: str, default: Any = None) -> Any:
     return default
 
 
-def _db_required(config: dict[str, Any]) -> str:
+def sqlite_connection_requirement(config):
     value = _config(config, "connection", "Connection", "connection_string", "database")
     if not value:
-        raise ValueError(
-            "In-DB input/output requires an explicit sqlite connection/database"
-        )
-    value = str(value)
-    if value != ":memory:" and (
-        not value.lower().endswith((".db", ".sqlite", ".sqlite3"))
-        or value.startswith(("//", "\\\\"))
-        or "://" in value
-        or "=" in value.partition(";")[0]
-    ):
-        raise ValueError(
-            "Only local sqlite databases are supported by the local In-DB adapter"
-        )
-    return value
+        raise ValueError("In-DB input/output requires an explicit sqlite connection/database")
+    reference = str(value).strip()
+    kind, _, identifier = reference.partition(":")
+    provider = str(config.get("connection_provider") or "sqlite").strip().casefold()
+    dialect = str(config.get("connection_dialect") or "sqlite").strip().casefold()
+    authentication = str(config.get("connection_authentication") or "none").strip().casefold()
+    if provider != "sqlite" or dialect != "sqlite" or authentication != "none" or config.get("connection_has_credentials"):
+        raise NotImplementedError("In-DB connections require the SQLite provider, SQLite dialect and no authentication")
+    if kind.casefold() == "file":
+        identifier = identifier.strip()
+        if not identifier or any(token in identifier for token in ("=", ";", "?", "\r", "\n")):
+            raise ValueError("In-DB File descriptor must contain a plain connection identifier")
+        return reference, True
+    if reference != ":memory:" and not local_sqlite_path(reference):
+        raise ValueError("Only local sqlite databases or mapped In-DB File descriptors are supported")
+    return reference, False
+
+
+def local_sqlite_path(value):
+    return (
+        isinstance(value, str) and value.lower().endswith((".db", ".sqlite", ".sqlite3"))
+        and not value.startswith(("//", "\\\\"))
+        and "://" not in value and not any(token in value for token in ("=", ";", "?", "\r", "\n"))
+    )
+
+
+def resolve_sqlite_connection(reference, connections=None):
+    """Resolve an opaque saved File descriptor through an operator-supplied map."""
+    if connections is None:
+        try:
+            connections = json.loads(os.environ.get("A2P_INDB_CONNECTIONS", "{}"))
+        except ValueError:
+            raise ValueError("A2P_INDB_CONNECTIONS must contain a JSON object") from None
+    if not isinstance(connections, dict):
+        raise ValueError("In-DB connections must be an object keyed by File descriptor")
+    if reference not in connections:
+        raise LookupError("In-DB File connection requires an approved A2P_INDB_CONNECTIONS mapping")
+    entry = connections[reference]
+    if not isinstance(entry, dict) or set(entry) - {"provider", "dialect", "authentication", "database"}:
+        raise ValueError("In-DB mapping requires only provider, dialect, authentication and database")
+    if (entry.get("provider") != "sqlite" or entry.get("dialect", "sqlite") != "sqlite"
+            or entry.get("authentication", "none") != "none"):
+        raise NotImplementedError("In-DB connection mapping requires the SQLite provider, SQLite dialect and no authentication")
+    database = entry.get("database")
+    if not local_sqlite_path(database) or not Path(database).is_absolute():
+        raise ValueError("In-DB connection mapping requires an absolute local SQLite database path")
+    return database
+
+
+def _db_required(config):
+    reference, mapped = sqlite_connection_requirement(config)
+    if mapped:
+        raise NotImplementedError("Mapped In-DB File descriptors are supported for input only")
+    return reference
 
 
 def sqlite_input_options(config):
-    db = _db_required(config)
+    db, mapped = sqlite_connection_requirement(config)
     table = _config(config, "query", "Query", "table", "Table")
     if not table and not config.get("_query_parameter"):
         raise ValueError("LockInInput requires table or query")
-    if db != ":memory:" and (base_dir := config.get("base_dir")):
+    if not mapped and db != ":memory:" and (base_dir := config.get("base_dir")):
         db = str(Path(base_dir) / db)
-    return db, str(table or "")
+    return db, str(table or ""), mapped
 
 
 def read_sqlite_input(database, query, *, parameters=None):
@@ -81,13 +123,18 @@ def read_sqlite_input(database, query, *, parameters=None):
     if not re.match(r"\s*(?:select|with)\b", query, re.IGNORECASE):
         safe_table = '"' + query.replace('"', '""') + '"'
         query = f"SELECT * FROM {safe_table}"
-    with closing(sqlite3.connect(database)) as conn:
+    connection = database if database == ":memory:" else Path(database).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(connection, uri=True)) as conn:
         conn.execute("PRAGMA query_only=ON")
         return pd.read_sql_query(query, conn, params=parameters)
 
 
 def _input(inputs, config, context):
-    return {"Output": read_sqlite_input(*sqlite_input_options(config))}
+    database, query, mapped = sqlite_input_options(config)
+    if mapped:
+        connections = (context.runtime_config or {}).get("indb_connections")
+        database = resolve_sqlite_connection(database, connections)
+    return {"Output": read_sqlite_input(database, query)}
 
 
 def _output(inputs, config, context):
@@ -251,7 +298,8 @@ def _parse_common(raw: dict[str, Any]) -> ToolParserResult:
         return ToolParserResult({})
     out: dict[str, Any] = {}
     for key, value in c.items():
-        if key in {"Expression", "Query", "Sql", "SQL", "Connection", "Table"}:
+        if key in {"Expression", "Query", "Sql", "SQL", "Connection", "Table",
+                   "Provider", "Dialect", "Authentication"}:
             out[
                 {
                     "Expression": "sql_expression",
@@ -260,8 +308,22 @@ def _parse_common(raw: dict[str, Any]) -> ToolParserResult:
                     "SQL": "sql_expression",
                     "Connection": "connection",
                     "Table": "table",
+                    "Provider": "connection_provider",
+                    "Dialect": "connection_dialect",
+                    "Authentication": "connection_authentication",
                 }.get(key, key)
-            ] = text(value)
+            ] = text(value) or attributes(value).get("value", "")
+    connection = c.get("Connection")
+    connection_attrs = {name.casefold(): value for name, value in attributes(connection).items()}
+    if not out.get("connection") and connection_attrs.get("type", "").casefold() == "file":
+        out["connection"] = "File:" + connection_attrs.get("file", connection_attrs.get("name", ""))
+    for key in ("provider", "dialect", "authentication"):
+        if key in connection_attrs:
+            out.setdefault("connection_" + key, connection_attrs[key])
+    credential_keys = {"user", "username", "password", "pwd", "token", "credentials"}
+    if credential_keys & (connection_attrs.keys() | {name.casefold() for name in c}
+                          | ({name.casefold() for name in connection} if isinstance(connection, dict) else set())):
+        out["connection_has_credentials"] = True
     sf = c.get("SelectFields")
     if sf is not None:
         fields = []

@@ -247,6 +247,27 @@ def _macro_scope_setup(spec, config):
             "        _macro_scope = _BindingScope(None, None, {})"]
 
 
+def _macro_call_sites(opt, failed_key):
+    """Walk optimized call references to locate each use of a shared definition."""
+    specs = {**opt.reusable_macros, **opt.loop_macros}
+
+    def visit(workflow, call_path=(), chain=()):
+        for node in workflow.nodes:
+            key = node.metadata.get("loop_macro_key") or node.metadata.get("reusable_macro_key")
+            if key not in specs:
+                continue
+            local_path = tuple(node.node_id.split("__"))
+            local_chain = (*chain, *node.metadata.get("macro_definition_chain", ()), specs[key].macro_path)
+            site = (*call_path, *local_path)
+            if key == failed_key:
+                yield {"macro_call_path": list(site), "macro_chain": list(local_chain),
+                       "source": specs[key].workflow.source_file}
+            else:
+                yield from visit(specs[key].workflow, site, local_chain)
+
+    return list(visit(opt.workflow))
+
+
 def _append_macro_bindings(opt, config, macro_configs):
     """Expose child bindings to the root adapter without moving physical files."""
     from alteryx2python.runtime.scheduling import normalize_static_file_path, scheduling_dependencies
@@ -1582,44 +1603,17 @@ class _SubgraphEmitter:
             return [f"return operations[{key!r}]({call_args})"], imps, params_used, ["operations"], False, {}
 
         if kind in {"PortfolioComposerTable", "PortfolioComposerText", "PortfolioComposerLayout"}:
-            from alteryx2python.tools import delivery as delivery_tools
+            from alteryx2python.tools.report_fragments import report_operation, report_text
 
-            if self.delivery_profile == delivery_tools.XLSX_PROFILE:
-                if kind == "PortfolioComposerLayout":
-                    groups, flds, sec = delivery_tools.xlsx_layout_options(cfg)
-                    h_fn = self.linker.function(delivery_tools.xlsx_report_layout)
-                    return [f"return {h_fn}({frame}, {groups!r}, {flds!r}, {sec!r})"], imps, params_used, [], False, {}
-                if kind == "PortfolioComposerTable":
-                    if cfg.get("table_mode", "Basic") != "Basic" or cfg.get("show_bar_graph"):
-                        raise UnsupportedLowering("XLSX profile requires a Basic reporting table")
-                    h_fn = self.linker.function(delivery_tools.xlsx_report_table)
-                    return (
-                        [f"return {h_fn}({frame}, {cfg.get('table_fields', [])!r}, {cfg.get('grouping_fields', [])!r}, {cfg.get('show_header') is not False!r})"],
-                        imps,
-                        params_used,
-                        [],
-                        False,
-                        {},
-                    )
-                raise UnsupportedLowering(f"XLSX table profile does not support {kind}")
-            if self.delivery_profile not in {delivery_tools.PROFILE, delivery_tools.SMTP_PROFILE}:
-                raise UnsupportedLowering(f"{kind} requires explicit html-draft-v1 or html-smtp-v1 profile")
-            if kind == "PortfolioComposerTable":
-                if cfg.get("table_mode", "Basic") != "Basic" or cfg.get("show_bar_graph"):
-                    raise UnsupportedLowering("Only a Basic HTML table is supported")
-                h_fn = self.linker.function(delivery_tools.report_table)
-                return [f"return {h_fn}({frame}, {cfg.get('table_fields', [])!r}, "
-                        f"{cfg.get('show_header') is not False!r}, {cfg.get('grouping_fields', [])!r})"], imps, params_used, [], False, {}
-            if kind == "PortfolioComposerText":
-                if cfg.get("raw_mode") or cfg.get("rich_text_mode") or cfg.get("header_mode"):
-                    raise UnsupportedLowering("Rich/dynamic report text needs a verified template")
-                h_fn = self.linker.function(delivery_tools.report_text)
-                return [f"return {h_fn}({cfg.get('message', '')!r}, {cfg.get('output_field', 'Report')!r})"], imps, params_used, [], False, {}
-            if kind == "PortfolioComposerLayout":
-                if cfg.get("grouping_fields") or cfg.get("orientation", "").lower() not in {"", "vertical"}:
-                    raise UnsupportedLowering("Only ungrouped vertical HTML layout is supported")
-                h_fn = self.linker.function(delivery_tools.report_layout)
-                return [f"return {h_fn}({frame}, {cfg.get('layout_fields', [])!r})"], imps, params_used, [], False, {}
+            try:
+                operation, options = report_operation(kind, cfg)
+            except (ValueError, NotImplementedError) as exc:
+                raise UnsupportedLowering(str(exc)) from exc
+            function = self.linker.function(operation)
+            arguments = [repr(value) for value in options]
+            if operation is not report_text:
+                arguments.insert(0, frame)
+            return [f"return {function}({', '.join(arguments)})"], imps, params_used, [], False, {}
 
         if kind == "Tile" and cfg.get("method") == "UniqueValue" and not cfg.get("dont_sort"):
             tile_fields = list(dict.fromkeys(cfg.get("unique_fields", [])))
@@ -2255,12 +2249,15 @@ class _SubgraphEmitter:
             arg_names: dict[str, str] = {}
             input_vars: dict[str, str] = {}
             conn_names: dict[str, str] = {}
+            python_input_edges = {}
             for edge in self.workflow.edges:
                 if edge.target_node_id != node_id:
                     continue
                 anchor = _next_input_anchor_name(arg_names, edge.target_anchor)
                 arg_names[anchor] = "df" if len(arg_names) == 0 and edge.target_anchor == "Input" else f"{_ident(anchor)}_df"
                 input_vars[anchor] = var_by_anchor[(edge.source_node_id, edge.source_anchor)]
+                if node.tool_type == "JupyterCode":
+                    python_input_edges[anchor] = edge
                 c_name = _edge_connection_name(edge)
                 if c_name:
                     conn_names[anchor] = c_name
@@ -2283,9 +2280,18 @@ class _SubgraphEmitter:
                 declared = consumed or {a.name for a in node.output_anchors}
                 all_outputs = tuple(a for a in FREQUENCY_OUTPUTS if a in declared) or ("Output",)
             elif node.tool_type == "JupyterCode":
-                from alteryx2python.generator.python_tool import lower_python_script, saved_python_script
+                from alteryx2python.generator.python_tool import (
+                    lower_python_script, saved_python_script, skipped_python_outputs,
+                )
 
-                python_body, all_outputs = lower_python_script(saved_python_script(cfg), arg_names, node_consts, self.linker)
+                if None in container_guards(node, by_id, self.workflow.edges, dynamic_containers=self.dynamic_containers):
+                    python_body = ["return None"]
+                    all_outputs = skipped_python_outputs(consumed)
+                else:
+                    python_body, all_outputs = lower_python_script(
+                        saved_python_script(cfg), arg_names, node_consts, self.linker,
+                        input_edges=python_input_edges,
+                    )
                 aliases = python_anchor_aliases(all_outputs, consumed, node_id)
             elif node.tool_type in {"MacroInput", "MacroBoundaryInput", "MacroOutput"}:
                 all_outputs = ("Output",)
@@ -2402,6 +2408,11 @@ class _SubgraphEmitter:
             scope_setup = (["    if macro_scope is None:",
                             "        macro_scope = _BindingScope(lambda section, key, label, binding: read_table(section, key, label),",
                             "                                    None, operations)"] if self.uses_scope else [])
+            clock_parameter = param_names.get("__as_of__")
+            clock_setup = []
+            if clock_parameter:
+                all_imports.add("from datetime import datetime as _RunClock")
+                clock_setup = [f"    params = {{**params, {clock_parameter!r}: params.get({clock_parameter!r}) or _RunClock.now().isoformat()}}"]
             run_lines = [
                 "def _call_stage(func, /, *args, **kwargs):",
                 "    return func(*args, **kwargs)",
@@ -2409,6 +2420,7 @@ class _SubgraphEmitter:
                 "",
                 f"def _transform(read_table, params, operations, *, run_stage=_call_stage, audit=None, write_result=None{scope_arg}{trace_arg}):",
                 *scope_setup,
+                *clock_setup,
                 *(["    results = {}"] if has_sinks else []),
                 *error_setup,
                 *orchestration_lines,
@@ -2596,7 +2608,9 @@ class _SubgraphEmitter:
                         continue
                 from pathlib import PureWindowsPath
 
-                suffix = PureWindowsPath(str(cfg["file"]).partition("|||")[0]).suffix.lower()
+                from alteryx2python.file_capabilities import split_table_reference
+
+                suffix = PureWindowsPath(split_table_reference(cfg["file"])[0]).suffix.lower()
                 fields.append(f"'_bound_file': {value}")
                 if not dynamic_format:
                     fields.append(f"'expected_suffix': {suffix!r}")
@@ -2606,8 +2620,9 @@ class _SubgraphEmitter:
                     selection = self.linker.function(excel_selection_options)
                     options = {"skiprows": entry.get("skip_rows", 0), "nrows": entry.get("max_rows"),
                                "header": 0 if entry.get("has_header", True) else None}
-                    fields.append(f"'_input_selection': {selection}(str({value}).partition('|||')[2], {options!r}) "
-                                  f"if '|||' in str({value}) else None")
+                    split_reference = self.linker.function(split_table_reference)
+                    fields.append(f"'_input_selection': {selection}({split_reference}({value}, '25')[2], {options!r}) "
+                                  f"if {split_reference}({value}, '25')[1] else None")
             elif binding["kind"] == "option":
                 if path[0] in {"subject", "modify_method", "modify_filename_field", "blob_field"}:
                     name = "filename_field" if path[0] == "modify_filename_field" else path[0]
@@ -2635,10 +2650,7 @@ class _SubgraphEmitter:
                 elif option == "OutputOption" and dynamic_format and not input_side:
                     fields.append(f"'_action_output_option': {value}")
                 elif option == "OutputOption" and fmt == "excel" and not input_side:
-                    from alteryx2python.tools.dbfileoutput import excel_output_mode
-
-                    mode = self.linker.function(excel_output_mode)
-                    fields.append(f"'excel_mode': {mode}({{'format_specific_options': {{'OutputOption': {value}}}}})")
+                    fields.append(f"'_action_output_option': {value}")
                 elif option == "ForceQuotes" and (fmt == "csv" or dynamic_format) and not input_side:
                     field = "_action_quote_mode" if dynamic_format else "quote_mode"
                     fields.append(f"{field!r}: str({value}).strip().casefold()")
@@ -2648,11 +2660,13 @@ class _SubgraphEmitter:
 
     def _link_operations(self) -> dict[str, str]:
         from alteryx2python.tools.delivery import run_checked_command
+        from alteryx2python.file_capabilities import split_table_reference
         from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_file_list
 
         helpers = {}
         if any(key.startswith("dynamic_input_") for key in self.config_spec.operations):
             helpers["dynamic"] = self.linker.function(read_file_list)
+            helpers["split_table_reference"] = self.linker.function(split_table_reference)
             helpers["dynamic_reference"] = self.linker.function(dynamic_source_reference)
         if any(key.startswith("directory_") for key in self.config_spec.operations):
             from alteryx2python.generator.native_directory import directory_frame
@@ -2672,10 +2686,6 @@ class _SubgraphEmitter:
             from alteryx2python.expressions.functions import _file_exists
 
             helpers["file_exists"] = self.linker.function(_file_exists)
-        if self.needs_render_xlsx:
-            from alteryx2python.tools.delivery import render_xlsx_tables
-
-            helpers["render_xlsx"] = self.linker.function(render_xlsx_tables)
         return helpers
 
     def _stage_name(self, node: NodeIR, cfg: dict[str, Any]) -> str:
@@ -3170,12 +3180,15 @@ class ModularPackageGenerator:
         macro_files: dict[str, str] = {}
         if opt.reusable_macros or opt.loop_macros:
             macro_files["macros/__init__.py"] = '"""Reusable and iterative/batch macro modules."""\n'
-            for m_key, r_spec in sorted(opt.reusable_macros.items()):
-                macro_files[f"macros/{m_key}.py"] = self._render_reusable_macro_module(
-                    r_spec, helper_linker, delivery_profile, amp_engine, opt, macro_configs, semantics=semantics)
-            for m_key, l_spec in sorted(opt.loop_macros.items()):
-                macro_files[f"macros/{m_key}.py"] = self._render_loop_macro_module(
-                    l_spec, helper_linker, delivery_profile, amp_engine, opt, macro_configs, semantics=semantics)
+            for key in (*sorted(opt.reusable_macros), *sorted(opt.loop_macros)):
+                macro = macro_specs[key]
+                render = self._render_loop_macro_module if key in opt.loop_macros else self._render_reusable_macro_module
+                try:
+                    macro_files[f"macros/{key}.py"] = render(
+                        macro, helper_linker, delivery_profile, amp_engine, opt, macro_configs, semantics=semantics)
+                except UnsupportedLowering as error:
+                    error.macro_call_sites = _macro_call_sites(opt, key)
+                    raise
 
         config_toml = config_spec.to_toml()
         import tomllib

@@ -70,9 +70,33 @@ def option_has_content(option):
     return bool(str(option).strip()) if option is not None else False
 
 
+def split_table_reference(reference, file_format=None):
+    """Return the filename, saved separator and selector for a table reference."""
+    value = str(reference or "")
+    if value.casefold().startswith(("odbc:", "oledb:", "dcm:", "oci:", "aka:")):
+        return value, "", ""
+    filename, marker, selector = value.partition("|")
+    code = str(file_format or "").strip().casefold()
+    excel = code in {
+        "7", "8", "25", "56", "excel", "xls95", "xls97", "xlsx", "xlsm",
+    }
+    if not code:
+        excel = bool(re.search(r"\.xls(?:x|m)?[?*]*$", filename, re.IGNORECASE))
+    if excel and marker:
+        if selector.startswith("||"):
+            marker, selector = "|||", selector[2:]
+        return filename, marker, selector.strip()
+    return value.partition("|||")
+
+
+def split_file_selection(reference, file_format=None):
+    path, marker, selector = split_table_reference(reference, file_format)
+    return path, selector.strip() if marker else None
+
+
 def xlsx_replacement_reference(reference):
     """Point an XLS reference at an XLSX sibling while keeping the sheet selector."""
-    path, separator, selector = str(reference).partition("|||")
+    path, separator, selector = split_table_reference(reference, "8")
     path = re.sub(r"\.xls\*?$", ".xlsx", path, flags=re.IGNORECASE)
     return path + separator + selector
 
@@ -121,6 +145,7 @@ def inspect_file_capability(tool, config=None, *, file=None, parameterized=False
     config = config.get("normalized", config)
     if allow_legacy_xls is None:
         allow_legacy_xls = option_text(config.get("allow_legacy_xls")).casefold() in {"true", "1"}
+    row_input = tool == "DynamicInput" and config.get("read_list_type") == "Path"
     if tool == "DynamicInput":
         config = config.get("input_configuration", {})
         allow_legacy_xls = allow_legacy_xls or option_text(config.get("allow_legacy_xls")).casefold() in {"true", "1"}
@@ -128,14 +153,14 @@ def inspect_file_capability(tool, config=None, *, file=None, parameterized=False
         raise ValueError(f"Not a file capability tool: {tool}")
     direction = "output" if tool == "DbFileOutput" else "input"
     reference = str(config.get("file", "") if file is None else file)
-    raw, _, selector = reference.partition("|||")
-    suffix = PureWindowsPath(raw).suffix.casefold()
-    selector = selector.strip()
     options = dict(config.get("format_specific_options") or {})
     if "flat_file_xml" in config:
         options.setdefault("FlatFileXML", config["flat_file_xml"])
     code = str(config.get("file_attributes", {}).get("FileFormat") or
                options.get("attributes", {}).get("FileFormat") or "").strip().casefold()
+    raw, _, selector = split_table_reference(reference, code)
+    suffix = PureWindowsPath(raw).suffix.casefold()
+    selector = selector.strip()
     format_id = _CODES_BY_NAME.get(code, code) if code else _CODES_BY_SUFFIX.get(suffix, "")
     family, subtype, expected = _FORMATS.get(format_id, (None, None, ""))
     # The OOXML driver also saves ID 25 for macro-enabled workbooks. Only
@@ -149,7 +174,7 @@ def inspect_file_capability(tool, config=None, *, file=None, parameterized=False
     row_path = direction == "output" and config.get("multi_file") and mode == "path"
     errors = _file_capability_errors(tool, config, direction, format_id, family, subtype,
                                      suffix, expected, selector, options,
-                                     parameterized or row_path, allow_legacy_xls)
+                                     parameterized or row_path or (tool == "DynamicInput" and row_input), allow_legacy_xls)
     if first_only:
         first = next(errors, None)
         problems = (first,) if first is not None else ()
@@ -178,7 +203,7 @@ def _file_capability_errors(tool, config, direction, format_id, family, subtype,
         return
     if direction == "output" and config.get("multi_file"):
         mode = str(config.get("multi_file_type", "")).casefold()
-        if mode not in {"path", "suffix"} or family not in {"csv", "excel"}:
+        if (mode not in {"path", "suffix"} and not (mode == "filename" and family == "excel" and format_id == "25")) or family not in {"csv", "excel"}:
             yield "unsupported_multi_file_output", f"Unsupported MultiFile mode/format: {mode}/{format_id}", "MultiFileType"
         if not config.get("multi_file_field"):
             yield "missing_multi_file_field", "MultiFile output requires a destination field", "MultiFileField"
@@ -190,7 +215,8 @@ def _file_capability_errors(tool, config, direction, format_id, family, subtype,
         matching_suffix = _CODES_BY_SUFFIX.get(suffix) == format_id
         matching_mask = direction == "input" and any(char in suffix for char in "*?") and fnmatchcase(expected, suffix)
         explicit_text_output = direction == "output" and format_id == "0" and suffix == ".xml"
-        if (family in {"excel", "yxdb"} and suffix != expected and not matching_mask) or (
+        content_detected = direction == "input" and format_id == "25" and (suffix not in SUFFIX_FORMATS or suffix == ".xls")
+        if (family in {"excel", "yxdb"} and suffix != expected and not matching_mask and not content_detected) or (
             family not in {"excel", "flat", "yxdb"} and suffix in SUFFIX_FORMATS and not matching_suffix
             and not explicit_text_output
         ):
@@ -222,8 +248,6 @@ def _file_capability_errors(tool, config, direction, format_id, family, subtype,
         except NotImplementedError as exc:
             yield "unsupported_excel_output_mode", str(exc), "FormatSpecificOptions/OutputOption"
         try:
-            mapping, _ = excel_append_map(config)
-            if mapping and mode is not None and mode not in {"append", "delete_and_append"}:
-                raise ValueError("Excel AppendMap requires Append or Delete output mode")
+            excel_append_map(config, mode=mode or "append")
         except ValueError as exc:
             yield "unsupported_excel_append_map", str(exc), "FormatSpecificOptions/AppendMap"

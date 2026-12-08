@@ -17,9 +17,10 @@ from alteryx2python.generator.python_generator import PythonGenerator
 from alteryx2python.generator.readable import read_phase_one, workflow_from_dict
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
+from alteryx2python.portfolio import scan_portfolio
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import run_workflow_graph
-from alteryx2python.runtime.scheduling import SchedulingConflictError
+from alteryx2python.runtime.scheduling import SchedulingConflictError, scheduling_dependencies
 from alteryx2python.tools.unavailable import ToolUnavailableError
 from alteryx2python.workflow_audit import collect_workflow_inventory
 from alteryx2python.workflow_generator import WorkflowBuilder
@@ -62,6 +63,89 @@ def test_saved_data_cycle_does_not_report_inferred_conflict(tmp_path):
     with pytest.raises(ValueError, match="Workflow graph contains a cycle") as failure:
         run_workflow_graph(workflow, WorkflowContext())
     assert not isinstance(failure.value, SchedulingConflictError)
+
+
+def test_barrier_finishes_reconverged_prefix_before_releasing_third_branch(tmp_path, monkeypatch):
+    builder = WorkflowBuilder()
+    gate = node(builder, "BlockUntilDone", "")
+    third = builder.add_formula([("value", "Int64", "8", "[value] + 100")])
+    first = builder.add_formula([("value", "Int64", "8", "[value] + 10")])
+    second = builder.add_formula([("value", "Int64", "8", "[value] + 20")])
+    union = builder.add_union()
+    joined = builder.add_csv_output("joined.csv")
+    last = builder.add_csv_output("third.csv")
+    builder.connect(builder.add_text_input(["value"], [[1]]), gate)
+    builder.connect(gate, first, source_anchor="Output")
+    builder.connect(gate, second, source_anchor="Output2")
+    builder.connect(gate, third, source_anchor="Output3")
+    builder.connect(first, union)
+    builder.connect(second, union)
+    builder.connect(union, joined)
+    builder.connect(third, last)
+    workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / "prefix.yxmd")
+    saved = {(edge.source_node_id, edge.target_node_id) for edge in workflow.edges}
+    assert scheduling_dependencies(workflow.nodes, workflow.edges) - saved == {
+        (str(first), str(second)), (str(joined), str(third)),
+    }
+    phase_one = run_workflow_graph(workflow, WorkflowContext())
+    order = phase_one.execution_order
+    assert [int(item) for item in order if int(item) in (first, second, union, joined, third, last)] == [
+        first, second, union, joined, third, last,
+    ]
+    for filename, expected in (("joined.csv", [11, 21]), ("third.csv", [101])):
+        path = tmp_path / filename
+        assert pd.read_csv(path)["value"].tolist() == expected
+        path.unlink()
+    _, runner, config = compile_run(workflow, tmp_path, monkeypatch)
+    runner.run_pipeline(config)
+    assert pd.read_csv(tmp_path / "joined.csv")["value"].tolist() == [11, 21]
+    assert pd.read_csv(tmp_path / "third.csv")["value"].tolist() == [101]
+
+
+def test_contradictory_barriers_report_exact_constraint_sources(tmp_path):
+    builder = WorkflowBuilder()
+    first_gate = node(builder, "BlockUntilDone", "")
+    second_gate = node(builder, "BlockUntilDone", "")
+    a, b, c = (builder.add_union() for _ in range(3))
+    source = builder.add_text_input(["value"], [[1]])
+    builder.connect(source, first_gate)
+    builder.connect(source, second_gate)
+    builder.connect(first_gate, c, source_anchor="Output")
+    builder.connect(first_gate, a, source_anchor="Output2")
+    builder.connect(second_gate, a, source_anchor="Output")
+    builder.connect(second_gate, b, source_anchor="Output2")
+    builder.connect(b, c)
+    builder.connect(source, builder.add_csv_output("never.csv"))
+    workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / "contradictory.yxmd")
+    for run in (lambda: run_workflow_graph(workflow, WorkflowContext()),
+                lambda: ModularPackageGenerator().generate(workflow)):
+        with pytest.raises(SchedulingConflictError) as failure:
+            run()
+        assert len(failure.value.cycle) == 4 and failure.value.cycle[0] == failure.value.cycle[-1]
+        assert set(failure.value.constraints) == {
+            (str(b), str(c), ("saved Output -> Input",)),
+            (str(c), str(a), (f"BlockUntilDone #{first_gate} orders Output before Output2",)),
+            (str(a), str(b), (f"BlockUntilDone #{second_gate} orders Output before Output2",)),
+        }
+    assert not (tmp_path / "never.csv").exists()
+
+
+def test_barrier_waits_for_sibling_before_shared_entry(tmp_path):
+    builder = WorkflowBuilder()
+    gate = node(builder, "BlockUntilDone", "")
+    source = builder.add_text_input(["value"], [[1]])
+    shared = builder.add_union()
+    sibling = builder.add_csv_output("sibling.csv")
+    builder.connect(source, gate)
+    builder.connect(gate, shared, source_anchor="Output")
+    builder.connect(gate, sibling, source_anchor="Output")
+    builder.connect(gate, shared, source_anchor="Output2")
+    builder.connect(shared, builder.add_csv_output("shared.csv"))
+    workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / "shared_entry.yxmd")
+    result = run_workflow_graph(workflow, WorkflowContext())
+    assert result.execution_order.index(str(sibling)) < result.execution_order.index(str(shared))
+    assert pd.read_csv(tmp_path / "sibling.csv")["value"].tolist() == [1]
+    assert pd.read_csv(tmp_path / "shared.csv")["value"].tolist() == [1, 1]
 
 
 def _batch_caller(tmp_path, grouping=""):
@@ -256,6 +340,86 @@ def test_macro_resolution_prefers_exact_relative_owner_and_rejects_ambiguous_fal
         adjacent = base / first.name
         adjacent.write_bytes(first.read_bytes())
         assert resolve_macro_path(first.name, base) == adjacent
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_packaged_macro_ownership_matches_scan_conversion_and_snapshot(tmp_path, cached):
+    sources, external = tmp_path / "sources", tmp_path / "external"
+    sources.mkdir()
+    external.mkdir()
+    external_macro = external / "Parent.yxmc"
+
+    def leaf(offset):
+        body = WorkflowBuilder()
+        formula = body.add_formula([("value", "Int64", "8", f"[value] + {offset}")])
+        body.connect(macro_input(body), formula)
+        body.connect(formula, node(body, "MacroOutput", "<Name>Output</Name>"))
+        return render(body, "<ModuleType>Macro</ModuleType>")
+
+    external_macro.write_text(leaf(1000), encoding="utf-8")
+    parent = WorkflowBuilder()
+    nested = macro_call(parent, "Leaf.yxmc")
+    parent.connect(macro_input(parent), nested)
+    parent.connect(nested, node(parent, "MacroOutput", "<Name>Output</Name>"))
+    parent_xml = render(parent, "<ModuleType>Macro</ModuleType>")
+    caller = WorkflowBuilder()
+    call = macro_call(caller, external_macro.as_posix())
+    caller.connect(caller.add_text_input(["value"], [[1]]), call)
+    caller.connect(call, caller.add_csv_output("result.csv"))
+
+    def package(name, offsets):
+        path = sources / f"{name}.yxzp"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("flow/caller.yxmd", caller.render())
+            for index, offset in enumerate(offsets):
+                archive.writestr(f"library-{index}/Parent.yxmc", parent_xml)
+                archive.writestr(f"library-{index}/Leaf.yxmc", leaf(offset))
+        return path
+
+    first = package("first", [10, 10])
+    second = package("second", [20])
+    broken = package("broken", [10, 30])
+    cache = tmp_path / "cache" if cached else None
+    scan_dir = tmp_path / "scan"
+    scan_portfolio([sources], jobs=1, output_dir=scan_dir, cache_dir=cache, macro_roots=(external,))
+    findings = {Path(row["source"]).name: row for row in json.loads(
+        (scan_dir / "local-details.json").read_bytes()
+    )["rows"]}
+    assert findings[first.name]["compilation"]["status"] == "compiled"
+    assert findings[second.name]["compilation"]["status"] == "compiled"
+    assert findings[broken.name]["compilation"]["status"] == "blocked"
+    issue = next(item for item in findings[broken.name]["blockers"] if item.get("reason_code") == "ambiguous_macro")
+    assert {Path(path).parent.name for path in issue["candidates"]} == {"library-0", "library-1"}
+
+    converted = batch_convert([sources], tmp_path / "generated", jobs=1, cache_dir=cache, macro_roots=(external,))
+    rows = {Path(row["source"]).name: row for row in converted["workflows"]}
+    assert rows[broken.name]["status"] == "blocked"
+    assert rows[broken.name]["error"]["reason_code"] == "ambiguous_macro"
+    for archive, expected in ((first, 11), (second, 21)):
+        row = rows[archive.name]
+        assert row["status"] == "converted", row
+        files = [Path(path) for path in row["embedded_macros"]]
+        assert {path.name for path in files} == {"Parent.yxmc", "Leaf.yxmc"}
+        assert all(path.parent.name == "library-0" for path in files)
+        if cache:
+            for path in files:
+                path.write_text("<UnavailableMacro/>", encoding="utf-8")
+        archive.unlink()
+        standalone = Path(row["packages"]["o2"]["path"])
+        output_dir = tmp_path / f"{archive.stem}-standalone"
+        execution = subprocess.run(
+            [sys.executable, "-I", str(standalone / "cli.py"), "--output-dir", str(output_dir)],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert execution.returncode == 0, execution.stderr
+        assert pd.read_csv(output_dir / "result.csv")["value"].tolist() == [expected]
+        frozen = workflow_from_dict(json.loads((standalone / "workflow.ir.json").read_text(encoding="utf-8")))
+        phase_one = tmp_path / f"{archive.stem}.py"
+        phase_one.write_text(PythonGenerator().generate(frozen), encoding="utf-8")
+        replay_dir = tmp_path / f"{archive.stem}-replay"
+        runpy.run_path(str(phase_one))["run_workflow"]({"output_dir": str(replay_dir), "redirect_sinks": True})
+        replay, = replay_dir.rglob("result.csv")
+        assert pd.read_csv(replay)["value"].tolist() == [expected]
 
 
 @pytest.mark.parametrize("value", [7, -1])

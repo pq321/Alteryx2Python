@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -175,8 +176,11 @@ def test_mifid_generated_cli_accepts_saved_default_and_quoted_cookie(tmp_path, l
         assert [request["headers"]["Cookie"] for request in server.requests[-12:]] == [COOKIE] * 12
 
 
-def test_render_profile_error_suggests_the_actual_cli_flag(tmp_path):
+def test_readable_cli_uses_saved_html_renderer_without_delivery_profile(tmp_path):
     source = BENCHMARKS / "01_equities_fx_recon" / "equities_fx_recon_pnl.yxmd"
-    result = _call("-m", "alteryx2python", "readable", source, "--format", "package", "--output", tmp_path / "pkg")
-    assert result.returncode != 0
-    assert "--delivery-profile html-draft-v1" in result.stdout + result.stderr
+    package = tmp_path / "pkg"
+    result = _call("-m", "alteryx2python", "readable", source, "--format", "package", "--output", package)
+    assert result.returncode == 0, result.stderr
+    config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
+    report, = [entry for entry in config["outputs"].values() if entry["format"] == "render_html"]
+    assert report["path"] == "desk_pnl_daily_report.html"

@@ -24,6 +24,9 @@ from alteryx2python.parser.tool_parsers.textinput_parser import normalize_cell_t
 from alteryx2python.runtime.app_config import action_uses_file_exists, _serialize
 
 
+_CLOCK_FUNCTIONS = {"datetimenow", "datetimetoday", "datetimestart"}
+
+
 @dataclass(frozen=True)
 class ParameterExpression(ExpressionNode):
     name: str
@@ -39,6 +42,8 @@ class BindingExpression:
     def parameters(self) -> frozenset[str]:
         if self.operation == "parameter":
             return frozenset({self.value})
+        if self.operation == "function" and self.value in _CLOCK_FUNCTIONS and not self.arguments:
+            return frozenset({"__as_of__"})
         return frozenset().union(*(arg.parameters for arg in self.arguments))
 
     def to_dict(self):
@@ -237,7 +242,9 @@ def emit_binding_expression(expression: BindingExpression | dict, parameter_name
             return names
         return f"[{{'field': field, 'selected': True}} for field in {names}]"
     if op == "function":
-        if value in {"fileexists", "datetimenow", "datetimetoday", "datetimestart"}:
+        if value in _CLOCK_FUNCTIONS and not args:
+            return call(FUNCTION_REGISTRY[value.upper()], parameter_names.get("__as_of__", "None"))
+        if value == "fileexists":
             raise UnsupportedLowering(f"Action formula needs access to runtime context: {value}")
         function = FUNCTION_REGISTRY.get(value.upper())
         if function is not None:

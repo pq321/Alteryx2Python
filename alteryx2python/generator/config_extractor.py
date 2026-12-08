@@ -15,7 +15,7 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.generator.ir_optimizer import OptimizationResult
-from alteryx2python.file_capabilities import resolve_file_capability
+from alteryx2python.file_capabilities import resolve_file_capability, split_table_reference
 from alteryx2python.generator.native_io import _portable_input, csv_field_length
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import NodeIR, WorkflowIR
@@ -69,9 +69,9 @@ def _excel_output_settings(config, selector):
     }
     mapping, fields = excel_append_map(config)
     if mapping:
-        if mode not in {"append", "delete_and_append"}:
-            raise ValueError("Excel AppendMap requires Append or Delete output mode")
         settings.update(append_map=mapping, append_fields=fields)
+    if append_option := (config.get("format_specific_options") or {}).get("AppendMap"):
+        settings["saved_append_map"] = json.dumps(append_option, ensure_ascii=False)
     if bounds := excel_output_selection(selector)[1]:
         settings["cell_range"] = bounds
     return settings
@@ -281,14 +281,15 @@ def validate_delivery_config(node, cfg, delivery_profile):
     kind = node if isinstance(node, str) else node.tool_type
     defects = []
     if kind == "PortfolioComposerRender":
-        required = delivery_profile not in {delivery.PROFILE, delivery.SMTP_PROFILE, delivery.XLSX_PROFILE}
-        if not required:
-            validate = delivery.xlsx_render_options if delivery_profile == delivery.XLSX_PROFILE else delivery.html_render_filename
-            try:
-                validate(cfg)
-            except (NotImplementedError, ValueError) as exc:
-                defects.append({"code": "invalid_render_options", "detail": str(exc)})
-        return {"requires_profile": required, "defects": defects}
+        try:
+            delivery.render_options(cfg, delivery_profile)
+        except NotImplementedError as exc:
+            defects.append({"code": "unsupported_render_format", "detail": str(exc)})
+        except ValueError as exc:
+            if "requires a delivery profile" in str(exc):
+                return {"requires_profile": True, "defects": []}
+            defects.append({"code": "invalid_render_configuration", "detail": str(exc)})
+        return {"requires_profile": False, "defects": defects}
     if kind != "Email" or not cfg.get("enabled", True):
         return {"requires_profile": False, "defects": defects}
     required = delivery_profile not in {delivery.PROFILE, delivery.SMTP_PROFILE}
@@ -316,6 +317,13 @@ def validate_delivery_config(node, cfg, delivery_profile):
             if key in cfg and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", str(cfg[key])):
                 defects.append({"code": "invalid_smtp_binding", "detail": f"Invalid environment binding: {key}"})
     return {"requires_profile": required, "defects": defects}
+
+
+def validate_event_email(event, profile):
+    return validate_delivery_config("Email", {
+        "from": event["sender"], "to": event["recipient"], "smtp_port": event["port"],
+        "encryption": event["security"], "dcm": event["dcm"],
+    }, profile)
 
 
 def extract_config(
@@ -390,7 +398,11 @@ def extract_config(
         }
 
     # Add as_of parameter if any expression calls DateTimeNow / DateTimeToday
-    wf_dump = json.dumps([n.config for n in workflow.nodes], default=str).upper()
+    wf_dump = json.dumps([
+        [node.config for node in workflow.nodes],
+        workflow.metadata.get("action_bindings", ()),
+        workflow.metadata.get("action_validations", ()),
+    ], default=str).upper()
     if any(name in wf_dump for name in ("DATETIMENOW", "DATETIMETODAY", "DATETIMESTART")) or any(
         n.tool_type == "DateTimeNow" for n in workflow.nodes
     ):
@@ -432,7 +444,7 @@ def extract_config(
         except ET.ParseError:
             pass
     for nid, f_text in raw_xml_files.items():
-        m_user = re.fullmatch(r"%User\.([^%|]+)%(\|\|\|.*)?", f_text, flags=re.IGNORECASE)
+        m_user = re.fullmatch(r"%User\.([^%|]+)%(?:\|(?:\|\|)?.*)?", f_text, flags=re.IGNORECASE)
         if m_user:
             u_key = f"User.{m_user.group(1)}"
             if u_key in spec.python_param_names and nid not in file_param_by_node:
@@ -460,7 +472,8 @@ def extract_config(
 
     def configured_file(node):
         cfg = node.config.get("normalized", node.config)
-        if node.node_id in file_param_by_node or cfg.get("multi_file"):
+        filename_mode = cfg.get("multi_file_type", "").casefold() == "filename"
+        if node.node_id in file_param_by_node or (cfg.get("multi_file") and not filename_mode):
             return None
         return normalize_static_file_path(cfg.get("file"), cfg.get("base_dir"))
 
@@ -477,7 +490,7 @@ def extract_config(
             file_val = str(cfg.get("file", ""))
             if not file_val:
                 raise UnsupportedLowering("DbFileInput config requires file")
-            raw, selector = _split_alteryx_file_reference(file_val)
+            raw, selector = _split_alteryx_file_reference(file_val, (cfg.get("file_attributes") or {}).get("FileFormat"))
             capability = resolve_file_capability(kind, cfg, parameterized=node.node_id in file_param_by_node)
             if not capability.supported:
                 raise UnsupportedLowering(capability.reason_detail)
@@ -500,6 +513,8 @@ def extract_config(
                 "has_header": bool(has_header),
                 "skip_rows": int(skiprows),
             }
+            if is_excel and node.node_id in file_param_by_node and node.node_id in raw_xml_files:
+                selector = _split_alteryx_file_reference(raw_xml_files[node.node_id], capability.format_id)[1]
             if node.node_id in format_actions:
                 entry.update(action_file_format=capability.format_id, action_skip_rows=skiprows,
                              action_max_rows=limit if limit is not None else -1)
@@ -529,6 +544,11 @@ def extract_config(
                 entry["expected_suffix"] = suffix
                 if spec.parameter_meta[entry["parameter"]].get("required"):
                     entry["parameter_required"] = True
+            if is_excel:
+                entry["excel_driver"] = capability.format_id
+                if "_saved_biff97_file" in cfg:
+                    entry["saved_biff97_file"] = cfg["_saved_biff97_file"]
+                entry.update(selector_skip_rows=skiprows, selector_max_rows=limit if limit is not None else -1)
             if is_csv:
                 entry["delimiter"] = input_delimiter(cfg)
                 entry["field_length"] = csv_field_length(cfg)
@@ -583,7 +603,7 @@ def extract_config(
                 _, template, behaviour, options = read_list_options(cfg)
             except (NotImplementedError, ValueError) as exc:
                 raise UnsupportedLowering(f"DynamicInput #{node.node_id}: {exc}") from exc
-            raw, separator, selector = template.partition("|||")
+            raw, separator, selector = split_table_reference(template, options.get("excel_driver"))
             filename_mode = options.pop("filename_mode")
             spec.operations[f"dynamic_input_{node.node_id}"] = {
                 "template": _pure_path(raw).as_posix() + separator + selector,
@@ -694,7 +714,7 @@ def extract_config(
             file_val = str(cfg.get("file", ""))
             if not file_val:
                 raise UnsupportedLowering("DbFileOutput config requires file")
-            raw, selector = _split_alteryx_file_reference(file_val)
+            raw, selector = _split_alteryx_file_reference(file_val, (cfg.get("file_attributes") or {}).get("FileFormat"))
             p = _pure_path(raw)
             stem = _node_annotation(node) or f"output_{node.node_id}"
             key = _unique_key(stem, used_outputs, "output")
@@ -708,8 +728,12 @@ def extract_config(
             explicit_options = "FormatSpecificOptions" in node.config.get("raw", {})
             out_entry = {"path": p.as_posix(), "filename": p.name, "format": format_name}
             if format_name == "excel":
+                if node.node_id in file_param_by_node and node.node_id in raw_xml_files:
+                    selector = _split_alteryx_file_reference(raw_xml_files[node.node_id], capability.format_id)[1]
                 out_entry["expected_suffix"] = f".{capability.subtype}"
-                out_entry.update(_excel_output_settings(cfg, selector))
+                out_entry.update(_excel_output_settings(
+                    cfg, selector if not cfg.get("multi_file") or cfg.get("multi_file_type", "").casefold() == "suffix" else None,
+                ))
             elif format_name == "csv":
                 if not p.name:
                     raise UnsupportedLowering("DbFileOutput requires a filename")
@@ -763,41 +787,20 @@ def extract_config(
             spec.outputs[key] = out_entry
 
         elif kind == "PortfolioComposerRender":
-            if delivery_profile == delivery_tools.XLSX_PROFILE:
-                try:
-                    filename, field_name, group, modifier = delivery_tools.xlsx_render_options(cfg)
-                except NotImplementedError as exc:
-                    raise UnsupportedLowering(str(exc)) from exc
-                configured = cfg.get("output_file") or filename
-                key = _unique_key(_node_annotation(node) or f"output_{node.node_id}", used_outputs, "report")
-                spec.output_key_by_node[node.node_id] = key
-                spec.outputs[key] = {
-                    "path": str(configured),
-                    "filename": _pure_path(str(configured)).name,
-                    "format": "render_xlsx",
-                    "field": field_name,
-                    "group_field": group or "",
-                    "modifier": modifier or "",
-                }
-            elif delivery_profile in {delivery_tools.PROFILE, delivery_tools.SMTP_PROFILE}:
-                try:
-                    filename = delivery_tools.html_render_filename(cfg)
-                except NotImplementedError as exc:
-                    raise UnsupportedLowering(str(exc)) from exc
-                key = _unique_key(_node_annotation(node) or f"output_{node.node_id}", used_outputs, "report")
-                spec.output_key_by_node[node.node_id] = key
-                spec.outputs[key] = {
-                    "path": filename,
-                    "filename": _pure_path(filename).name,
-                    "format": "render_html",
-                    "data_field": cfg.get("data_field") or "Report",
-                }
-            else:
-                raise UnsupportedLowering(
-                    "PortfolioComposerRender requires a delivery profile. "
-                    "Use --delivery-profile html-draft-v1 for local HTML and email drafts "
-                    "(other profiles: html-smtp-v1, xlsx-table-v1)."
-                )
+            try:
+                entry = delivery_tools.render_options(cfg, delivery_profile)
+            except (ValueError, NotImplementedError) as exc:
+                raise UnsupportedLowering(str(exc)) from exc
+            key = _unique_key(_node_annotation(node) or f"output_{node.node_id}", used_outputs, "report")
+            spec.output_key_by_node[node.node_id] = key
+            if any(binding["node_id"] == node.node_id and binding["kind"] == "file"
+                   for binding in workflow.metadata.get("action_bindings", ())):
+                entry["render_settings"] = {name: value for name, value in cfg.items()
+                    if name in {"render_format", "temp_file_type", "batch_mode", "data_field", "group_field",
+                                "filename_modifier", "show_header", "show_footer", "header_field", "footer_field"}
+                    and value is not None}
+                entry["render_default"] = delivery_profile or ""
+            spec.outputs[key] = entry
 
         elif kind == "Email":
             validation = validate_delivery_config(node, cfg, delivery_profile)
@@ -839,7 +842,10 @@ def extract_config(
         sheet = entry.get("sheet_name", "").casefold()
         producers = [
             output_key for producer, output_key in outputs_by_path[path]
-            if producer in predecessors and (not sheet or spec.outputs[output_key].get("sheet_name", "").casefold() == sheet)
+            if producer in predecessors and (
+                not sheet or spec.outputs[output_key].get("sheet_name", "").casefold() == sheet
+                or spec.outputs[output_key].get("multi_file_mode") == "filename"
+            )
         ]
         if len(producers) == 1:
             entry["generated_from_output"] = producers[0]
@@ -877,10 +883,11 @@ def extract_config(
                     "workflow_name": Path(source_wf.source_file).stem if source_wf.source_file else "workflow",
                 })
             elif ev_kind == "email":
-                if delivery_profile not in {delivery_tools.PROFILE, delivery_tools.SMTP_PROFILE}:
+                validation = validate_event_email(ev, delivery_profile)
+                if validation["requires_profile"]:
                     raise UnsupportedLowering("Email events require an explicit html-draft-v1 or html-smtp-v1 profile")
-                if ev.get("dcm") and delivery_profile == delivery_tools.SMTP_PROFILE:
-                    raise UnsupportedLowering("Email event DCM connection needs an explicit SMTP adapter")
+                if validation["defects"]:
+                    raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
                 att_specs: list[str] = []
                 for item in ev.get("attachments", []):
                     resolved = resolve_variable_tokens(item, event_consts)

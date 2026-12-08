@@ -9,6 +9,7 @@ EFFECT_TOOLS = frozenset({
     "DbFileOutput", "PortfolioComposerRender", "Email", "BlobOutput", "RunCommand",
 })
 VALIDATION_TOOLS = frozenset({"Message"})
+POTENTIAL_EFFECT_TOOLS = EFFECT_TOOLS | {"JupyterCode"}
 
 
 def has_interface_validation(workflow):
@@ -19,6 +20,12 @@ def has_interface_validation(workflow):
     root = ET.fromstring(workflow.source_xml)
     return any((action.findtext("Type") or "").strip() == "Error"
                for action in root.findall("Properties/RuntimeProperties/Actions//Action"))
+
+
+def effect_is_enabled(node, by_id, edges, *, dynamic_containers=()):
+    from alteryx2python.runtime.scheduling import container_guards
+
+    return None not in container_guards(node, by_id, edges, dynamic_containers=dynamic_containers)
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,7 @@ class MacroEffectSummary:
     # Preserve write modes for the scheduler (e.g. replace workbook before append).
     file_accesses: tuple[tuple[str, str], ...] = ()
     validation_tools: tuple[str, ...] = ()
+    has_disabled_python: bool = False
 
 
 def summarize_macro_effects(workflow, embedded=None, *, bindings=None, stack=(), cache=None):
@@ -43,10 +51,26 @@ def summarize_macro_effects(workflow, embedded=None, *, bindings=None, stack=(),
     bindings = workflow.metadata.get("embedded_macro_bindings", {}) if bindings is None else bindings
     cache = {} if cache is None else cache
     sinks, accesses, nested = set(), set(), []
+    by_id = {node.node_id: node for node in workflow.nodes}
+    dynamic = {node.node_id for node in workflow.nodes
+               if node.metadata.get("disabled_parameter") or node.metadata.get("disabled_binding")}
+    dynamic.update(binding["node_id"] for binding in workflow.metadata.get("action_bindings", ())
+                   if binding["kind"] == "disabled")
+    if workflow.source_xml and not workflow.metadata.get("configuration_applied"):
+        root = ET.fromstring(workflow.source_xml)
+        if root.find("Properties/RuntimeProperties/Actions/") is not None:
+            # Raw macro definitions may be enabled by their caller's Action values.
+            dynamic.update(node.node_id for node in workflow.nodes
+                           if node.tool_type in {"ToolContainer", "ControlContainer"})
+    has_disabled_python = False
     validations = {"ActionError"} if has_interface_validation(workflow) else set()
     for node in workflow.nodes:
         cfg = node.config.get("normalized", node.config)
-        if node.tool_type in EFFECT_TOOLS:
+        disabled = ((node.tool_type == "JupyterCode" or node.tool_type.startswith("Macro_"))
+                    and not effect_is_enabled(node, by_id, workflow.edges, dynamic_containers=dynamic))
+        if node.tool_type == "JupyterCode" and disabled:
+            has_disabled_python = True
+        if node.tool_type in POTENTIAL_EFFECT_TOOLS and not disabled:
             sinks.add(node.tool_type)
         if node.tool_type in VALIDATION_TOOLS:
             validations.add(node.tool_type)
@@ -55,10 +79,11 @@ def summarize_macro_effects(workflow, embedded=None, *, bindings=None, stack=(),
                 accesses.add((path, role))
         child = macro_call_effects(node, embedded, bindings=bindings, stack=stack, cache=cache)
         if child is not None:
+            has_disabled_python |= child.has_disabled_python or (disabled and "JupyterCode" in child.sink_tools)
             accesses.update(child.file_accesses)
-            sinks.update(child.sink_tools)
+            sinks.update(tool for tool in child.sink_tools if not disabled or tool != "JupyterCode")
             validations.update(child.validation_tools)
-            if child.has_effects:
+            if child.validation_tools or any(not disabled or tool != "JupyterCode" for tool in child.sink_tools):
                 nested.append(node.node_id)
     return MacroEffectSummary(
         has_effects=bool(sinks or validations),
@@ -70,6 +95,7 @@ def summarize_macro_effects(workflow, embedded=None, *, bindings=None, stack=(),
         nested_effects=tuple(nested),
         file_accesses=tuple(sorted(accesses)),
         validation_tools=tuple(sorted(validations)),
+        has_disabled_python=has_disabled_python,
     )
 
 

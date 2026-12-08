@@ -548,7 +548,7 @@ def _find_root_nodes(root: ElementTree.Element) -> list[ElementTree.Element]:
 
 def _build_edges(root: ElementTree.Element) -> list[EdgeIR]:
     edges: list[EdgeIR] = []
-    for connection in root.findall("./Connections/Connection"):
+    for index, connection in enumerate(root.findall("./Connections/Connection")):
         origin = connection.find("Origin")
         destination = connection.find("Destination")
         if origin is None or destination is None:
@@ -565,7 +565,7 @@ def _build_edges(root: ElementTree.Element) -> list[EdgeIR]:
                 source_anchor=source_anchor,
                 target_node_id=target_node_id,
                 target_anchor=target_anchor,
-                metadata={"raw": _element_to_dict(connection)},
+                metadata={"raw": _element_to_dict(connection), "xml_ref": ("Connection", index)},
             )
         )
     return edges
@@ -578,6 +578,37 @@ def _iter_nodes(node_element: ElementTree.Element, container_id: str | None = No
         parent_tool_id = node_element.attrib.get("ToolID")
         for child_node in child_nodes.findall("Node"):
             yield from _iter_nodes(child_node, container_id=parent_tool_id)
+
+
+def _metadata_only_node(node, gui, engine, properties, configuration):
+    def empty(element):
+        return element is None or (not len(element) and not any(element.attrib.values())
+                                   and not (element.text or "").strip())
+
+    return (
+        set(node.attrib) == {"ToolID"}
+        and empty(engine) and empty(configuration)
+        and (gui is None or (not any(gui.attrib.values())
+                             and all(child.tag == "Position" for child in gui)))
+        and (properties is None or all(child.tag in {"Configuration", "Annotation", "MetaInfo", "EngineSettings"}
+                                       for child in properties))
+        and all(child.tag in {"GuiSettings", "Properties", "EngineSettings"} for child in node)
+    )
+
+
+def _declared_tool_references(root):
+    referenced = set()
+    fields = {"toolid", "targettoolid", "sourcetoolid", "destination"}
+    for path in ("Properties/RuntimeProperties/Actions", "Properties/RuntimeProperties/Questions", "Properties/Events"):
+        group = root.find(path)
+        if group is None:
+            continue
+        for element in group.iter():
+            values = [value for key, value in element.attrib.items() if key.casefold() in fields]
+            if element.tag.casefold() in fields:
+                values.append(element.get("value", element.text or ""))
+            referenced.update(value.strip().split("/", 1)[0] for value in values if value.strip())
+    return referenced
 
 
 class XmlWorkflowParser(BaseWorkflowParser):
@@ -615,6 +646,7 @@ class XmlWorkflowParser(BaseWorkflowParser):
         nodes: list[NodeIR] = []
         warnings: list[str] = []
         external_dependencies: set[str] = set()
+        declared_references = _declared_tool_references(root)
 
         for root_node in _find_root_nodes(root):
             for node_element, container_id in _iter_nodes(root_node):
@@ -666,6 +698,11 @@ class XmlWorkflowParser(BaseWorkflowParser):
                     "raw_gui_settings": _element_to_dict(gui_settings) if gui_settings is not None else {},
                     "meta_info": schema_by_connection,
                 }
+                if (tool_type == "UNKNOWN" and container_id is None and node_id not in declared_references
+                        and node_id not in incoming_edge_ids and node_id not in outgoing_edge_ids
+                        and _metadata_only_node(node_element, gui_settings, engine_settings,
+                                                node_element.find("Properties"), configuration)):
+                    metadata["saved_metadata_placeholder"] = True
                 catalog_entry = catalog_entry_for_plugin(plugin_name)
                 if catalog_entry is not None:
                     metadata["catalog"] = {

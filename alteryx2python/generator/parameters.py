@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import PurePath, PureWindowsPath
 
+from alteryx2python.file_capabilities import split_table_reference
 from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, xml_root
 from alteryx2python.generator.action_bindings import (
     BindingExpression, ConfigurationBinding, ParameterExpression, binding_data_expression,
@@ -13,7 +14,6 @@ from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.runtime.app_config import (
     FILE_QUESTIONS, bind_answers, missing_question_defaults, prepare_workflow,
 )
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES
 
 
 BOOLEAN_QUESTIONS = {"BooleanGroup", "CheckBox", "CheckBoxGroup", "RadioGroup", "RadioButton", "RadioButtonGroup"}
@@ -47,7 +47,7 @@ def _alternate(question, value, *, saved_file=""):
         current = date.fromisoformat(value)
         return (current + timedelta(days=-1 if current == date.max else 1)).isoformat()
     if question.kind in FILE_QUESTIONS:
-        raw, delimiter, selector = (value or saved_file or "input.csv").partition("|||")
+        raw, delimiter, selector = split_table_reference(value or saved_file or "input.csv")
         filename = "__parameter_probe__" + PureWindowsPath(raw).suffix
         return (str(PurePath(raw).with_name(filename)) if value else filename) + delimiter + selector
     return "__parameter_probe__"
@@ -112,7 +112,7 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
     expression_text = set()
     python_names = {name: f"parameters[{name!r}]" for name in dynamic_names}
     for binding in bindings:
-        for name in binding.expression.parameters:
+        for name in binding.expression.parameters - {"__as_of__"}:
             target_ids[name].add(binding.node_id)
         if binding.kind == "expression":
             expressions[binding.node_id, binding.path] = binding_data_expression(binding.expression, questions)
@@ -139,12 +139,6 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
             node.metadata["select_parameter"] = (old["name"], questions[old["name"]].choices)
         elif binding.kind in {"disabled", "detour"}:
             node.metadata[f"{binding.kind}_parameter"] = old["name"]
-        elif binding.kind == "file" and node.tool_type == "DbFileOutput":
-            cfg = node.config.get("normalized", node.config)
-            prior = root.findtext(f".//Node[@ToolID='{binding.node_id}']/Properties/Configuration/File", "")
-            filename = str(cfg.get("file", "")).partition("|||")[0]
-            if PureWindowsPath(filename).suffix.lower() in EXCEL_SUFFIXES and (selector := prior.partition("|||")[2]):
-                cfg["file"] = f"{filename}|||{selector}"
         legacy.append(old)
 
     for validation in validators:

@@ -44,7 +44,8 @@ def jupytercode_tool(inputs: dict[str, pd.DataFrame], config: dict[str, Any], co
     arguments = {anchor: f'_input_{index}' for index, anchor in enumerate(inputs)}
     constants = (context.runtime_config or {}).get('workflow_constants', {})
     linker = SourceLinker()
-    body, anchors = lower_python_script(script, arguments, constants, linker)
+    body, anchors = lower_python_script(script, arguments, constants, linker,
+                                        input_edges=config.get('python_input_edges'))
     source = linker.render() + '\n\ndef python_tool(' + ', '.join(arguments.values()) + '):\n' + indent('\n'.join(body), '    ')
     namespace = {}
     exec(compile(source, '<Python Tool>', 'exec'), namespace)

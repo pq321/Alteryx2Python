@@ -10,6 +10,7 @@ import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.file_capabilities import option_has_content, resolve_file_capability
+from alteryx2python.file_capabilities import split_file_selection as _split_alteryx_file_reference
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import input_field_names, read_csv_input
@@ -43,13 +44,6 @@ def _file_attribute(config: dict[str, Any], name: str, default: str = "") -> str
         return default
     value = attrs.get(name, default)
     return str(value) if value is not None else default
-
-
-def _split_alteryx_file_reference(file_value: str) -> tuple[str, str | None]:
-    if "|||" not in file_value:
-        return file_value, None
-    path, selector = file_value.split("|||", 1)
-    return path, selector.strip()
 
 
 def _clean_selector(selector: str | None) -> str | None:
@@ -527,19 +521,53 @@ def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
     return frame, error_columns
 
 
+def excel_input_payload(path):
+    """Identify supported workbook bytes independently of the filename."""
+    from zipfile import BadZipFile, ZipFile
+
+    path = Path(path)
+    try:
+        with path.open("rb") as stream:
+            signature = stream.read(8)
+            if signature == bytes.fromhex("D0CF11E0A1B11AE1") or signature[:4] in {
+                bytes.fromhex("09000400"), bytes.fromhex("09020600"), bytes.fromhex("09040600"),
+            }:
+                return "biff"
+            if signature.startswith(b"PK"):
+                stream.seek(0)
+                with ZipFile(stream) as archive:
+                    members = set(archive.namelist())
+                    if "xl/workbook.xml" in members:
+                        if "[Content_Types].xml" not in members:
+                            raise ValueError(f"Damaged Excel workbook: {path}")
+                        return "ooxml"
+    except BadZipFile as exc:
+        raise ValueError(f"Damaged Excel workbook: {path}") from exc
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Excel input file does not exist: {path}") from exc
+    except OSError as exc:
+        raise OSError(f"Cannot access Excel input file {path}: {exc}") from exc
+    raise ValueError(f"Invalid Excel workbook payload: {path}")
+
+
 def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, defined_name=None,
                     sheet_list=False, allow_legacy_xls=False, **options):
-    excel_engine = None
-    if Path(path).suffix.lower() == ".xls":
+    payload = excel_input_payload(path)
+    excel_engine = "openpyxl"
+    if payload == "biff":
         from importlib.util import find_spec
 
         if not allow_legacy_xls:
-            raise NotImplementedError("Legacy .xls input requires explicit allow_legacy_xls opt-in")
+            raise NotImplementedError(f"BIFF Excel input requires conversion to .xlsx or explicit allow_legacy_xls opt-in: {path}")
         if find_spec("xlrd") is None:
             raise NotImplementedError("BIFF97 .xls input requires the optional xlrd dependency")
         excel_engine = "xlrd"
     if defined_name is not None or sheet_list:
-        with pd.ExcelFile(path, engine=excel_engine) as workbook:
+        try:
+            workbook = pd.ExcelFile(path, engine=excel_engine)
+        except ImportError as exc:
+            raise NotImplementedError("Excel input requires pandas optional Excel engine support") from exc
+        with workbook:
             if sheet_list:
                 return pd.DataFrame({"Sheet Names": workbook.sheet_names})
             if excel_engine == "xlrd":
@@ -567,7 +595,7 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
         start = column_index_from_string(first) - 1
         stop = column_index_from_string(last)
     try:
-        if (Path(path).is_file() and Path(path).suffix.lower() in {".xlsx", ".xlsm"} and header in {0, None}
+        if (payload == "ooxml" and header in {0, None}
                 and isinstance(sheet_name, (int, str)) and isinstance(skiprows, int)
                 and options.keys() <= {"nrows", "dtype"} and options.get("dtype", object) is object):
             frame, error_columns = _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, options.get("nrows"))
@@ -579,12 +607,12 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
                 # A pandas string column would turn an Excel error into ordinary text.
                 inferred.isetitem(index, frame.iloc[:, index])
             return inferred
-        if Path(path).suffix.lower() in {".xlsx", ".xlsm", ".xlsb"}:
+        if payload == "ooxml":
             try:
                 import python_calamine  # noqa: F401
                 excel_engine = "calamine"
             except ImportError:
-                excel_engine = None
+                excel_engine = "openpyxl"
         with pd.ExcelFile(path, engine=excel_engine) as workbook:
             # Keep text cells as text even if their values look numeric or like pandas NA tokens.
             parse_options = {"dtype": object, "keep_default_na": False, "na_values": [""], **options}
@@ -734,7 +762,7 @@ def dbfileinput_tool(
     if not file_value:
         raise ValueError("DbFileInput config requires file")
 
-    raw_path, selector = _split_alteryx_file_reference(file_value)
+    raw_path, selector = _split_alteryx_file_reference(file_value, _file_attribute(config, "FileFormat"))
     input_dir = runtime.get("input_dir")
     path = (Path(input_dir) / raw_path).resolve() if input_dir else _resolve_path(raw_path, config.get("base_dir"))
     if binding := runtime.get("input_node_paths", {}).get(config.get("node_id")):
@@ -748,6 +776,8 @@ def dbfileinput_tool(
         raise NotImplementedError(spec.reason_detail)
 
     name_mode, recursive = input_file_options(config)
+    if "_saved_biff97_file" in config and not any(char in path.name for char in "*?") and not path.exists():
+        raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {config['_saved_biff97_file']})")
     output = read_input_files(
         path, _read_input_file, name_mode=name_mode, recursive=recursive,
         spec=spec, config=config,

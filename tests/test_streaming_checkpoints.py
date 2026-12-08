@@ -403,3 +403,18 @@ def test_batch_discovers_macro_dirs_in_one_walk(tmp_path, monkeypatch):
     assert report["summary"]["converted"] == 1
     assert roots == [sources, macros]
     assert walks == [sources]
+
+def test_offline_archive_cannot_reuse_analysis_of_tampered_cache(tmp_path):
+    source = tmp_path / "workflow.yxzp"
+    reports = tmp_path / "reports"
+    cache = tmp_path / "cache"
+    _archive(source)
+    args = ["scan-portfolio", str(source), "--output-dir", str(reports), "--cache-dir", str(cache)]
+    assert main(args) == 0
+    extracted, = (cache / "extracted").rglob("*.yxmd")
+    extracted.write_text("<damaged/>", encoding="utf-8")
+    source.unlink()
+
+    assert main([*args, "--resume"]) != 0
+    assert _json(reports / "progress.json")["reused_sources"] == 0
+    assert _json(reports / "progress.json")["scan_errors"] == 1

@@ -173,7 +173,8 @@ def execute_static_macro(
                              f"{config['connected_output_anchors']}")
         if iterative is not None:
             raise ValueError(f"Iterative macro {path.name} requires a MacroOutput feedback boundary")
-        if not summarize_macro_effects(child_workflow, embedded, stack=(*stack, str(path))).has_effects:
+        effects = summarize_macro_effects(child_workflow, embedded, bindings=bindings, stack=(*stack, str(path)))
+        if not (effects.has_effects or effects.has_disabled_python):
             raise ValueError(f"Macro {path.name} has neither a MacroOutput boundary nor side effects or validation")
     runs = []
 

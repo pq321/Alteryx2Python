@@ -238,7 +238,7 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     run_parser.add_argument("--input-dir", type=Path)
     run_parser.add_argument("--bind-input", action="append", default=[], metavar="NODE_ID=PATH")
     run_parser.add_argument("--allow-command", action="append", default=[], metavar="EXECUTABLE")
-    run_parser.add_argument("--delivery-profile", choices=["xlsx-table-v1"])
+    run_parser.add_argument("--delivery-profile", choices=["html-draft-v1", "html-smtp-v1", "xlsx-table-v1"])
     run_parser.add_argument("--output-dir", type=Path)
     run_parser.add_argument("--use-workflow-output-paths", action="store_true")
     run_parser.set_defaults(func=_run_command)
@@ -500,19 +500,8 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file):
         inspection["question_error"] = str(exc)
     inspection["questions"] = questions
     answers = _read_answers(answers_file) if answers_file is not None else None
-    from alteryx2python.tools.delivery import XLSX_PROFILE, xlsx_render_options
-
-    profile = None
-    for node in workflow.nodes:
-        if node.tool_type == "PortfolioComposerRender":
-            try:
-                xlsx_render_options(node.config["normalized"])
-            except (ValueError, NotImplementedError):
-                continue
-            profile = XLSX_PROFILE
-            break
     audit = audit_workflow(
-        workflow, answers=answers, parameter_mode="specialized", delivery_profile=profile, staged_input_preflight=True,
+        workflow, answers=answers, parameter_mode="specialized", staged_input_preflight=True,
     )
     if output_dir is None:
         report_root = Path("reports/demo-inspect").resolve()
@@ -781,10 +770,10 @@ def _run_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         if args.output_dir is not None:
             raise ValueError("Choose workflow output paths or an isolated output directory")
         runtime.update(use_workflow_output_paths=True, delivery_profile=args.delivery_profile)
-    elif args.delivery_profile or args.output_dir:
-        if not args.delivery_profile or args.output_dir is None:
-            raise ValueError("--delivery-profile and --output-dir must be used together")
+    elif args.output_dir is not None:
         runtime.update(delivery_profile=args.delivery_profile, output_dir=args.output_dir.resolve(), redirect_sinks=True)
+    elif args.delivery_profile:
+        raise ValueError("--delivery-profile requires --output-dir or --use-workflow-output-paths")
     if (args.workflow_log or args.workflow_log_columns) and not args.log_event:
         raise ValueError("Workflow log options require --log-event")
     if args.workflow_log and args.log and args.workflow_log.resolve() == Path(args.log).resolve():

@@ -61,12 +61,11 @@ def diagnostic_message_only(node, config, by_id, edges, *, exposed=False):
             not exposed and not feeds_control_log(node, by_id, edges))
 
 
-def audit_side_effect(tool_type, metadata, delivery_profile=None):
+def audit_side_effect(tool_type, metadata):
     from alteryx2python.parity.runner import SIDE_EFFECT_TOOLS
-    from alteryx2python.tools.delivery import XLSX_PROFILE
 
-    if tool_type == 'PortfolioComposerRender' and delivery_profile == XLSX_PROFILE:
-        # The XLSX adapter rebases all workbook names into the audit directory.
+    if tool_type == 'PortfolioComposerRender':
+        # The report adapters rebase their destinations into the audit directory.
         return False
 
     return (tool_type in SIDE_EFFECT_TOOLS - {'DynamicInput', 'BlobInput'} or metadata.execution_profile in {
@@ -103,7 +102,21 @@ def _event_checks(source_xml, *, validate_delivery=False, delivery_profile=None)
     isolated = ET.SubElement(ET.SubElement(probe, 'Properties'), 'Events')
     enabled = events.find('Enabled')
     for index, event in enumerate(events.findall('Event')):
-        origin = {'source_kind': 'workflow_event', 'event_id': str(index), 'xml_ref': ('Event', index)}
+        def saved(name, default=""):
+            value = event.find(name)
+            return value.get('value', value.text or default) if value is not None else event.get(name, default)
+
+        timing = saved('When') or saved('EventWhen') or saved('RunWhen')
+        kind = saved('EventType') or saved('Type') or saved('name', 'RunCommand')
+        is_email = kind.casefold() in {'email', 'sendemail', 'sendmail'} or saved('SendMail').casefold() in {'true', '1'}
+        active = ((enabled is None or enabled.get('value', enabled.text or 'True').casefold() in {'true', '1'})
+                  and saved('Enabled', 'True').casefold() in {'true', '1'} and timing.casefold() != 'disabled')
+        origin = {'source_kind': 'workflow_event', 'event_id': str(index), 'xml_ref': ('Event', index),
+                  'enabled': active, 'when': timing, 'event_kind': 'email' if is_email else 'command'}
+        if not active:
+            if validate_delivery and is_email:
+                yield {**origin, 'code': 'disabled_email_event', 'tool_type': 'Email', 'active': False}
+            continue
         isolated[:] = [deepcopy(enabled), deepcopy(event)] if enabled is not None else [deepcopy(event)]
         try:
             parsed = workflow_events(ET.tostring(probe, encoding='unicode'))
@@ -450,7 +463,7 @@ def _input_option_checks(config, family, selector):
 
 
 def _io_findings(workflow, node, config):
-    from alteryx2python.file_capabilities import inspect_file_capability
+    from alteryx2python.file_capabilities import inspect_file_capability, split_table_reference
     from alteryx2python.tools.dbfileoutput import (
         _max_records, delimited_output_options, excel_output_selection, excel_skip_field_names,
         validate_excel_output_options, validate_excel_output_sheet,
@@ -484,10 +497,18 @@ def _io_findings(workflow, node, config):
             and spec.format_name == 'excel' and not spec.selector):
         yield _io_finding('dynamic_input_configuration',
                           'Dynamic Input workbook name actions require a saved worksheet selector', 'Configuration/File')
+    if dynamic and config.get('read_list_type') == 'Path':
+        yield _runtime_io_check('dynamic_input_row_reference',
+                                'Check effective Dynamic Input paths and selectors from the input field at runtime',
+                                'Configuration/ReadList_Field', field_name=config.get('read_list_field'))
+    if spec.direction == 'input' and spec.format_name == 'excel':
+        yield _runtime_io_check('excel_input_payload',
+                                'Check effective Excel input readability and workbook bytes at runtime',
+                                'Configuration/File')
     if spec.direction == 'input':
         yield from _audit_option_checks(tool, _input_option_checks(file_config, spec.format_name, spec.selector or ''))
         if tool == 'DbFileInput':
-            filename = PureWindowsPath(path.partition('|||')[0])
+            filename = PureWindowsPath(split_table_reference(path, spec.format_id)[0])
             try:
                 validate_wildcard_pattern(filename)
             except ValueError as error:
@@ -499,8 +520,13 @@ def _io_findings(workflow, node, config):
     else:
         checks = [('File/@MaxRecords', lambda: _max_records(config))]
         if spec.format_name == 'excel':
+            if not config.get('multi_file') or config.get('multi_file_type', '').casefold() == 'suffix':
+                checks.append(('File', lambda: validate_excel_output_sheet(excel_output_selection(spec.selector)[0])))
+            else:
+                yield _runtime_io_check('excel_output_row_reference',
+                                        'Check all Excel destinations before publishing any workbook',
+                                        'Configuration/MultiFileField', field_name=config.get('multi_file_field'))
             checks.extend([
-                ('File', lambda: validate_excel_output_sheet(excel_output_selection(spec.selector)[0])),
                 ('FormatSpecificOptions', lambda: validate_excel_output_options(config)),
                 ('FormatSpecificOptions/SkipFieldNames', lambda: excel_skip_field_names(config)),
             ])
@@ -594,15 +620,21 @@ def _python_tool_issues(workflow, node, config):
         for anchor in sorted(used - definite.keys() - conditional.keys()):
             yield _static_finding('python_tool', detail=f'Python Tool does not write connected output anchor: {anchor}',
                                   reason_code='missing_output_anchor', anchor=anchor)
-    inputs = {edge.target_anchor: f'_input_{index}' for index, edge in enumerate(workflow.edges)
-              if edge.target_node_id == node.node_id}
+    from alteryx2python.runtime.executor import _next_input_anchor_name
+
+    inputs, input_edges = {}, {}
+    for edge in workflow.edges:
+        if edge.target_node_id == node.node_id:
+            anchor = _next_input_anchor_name(inputs, edge.target_anchor)
+            inputs[anchor] = f'_input_{len(inputs)}'
+            input_edges[anchor] = edge
     try:
         constants = workflow_variables(workflow)
     except ValueError:
         constants = {}
     errors = []
     try:
-        lower_python_script(script, inputs, constants, SourceLinker(), audit_errors=errors)
+        lower_python_script(script, inputs, constants, SourceLinker(), audit_errors=errors, input_edges=input_edges)
     except UnsupportedLowering as error:
         errors.append(error)
     for error in errors:
@@ -623,7 +655,11 @@ def _delivery_findings(tool, config, profile):
         yield _static_finding('delivery_profile_required', detail=f'{tool} requires a delivery profile',
                               preflight_profiles=candidates)
     for defect in validation['defects']:
-        yield _static_finding('delivery_configuration', detail=defect['detail'], reason_code=defect['code'])
+        category = 'io_format_or_connector' if defect['code'] in {
+            'unsupported_render_format', 'unsupported_email_options', 'unsupported_email_dcm',
+        } else 'delivery_configuration'
+        yield _static_finding('delivery_configuration', category=category,
+                              detail=defect['detail'], reason_code=defect['code'])
 
 
 def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, app, delivery_profile):
@@ -632,6 +668,31 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
     tool = node.tool_type
     if tool in {'Email', 'PortfolioComposerRender'}:
         yield from _delivery_findings(tool, config, delivery_profile)
+    if tool in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout'}:
+        from alteryx2python.tools.report_fragments import report_operation
+
+        try:
+            report_operation(tool, config)
+        except (ValueError, NotImplementedError) as exc:
+            rich = tool == 'PortfolioComposerText' and config.get('rich_text_mode')
+            reason = ('unsupported_rtf_structure' if isinstance(exc, NotImplementedError) else 'invalid_rtf') if rich else 'unsupported_report_fragment'
+            yield _static_finding('delivery_configuration', detail=str(exc), reason_code=reason,
+                                  field='Configuration/RichTextString' if rich else 'Configuration')
+    if tool in {'LockInInput', 'LockInDynamicInput'}:
+        from alteryx2python.tools.indb import sqlite_input_options
+
+        try:
+            _, _, mapped = sqlite_input_options(config)
+        except (ValueError, NotImplementedError) as exc:
+            yield _static_finding('indb_connection', detail=str(exc), field='Configuration/Connection',
+                                  reason_code='unsupported_indb_provider' if isinstance(exc, NotImplementedError)
+                                  else 'invalid_indb_configuration', category='io_format_or_connector',
+                                  stage='config_extract')
+        else:
+            if mapped:
+                yield _static_finding('indb_mapping_required', field='Configuration/Connection',
+                                      detail='Execution requires an approved A2P_INDB_CONNECTIONS mapping',
+                                      reason_code='indb_mapping_required')
     if tool == 'JupyterCode':
         yield from _python_tool_issues(workflow, node, config)
     if delivery_scan:
@@ -650,7 +711,8 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
         operator = config['unsupported_operator'] or '(empty)'
         yield _static_finding('unsupported_filter_operator', detail=f'Unsupported Filter operator: {operator}',
                               field='Configuration/Simple/Operator', mode='Simple')
-    if contracts and tool not in {'Email', 'PortfolioComposerRender'}:
+    if contracts and tool not in {'Email', 'PortfolioComposerRender', 'PortfolioComposerTable',
+                                  'PortfolioComposerText', 'PortfolioComposerLayout'}:
         for issue in node_contract_issues(node, engine, contracts):
             if delivery_scan and tool in {'BlobInput', 'BlobOutput'} and (issue.get('field') or '').endswith('/ModifyMethod'):
                 continue  # The execution normalizer accepts native aliases.
@@ -661,9 +723,6 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
                                                        and not field.endswith(('/MipSensitivity', '/MipTenantId'))):
                     continue
             yield _static_finding(**issue, impact='execution')
-
-
-_MACRO_EFFECT_TOOLS = frozenset({'DbFileOutput', 'PortfolioComposerRender', 'Email', 'BlobOutput', 'RunCommand'})
 
 
 def _macro_output_findings(child, path, has_effects, output_connected):
@@ -741,6 +800,8 @@ def _app_findings(workflow, root, by_id, source, answers, *, delivery_scan):
 
 def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=False, messages_exposed=False, *,
                delivery_scan=False, app=False, macro_chain=(), delivery_profile=None, answers=None, effects=None):
+    from alteryx2python.generator.macro_effects import POTENTIAL_EFFECT_TOOLS, summarize_macro_effects
+
     by_id = {node.node_id: node for node in workflow.nodes}
     try:
         _, detour_skips = detour_exclusions(workflow.nodes, workflow.edges)
@@ -756,11 +817,16 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
         location = {'source': workflow.source_file, 'source_kind': 'canvas_tool',
                     'macro_call_path': list(call_path), 'macro_chain': list(macro_chain),
                     'node_id': node.node_id, 'tool_type': node.tool_type, 'active': not inactive}
+        if node.metadata.get('saved_metadata_placeholder'):
+            yield {**location, **_static_finding('saved_metadata_placeholder',
+                                                detail='Disconnected saved metadata placeholder',
+                                                impact='observation')}
+            continue
         try:
             skipped = inactive or node.node_id in detour_skips or None in container_guards(node, by_id, workflow.edges)
             location['active'] = not skipped
             if not skipped and effects is not None:
-                if node.tool_type in _MACRO_EFFECT_TOOLS or (
+                if node.tool_type in POTENTIAL_EFFECT_TOOLS or (
                     node.tool_type == 'Message' and not diagnostic_message_only(
                         node, config, by_id, workflow.edges, exposed=messages_exposed,
                     )
@@ -865,7 +931,8 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                         effects.update(child_effects)
                     if delivery_scan or child_effects:
                         connected = any(edge.source_node_id == node.node_id for edge in workflow.edges)
-                        for issue in _macro_output_findings(child, path, bool(child_effects), connected):
+                        disabled_python = not child_effects and summarize_macro_effects(child).has_disabled_python
+                        for issue in _macro_output_findings(child, path, bool(child_effects) or disabled_python, connected):
                             yield {**call_site, **issue}
                     if delivery_scan:
                         attach_blocker_xml(findings, xml, source=child.source_file)
@@ -894,7 +961,7 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
             if delivery_scan or gap['code'] != 'event_not_run':
                 if delivery_scan and macro_chain and gap['code'] == 'event_not_run':
                     gap = {**gap, 'code': 'macro_workflow_event'}
-                yield {**gap, **source}
+                yield {**source, **gap, 'active': not inactive and gap.get('active', True)}
         record_limit = root.find('./Properties/GlobalRecordLimit')
         if record_limit is not None and record_limit.get('value', '').strip() not in {'', '0'}:
             yield {**source,
@@ -1036,6 +1103,7 @@ def _canonical_python_compile_workflow(workflow):
 
 
 def _file_path_evidence(workflow, prepared, input_bindings, staged):
+    from alteryx2python.file_capabilities import split_table_reference
     from alteryx2python.tools.blobinput import blob_filename_options
 
     def paths(graph):
@@ -1055,8 +1123,14 @@ def _file_path_evidence(workflow, prepared, input_bindings, staged):
                 yield node.node_id, (tool, config.get('file_name'), mode, field)
                 continue
             if tool == 'DynamicInput':
-                config = config.get('input_configuration') or {}
-            yield node.node_id, (tool, config.get('file'), None, None)
+                mode = config.get('read_list_type')
+                field = config.get('read_list_field')
+                template = (config.get('input_configuration') or {}).get('file')
+                yield node.node_id, (tool, template, mode, field)
+            elif tool == 'DbFileOutput' and config.get('multi_file'):
+                yield node.node_id, (tool, config.get('file'), config.get('multi_file_type'), config.get('multi_file_field'))
+            else:
+                yield node.node_id, (tool, config.get('file'), None, None)
 
     effective = dict(paths(prepared)) if prepared else {}
     evidence = []
@@ -1072,11 +1146,15 @@ def _file_path_evidence(workflow, prepared, input_bindings, staged):
             saved = original['_saved_biff97_file']
         if node_id in input_bindings:
             binding = str(input_bindings[node_id])
-            _, separator, selector = str(path or '').partition('|||')
-            path = binding if '|||' in binding else binding + separator + selector
+            file_format = (original.get('file_attributes') or {}).get('FileFormat')
+            _, separator, selector = split_table_reference(path, file_format)
+            path = binding if split_table_reference(binding, file_format)[1] else binding + separator + selector
             origin = 'staged_preflight' if node_id in staged else 'input_binding'
         elif node_id not in effective:
             origin = 'unavailable'
+        elif tool_type in {'DynamicInput', 'DbFileOutput'} and field and str(mode).casefold() == 'path':
+            extra.update(path_mode='path', path_field=field, path_template=path)
+            path, origin = None, 'row_field'
         elif replaced_xls:
             origin = 'biff97_xlsx_replacement'
         elif tool_type in {'BlobInput', 'BlobOutput'} and field and mode != 'none':
@@ -1167,7 +1245,7 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
         deferred = _macro_compile_deferral(error, issues)
         blockers = [] if deferred else [
             {**issue, **compiler_blocker(error, stage, workflow=prepared or workflow, issue=issue)}
-            for issue in getattr(error, 'issues', None) or [{}]
+            for issue in getattr(error, 'issues', None) or getattr(error, 'macro_call_sites', None) or [{}]
         ]
         for blocker in blockers:
             blocker.setdefault('reason', blocker['message'])

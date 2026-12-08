@@ -209,6 +209,15 @@ def action_uses_file_exists(action):
     return any(token.casefold() == "fileexists" and following == "(" for token, following in zip(tokens, tokens[1:]))
 
 
+def action_uses_clock(action):
+    expression = action.expression
+    clock = {"datetimenow", "datetimetoday", "datetimestart"}
+    if not any(name in expression.casefold() for name in clock):
+        return False
+    tokens = tokenize(expression.replace("{{INPUT}}", "[__action_input__]"))
+    return any(token.casefold() in clock and following == "(" for token, following in zip(tokens, tokens[1:]))
+
+
 def _destination(root, path):
     destination = parse_destination(path)
     return destination.targets(root), destination.attribute
@@ -343,11 +352,15 @@ def apply_actions(root, values, *, native_value_targets=False, static=False, mis
     if conflict:
         raise ToolUnavailableError(conflict)
 
+    from alteryx2python.file_capabilities import split_table_reference, table_format
+
     bool_targets = []
+    saved_file_values = {target: target.text or "" for target in out.iter("File")}
 
     def apply(write):
         action, mode = write.source, write.mode
-        if static and (action_uses_file_exists(write) or write.question_names.intersection(missing)):
+        if static and (action_uses_file_exists(write) or action_uses_clock(write)
+                       or write.question_names.intersection(missing)):
             return
         if write.blocker and mode != "DeleteTool":
             if write.destination_error:
@@ -371,8 +384,8 @@ def apply_actions(root, values, *, native_value_targets=False, static=False, mis
                 replacement = (target.text or "").replace(token, replacement)
             if not replacement and write.required:
                 raise ValueError("File Action requires a path")
-            old_extension = Path((target.text or "").split("|||", 1)[0]).suffix.lower()
-            new_extension = Path(replacement.split("|||", 1)[0]).suffix.lower()
+            old_extension = Path(split_table_reference(target.text, target.get("FileFormat"))[0]).suffix.lower()
+            new_extension = Path(split_table_reference(replacement, target.get("FileFormat"))[0]).suffix.lower()
             if old_extension != new_extension:
                 raise ToolUnavailableError(
                     "File Action format changes require explicit format configuration"
@@ -502,13 +515,23 @@ def apply_actions(root, values, *, native_value_targets=False, static=False, mis
             if isinstance(write, ActionWrite):
                 apply(write)
             elif isinstance(write, ConditionalWrites):
-                if static and action_uses_file_exists(write):
+                if static and (action_uses_file_exists(write) or action_uses_clock(write)):
                     continue
                 inputs = _action_values(root, write.source, values, wiring=write.aliases, questions=analysis.questions)
                 branch = write.true_writes if formula_truth(_expression(write.expression, inputs)) else write.false_writes
                 walk(branch)
 
     walk(analysis.actions)
+    for target, saved in saved_file_values.items():
+        current = target.text or ""
+        if not current or current == saved:
+            continue
+        file_format = target.get("FileFormat")
+        path, marker, _ = split_table_reference(current, file_format)
+        if not marker and table_format(file_format, Path(path).suffix) == "excel":
+            _, saved_marker, selector = split_table_reference(saved)
+            if saved_marker:
+                target.text = current + saved_marker + selector
     for target in bool_targets:
         target.set("value", _serialize(target.get("value", "").casefold() in {"true", "1"}))
     for dest, expression in analysis.scoped_scalar_destinations.items():

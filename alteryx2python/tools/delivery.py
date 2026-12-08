@@ -1,8 +1,7 @@
-"""Explicit HTML report, draft email and opt-in SMTP delivery profiles."""
+"""Local report rendering, draft email and opt-in SMTP delivery."""
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import math
 import mimetypes
@@ -23,6 +22,7 @@ from alteryx2python.tools.dbfileoutput import (
     _file_attribute, _max_records, delimited_output_options, delivery_output_path,
     ensure_output_directory, write_delimited_frame, write_xlsx, xlsx_output_options,
 )
+from alteryx2python.tools.report_fragments import report_field, report_fragment, report_html
 
 
 PROFILE = 'html-draft-v1'
@@ -30,103 +30,114 @@ SMTP_PROFILE = 'html-smtp-v1'
 XLSX_PROFILE = 'xlsx-table-v1'
 
 
-def xlsx_report_table(frame, fields, group_fields, show_header):
-    if 'Table' in group_fields:
-        raise ValueError("Table cannot also be a group field")
-    groups = frame.groupby(group_fields, sort=True, dropna=False) if group_fields else [((), frame)]
-    records = []
-    for keys, group in groups:
-        if group_fields and not isinstance(keys, tuple):
-            keys = (keys,)
-        selected = group.loc[:, fields] if fields else group
-        records.append({
-            **dict(zip(group_fields, keys)),
-            "Table": selected.to_json(orient="split", index=False, date_format="iso", double_precision=15),
-        })
-    result = pd.DataFrame(records, columns=[*group_fields, "Table"])
-    result.attrs["xlsx_header"] = show_header
-    return result
+
+def render_options(config, profile=None):
+    """Resolve the saved node's renderer before considering legacy defaults."""
+    raw = str(config.get("output_file") or "").strip()
+    suffix = PureWindowsPath(raw).suffix.lower().lstrip(".")
+    declared = str(config.get("render_format") or "").strip().lower().lstrip(".")
+    temporary = str(config.get("temp_file_type") or "").strip().lower().lstrip(".")
+    file_types = {"htm": "html", "html": "html", "xlsx": "xlsx"}
+    fallback = {PROFILE: "html", SMTP_PROFILE: "html", XLSX_PROFILE: "xlsx"}.get(profile)
+    effective = declared or (suffix if raw else temporary) or fallback
+    if not effective:
+        raise ValueError("PortfolioComposerRender requires a delivery profile or an explicit output format")
+    if effective not in file_types:
+        raise NotImplementedError(f"Unsupported Render format: {effective!r}")
+    fmt = file_types[effective]
+    if raw and (not PureWindowsPath(raw).name or raw.endswith(("/", "\\"))):
+        raise ValueError("Render output requires a filename")
+    if raw and suffix and file_types.get(suffix) != fmt:
+        raise ValueError(f"Render format {effective!r} conflicts with output extension {suffix!r}")
+    if not raw:
+        raw = f"report.{fmt}"
+    elif not suffix:
+        raw += f".{fmt}"
+    group = config.get("group_field") if config.get("batch_mode") else None
+    modifier = config.get("filename_modifier") if group else None
+    if config.get("batch_mode") and (not group or modifier not in {"Prepend", "Append", "ReplaceFile", "ReplacePath"}):
+        raise ValueError("Batched Render requires a group field and Prepend, Append, ReplaceFile or ReplacePath")
+    header = config.get("header_field") if config.get("show_header") else ""
+    footer = config.get("footer_field") if config.get("show_footer") else ""
+    if config.get("show_header") and not header or config.get("show_footer") and not footer:
+        raise ValueError("Render page header or footer requires a report field")
+    if fmt == "xlsx" and (header or footer):
+        raise NotImplementedError("XLSX Render page headers and footers require a verified template")
+    return {
+        "path": raw, "filename": PureWindowsPath(raw).name, "format": f"render_{fmt}",
+        "data_field": config.get("data_field") or "Report",
+        "group_field": group or "", "modifier": modifier or "",
+        "header_field": header or "", "footer_field": footer or "",
+    }
 
 
 def xlsx_render_options(config):
-    filename = PureWindowsPath(config.get("output_file") or "report.xlsx").name
-    field = config.get("data_field") or "Table"
-    if (Path(filename).suffix.lower() != ".xlsx" or (config.get("temp_file_type") or "").lower() not in {"", "xlsx"}
-            or field not in {"Table", "Layout"} or config.get("show_header") or config.get("show_footer")):
-        raise NotImplementedError("XLSX Render supports basic table workbooks without a page header or footer")
-    group = config.get("group_field") if config.get("batch_mode") else None
-    modifier = config.get("filename_modifier") if group else None
-    if config.get("batch_mode") and (not group or modifier not in {"Prepend", "Append", "ReplacePath"}):
-        raise NotImplementedError("Batched XLSX Render requires a group field and Prepend, Append or ReplacePath filename mode")
-    return filename, field, group, modifier
+    """Compatibility entry point for native XLSX evidence preparation."""
+    entry = render_options(config, XLSX_PROFILE)
+    if entry["format"] != "render_xlsx":
+        raise NotImplementedError("Render is not an XLSX workbook")
+    return entry["filename"], entry["data_field"], entry["group_field"] or None, entry["modifier"] or None
 
 
-def xlsx_layout_options(config):
-    mode = config.get("grouping_mode") or "PerRecord"
-    groups = config.get("grouping_fields", [])
-    fields = config.get("layout_fields") or ["Table"]
-    orientation = str(config.get("orientation", "")).lower()
-    separator = str(config.get("separator", "")).lower()
-    section_field = config.get("section_name_for_group") or None
-    named_sections = separator == "breaking" or orientation == "breaking"
-    if (mode not in {"PerRecord", "PerGroup"} or (mode == "PerGroup" and not groups)
-            or orientation not in {"", "v", "vertical", "breaking"}
-            or separator not in {"", "continuous", "breaking"}
-            or any(field not in {"Table", "Layout"} for field in fields)
-            or config.get("section_name_for_all_records")):
-        raise NotImplementedError("XLSX Layout supports vertical Table fragments per record or group")
-    if named_sections and (mode != "PerGroup" or not section_field or section_field not in groups):
-        raise NotImplementedError("XLSX section breaks require a named section field among the grouping fields")
-    if section_field and not named_sections:
-        raise NotImplementedError("XLSX section names require the Breaking layout option")
-    return groups if mode == "PerGroup" else [], fields, section_field
+def email_delivery_profile(profile, *, event=False):
+    if profile not in {PROFILE, SMTP_PROFILE}:
+        kind = "Email events" if event else "Email"
+        raise NotImplementedError(f"{kind} requires explicit html-draft-v1 or html-smtp-v1 profile")
+    return profile
 
 
-def _xlsx_fragments(cell):
-    fragment = json.loads(cell)
-    return fragment["tables"] if "tables" in fragment else [fragment]
+def _render_targets(frame, destination, entry, workflow_base):
+    group = entry["group_field"]
+    modifier = entry["modifier"]
+    groups = frame.groupby(group, sort=False, dropna=False, observed=True) if group else [(None, frame)]
+    targets = {}
+    for label, rows in groups:
+        path = destination
+        if group:
+            if pd.isna(label):
+                raise ValueError("Render group filename cannot be null")
+            value = str(label).strip()
+            name = PureWindowsPath(value).name if modifier == "ReplacePath" else value
+            if not name or name in {".", ".."} or any(char in name for char in '/\\:*?"<>|\r\n'):
+                raise ValueError(f"Invalid Render group filename: {value!r}")
+            if modifier == "ReplacePath":
+                if value.endswith(("/", "\\")):
+                    raise ValueError(f"Render replacement requires a filename: {value!r}")
+                path = delivery_output_path(value, destination.parent, workflow_base, workflow_base is not None)
+            elif modifier == "ReplaceFile":
+                if not Path(name).suffix:
+                    name += destination.suffix
+                path = destination.with_name(name)
+            elif modifier == "Append":
+                path = destination.with_name(destination.stem + name + destination.suffix)
+            elif modifier == "Prepend":
+                path = destination.with_name(name + destination.name)
+        allowed = {".xlsx"} if entry["format"] == "render_xlsx" else {".html", ".htm"}
+        if path.suffix.lower() not in allowed:
+            raise ValueError(f"Render filename extension conflicts with format: {path.name!r}")
+        identity = str(path.resolve()).casefold()
+        if identity in targets:
+            name = "XLSX" if entry["format"] == "render_xlsx" else "HTML"
+            raise ValueError(f"Duplicate {name} Render target: {path}")
+        targets[identity] = (path, rows, label)
+    return list(targets.values())
 
 
-def xlsx_report_layout(frame, groups, fields, section_field=None):
-    if "Layout" in groups:
-        raise ValueError("Layout cannot also be a group field")
-    if not groups:
-        result = frame.drop(columns=[field for field in fields if field in frame]).copy()
-        result["Layout"] = [
-            json.dumps({"tables": [table for field in fields for table in _xlsx_fragments(row[field])]})
-            for row in frame.to_dict("records")
-        ]
-    else:
-        records = []
-        for keys, entries in frame.groupby(groups, sort=True, dropna=False):
-            keys = keys if isinstance(keys, tuple) else (keys,)
-            tables = [table for row in entries.to_dict("records")
-                      for field in fields for table in _xlsx_fragments(row[field])]
-            record = dict(zip(groups, keys))
-            fragment = {"tables": tables}
-            if section_field is not None:
-                label = record[section_field]
-                if pd.isna(label):
-                    raise ValueError(f"XLSX Layout section field {section_field!r} contains a null value")
-                fragment["section_name"] = str(label)
-            records.append({**record, "Layout": json.dumps(fragment)})
-        result = pd.DataFrame(records, columns=[*groups, "Layout"])
-    result.attrs = frame.attrs.copy()
-    return result
-
-
-def _xlsx_sheet_data(tables):
-    columns = tables[0]["columns"]
-    if any(table["columns"] != columns for table in tables):
-        raise ValueError("XLSX Render received tables with different columns in one worksheet")
-    return pd.DataFrame([row for table in tables for row in table["data"]], columns=columns)
+def _xlsx_sheet_data(blocks):
+    if any(block["kind"] != "table" for block in blocks):
+        raise NotImplementedError("XLSX Render requires Basic table fragments")
+    columns = blocks[0]["columns"]
+    header = blocks[0]["header"]
+    if any(block["columns"] != columns or block["header"] != header for block in blocks):
+        raise ValueError("XLSX Render received tables with different columns or headers in one worksheet")
+    return pd.DataFrame([row for block in blocks for row in block["data"]], columns=columns), header
 
 
 def _xlsx_workbook_sheets(cells):
-    fragments = [json.loads(cell) for cell in cells]
+    fragments = [report_fragment(cell) for cell in cells]
     if not any("section_name" in fragment for fragment in fragments):
-        tables = [table for fragment in fragments for table in fragment.get("tables", [fragment])]
-        return {"sheet1": _xlsx_sheet_data(tables)} if tables else {}
+        blocks = [block for fragment in fragments for block in fragment["report_blocks"]]
+        return {"sheet1": _xlsx_sheet_data(blocks)} if blocks else {}
 
     sheets, used = {}, set()
     for fragment in fragments:
@@ -137,94 +148,61 @@ def _xlsx_workbook_sheets(cells):
         if name.casefold() in used:
             raise ValueError(f"Duplicate XLSX section worksheet name: {name!r}")
         used.add(name.casefold())
-        sheets[name] = _xlsx_sheet_data(fragment["tables"])
+        sheets[name] = _xlsx_sheet_data(fragment["report_blocks"])
     return sheets
 
 
+def render_report(frame, destination, entry, *, workflow_base=None):
+    field = report_field(frame, entry["data_field"])
+    targets = _render_targets(frame, destination, entry, workflow_base)
+    paths = {}
+    if entry["format"] == "render_xlsx":
+        plans = [(path, _xlsx_workbook_sheets(rows[field]), label) for path, rows, label in targets]
+        for path, sheets, label in plans:
+            if sheets:
+                ensure_output_directory(path.parent)
+                with pd.ExcelWriter(path, engine="openpyxl") as writer:
+                    for name, (table, header) in sheets.items():
+                        table.to_excel(writer, sheet_name=name, index=False, header=header)
+                paths[path] = label
+    else:
+        documents = []
+        for path, rows, label in targets:
+            parts = []
+            for setting, tag in (("header_field", "header"), ("data_field", "main"), ("footer_field", "footer")):
+                if entry[setting]:
+                    selected = report_field(rows, entry[setting])
+                    snippets = "\n".join(report_html(cell) for cell in rows[selected])
+                    parts.append(f"<{tag}>{snippets}</{tag}>" if tag != "main" else snippets)
+            documents.append((path, "\n".join(parts), label))
+        for path, body, label in documents:
+            document = '<!doctype html>\n<html><head><meta charset="utf-8"></head><body>\n' + body + '\n</body></html>\n'
+            ensure_output_directory(path.parent)
+            path.write_text(document, encoding="utf-8", newline="")
+            paths[path] = label
+    return paths
+
+
 def render_xlsx_tables(frame, destination, data_field, group=None, modifier=None, *, workflow_base=None):
-    groups = frame.groupby(group, sort=False, dropna=False) if group else [(None, frame)]
-    outputs = {}
-    for label, rows in groups:
-        name = destination.name
-        path = destination
-        if modifier == "ReplacePath":
-            if not isinstance(label, str) or not label.strip() or label.endswith(("/", "\\")):
-                raise ValueError(f"Invalid XLSX Render replacement path: {label!r}")
-            name = PureWindowsPath(label).name
-            if Path(name).suffix.lower() != ".xlsx" or any(char in name for char in ':*?"<>|\r\n'):
-                raise ValueError(f"XLSX Render replacement requires an .xlsx filename: {label!r}")
-            path = delivery_output_path(label, destination.parent, workflow_base, workflow_base is not None)
-        elif group:
-            fragment = str(label).strip()
-            if pd.isna(label) or not fragment or any(char in fragment for char in '/\\:*?"<>|\r\n') or fragment in {".", ".."}:
-                raise ValueError(f"Invalid XLSX Render filename group: {label!r}")
-            name = destination.stem + fragment + destination.suffix if modifier == "Append" else fragment + name
-            path = destination.with_name(name)
-        identity = str(path).casefold()
-        if identity in outputs:
-            raise ValueError(f"Duplicate XLSX Render target: {path}")
-        sheets = _xlsx_workbook_sheets(rows[data_field])
-        if sheets:
-            outputs[identity] = (path, sheets, label)
-    header = frame.attrs.get("xlsx_header", True)
-    for path, sheets, _ in outputs.values():
-        ensure_output_directory(path.parent)
-        with pd.ExcelWriter(path, engine="openpyxl") as writer:
-            for name, table in sheets.items():
-                table.to_excel(writer, sheet_name=name, index=False, header=header)
-    return {path.name: str(label) if group else None for path, _, label in outputs.values()}
+    """Render legacy XLSX table cells and return their filenames by group."""
+    def upgrade(cell):
+        if cell.startswith('{"report_blocks":'):
+            return cell
+        fragment = json.loads(cell)
+        layout = {"report_blocks": [
+            {**table, "kind": "table", "header": frame.attrs.get("xlsx_header", True)}
+            for table in fragment.get("tables", [fragment])
+        ]}
+        if "section_name" in fragment:
+            layout["section_name"] = fragment["section_name"]
+        return json.dumps(layout)
 
-
-def report_table(frame, fields, show_header=True, group_fields=()):
-    group_fields = list(group_fields)
-    if {'Report', 'Table'}.intersection(group_fields):
-        raise ValueError('HTML table output cannot also be a group field')
-    groups = frame.groupby(group_fields, sort=True, dropna=False, observed=True) if group_fields else [((), frame)]
-    records = []
-    for keys, group in groups:
-        if not isinstance(keys, tuple):
-            keys = (keys,)
-        selected = group.loc[:, fields] if fields else group
-        report = selected.to_html(index=False, border=0, header=show_header, escape=True)
-        records.append({**dict(zip(group_fields, keys)), 'Report': report})
-    return pd.DataFrame(records, columns=[*group_fields, 'Report'])
-
-
-def html_report_field(frame, field):
-    # Native Table snippets are named Table. The HTML profile historically
-    # exposes that snippet as Report on its Python checkpoints.
-    if field == 'Table' and 'Table' not in frame and 'Report' in frame:
-        return 'Report'
-    return field
-
-
-def html_render_filename(config):
-    output_file = PureWindowsPath(config.get('output_file') or '')
-    # Designer uses TempFileType for temporary output and the file extension
-    # when the workflow specifies a destination.
-    file_type = (config.get('temp_file_type') or output_file.suffix.lstrip('.')).lower()
-    if file_type not in {'html', 'htm'} or config.get('batch_mode'):
-        raise NotImplementedError('Only non-batched HTML rendering is supported')
-    return output_file.name or 'report.html'
-
-
-def report_text(message, output_field='Report'):
-    return pd.DataFrame({output_field: [f'<p>{html.escape(message)}</p>']})
-
-
-def report_layout(frame, fields):
-    fields = fields or ['Report']
-    fragments = [str(row[field]) for row in frame.to_dict('records') for field in fields]
-    return pd.DataFrame({'Report': ['\n'.join(fragments)]})
-
-
-def render_html(frame, data_field, destination):
-    data_field = html_report_field(frame, data_field)
-    body = '\n'.join(str(value) for value in frame[data_field])
-    document = '<!doctype html>\n<html><head><meta charset="utf-8"></head><body>\n' + body + '\n</body></html>\n'
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(document, encoding='utf-8', newline='')
+    field = report_field(frame, data_field)
+    normalized = frame.copy()
+    normalized[field] = frame[field].map(upgrade)
+    entry = {"format": "render_xlsx", "data_field": field, "group_field": group, "modifier": modifier}
+    paths = render_report(normalized, Path(destination), entry, workflow_base=workflow_base)
+    return {path.name: str(label) if group else None for path, label in paths.items()}
 
 
 def smtp_security(value):
@@ -273,7 +251,7 @@ def _write_email_draft(message, path):
 def email_message(frame, sender, recipient, subject, body_field, attachments, draft=True):
     if len(frame.index) != 1:
         raise ValueError("Email profile requires exactly one message record")
-    body = str(frame.iloc[0][html_report_field(frame, body_field)])
+    body = report_html(frame.iloc[0][report_field(frame, body_field)])
     return build_email_message(sender, recipient, subject, body, attachments, is_html=True, draft=draft)
 
 
@@ -378,8 +356,7 @@ def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destina
     """Resolve one message per row, then deliver drafts or SMTP messages."""
     if not spec.get("enabled", True) or len(frame.index) == 0:
         return []
-    if profile not in {PROFILE, SMTP_PROFILE}:
-        raise NotImplementedError("Email requires an explicit html-draft-v1 or html-smtp-v1 delivery profile")
+    profile = email_delivery_profile(profile)
     if not frame.columns.is_unique:
         raise ValueError("Email input requires unique field names")
     draft = profile == PROFILE
@@ -397,8 +374,10 @@ def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destina
             value = spec.get(name, "Report" if name == "body" and not plain else "")
             is_field = spec.get(name + "_is_field", name == "body" and not plain)
             if name == "body" and is_field and not plain:
-                value = html_report_field(frame, value)
+                value = report_field(frame, value)
             settings[name] = _email_text(_email_field_value(row, value, is_field, name))
+            if name == "body" and not plain:
+                settings[name] = report_html(settings[name])
         if not settings["from"] or not any(settings[name] for name in ("to", "cc", "bcc")):
             raise ValueError("Email requires a sender and at least one recipient per row")
         paths = _email_attachment_paths(row, spec.get("attachments", ()), input_dir,

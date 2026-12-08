@@ -3,6 +3,8 @@
 from pathlib import Path
 import re
 
+from alteryx2python.file_capabilities import split_table_reference
+
 
 def resolve_file_references(root, source):
     rewrites = []
@@ -13,7 +15,7 @@ def resolve_file_references(root, source):
         if element.tag == "EngineSettings" and element.get("Macro"):
             candidates.append(("Macro", element.get("Macro")))
         for key, value in candidates:
-            path_part, separator, suffix = value.partition("|||")
+            path_part, separator, suffix = split_table_reference(value, element.get("FileFormat"))
             if not path_part or "://" in path_part or re.search(r"[%;<>\n]", path_part):
                 continue
             if re.match(r"^[A-Za-z][A-Za-z0-9_ ]*[:=]", path_part) and not re.match(

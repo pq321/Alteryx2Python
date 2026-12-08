@@ -39,6 +39,7 @@ def parse_report_text_config(raw_config: dict[str, Any]) -> ToolParserResult:
             "output_field": text(child(raw_config, "Output"), "Report"),
             "header_field": text(child(raw_config, "HeaderField"), ""),
             "header_mode": _bool_attr(child(raw_config, "HeaderMode")),
+            "position": text(child(raw_config, "Position"), ""),
             "raw_mode": _bool_attr(child(raw_config, "RawMode")),
             "rich_text_mode": _bool_attr(child(raw_config, "RichTextMode")),
             "message": text(child(raw_config, "Message"), ""),
@@ -99,7 +100,8 @@ def parse_report_layout_config(raw_config: dict[str, Any]) -> ToolParserResult:
 def parse_report_render_config(raw_config: dict[str, Any]) -> ToolParserResult:
     return ToolParserResult(
         normalized_config={
-            "temp_file_type": text(child(raw_config, "TempFileType"), ""),
+            "render_format": text(child(raw_config, "RenderFormat"), "") or attributes(child(raw_config, "RenderFormat")).get("value", ""),
+            "temp_file_type": text(child(raw_config, "TempFileType"), "") or attributes(child(raw_config, "TempFileType")).get("value", ""),
             "output_file": text(child(raw_config, "OutputFile"), ""),
             "batch_mode": _bool_attr(child(raw_config, "BatchMode")),
             "data_field": text(child(raw_config, "DataField"), ""),

@@ -76,12 +76,16 @@ require a unique match. SharePoint output requires a separate connector.
 For BIFF97 (`FileFormat="8"`), Python migration uses the corresponding `.xlsx`
 file and preserves the worksheet selector. Place a converted input workbook
 at that path before execution.
-Use `--delivery-profile {html-draft-v1,html-smtp-v1,xlsx-table-v1}` to validate
-the intended delivery configuration. The scan never sends email or writes
-workflow outputs. Omitting the profile leaves a delivery-policy finding;
-implementation blockers are reported independently. Resume with the same
-profile (or omit it again). Use `--rescan` for older checkpoints without
-compatibility metadata.
+Each Render node selects its format from its configured format or file extension.
+A temporary report can use its saved temporary format. For configurations with
+no explicit format, the legacy profiles `html-draft-v1` and `html-smtp-v1`
+default to HTML, while `xlsx-table-v1` defaults to XLSX. The two HTML profiles
+also authorize their respective email modes for ordinary Email and Workflow
+Events. `html-draft-v1` writes local `.eml` drafts and `html-smtp-v1` allows SMTP.
+The scan never sends email or writes workflow outputs. Missing delivery
+authorization and unsupported configurations have separate findings.
+Resume with the same profile (or omit it again). Use `--rescan` for older
+checkpoints without compatibility metadata.
 
 The inventory reports independent configuration errors even when package
 generation stops early. For example, it can report an incompatible Excel
@@ -95,9 +99,13 @@ Use `--resume` with the same inputs, scan version, options and output directory
 to continue from completed analyses. Use `--rescan` after updating the scanner
 or changing analysis options. It archives the preceding reports and checkpoint
 under `previous-scans/` inside the same output directory and analyzes every
-selected source again. Both modes can use the same `--cache-dir`. The console
-and `progress.json` show the number of analyses reused, scanned during this run
-and still pending. The total counts source files and packages.
+selected source again. Pass the original source directory to keep discovering
+the remaining packages. Both modes can use the same `--cache-dir`.
+Checkpoints verify source content, discovery roots and macro lookups before
+reusing analysis. Extraction entries verify the source and cached definitions.
+An older extraction index without content fingerprints is refreshed on first
+use. The console and `progress.json` show reused, scanned and pending source
+counts.
 
 | Wave | Meaning |
 | --- | --- |

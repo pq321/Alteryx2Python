@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 import pytest
 
@@ -300,3 +301,80 @@ def test_cache_publish_retries_and_reuses_concurrent_entry(tmp_path, monkeypatch
     assert delays == [0.15, 0.30]
     assert Path(first['workflows'][0]['local_path']).is_file()
     assert len(list((cache_dir / 'extracted').iterdir())) == 1
+
+
+def test_resume_hashes_same_size_archive_and_repairs_changed_cached_member(tmp_path):
+    builder, _ = _builder()
+    original = builder.render()
+    changed = original.replace('FileFormat="0"', 'FileFormat="9"')
+    assert original != changed and len(original) == len(changed)
+    archive = tmp_path / 'portfolio.yxzp'
+    cache = tmp_path / 'cache'
+    report = tmp_path / 'report'
+
+    def save_archive(xml):
+        with ZipFile(archive, 'w') as package:
+            member = ZipInfo('base.yxmd', (2026, 1, 1, 0, 0, 0))
+            package.writestr(member, xml, compress_type=ZIP_STORED)
+
+    def compiled_status():
+        row, = _json(report / 'local-details.json')['rows']
+        return row['compilation']['status']
+
+    save_archive(original)
+    args = ['scan-portfolio', str(archive), '--cache-dir', str(cache), '--output-dir', str(report), '--workers', '1']
+    assert main(args) == 0
+    assert compiled_status() == 'compiled'
+
+    saved = archive.stat()
+    save_archive(changed)
+    os.utime(archive, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+    assert (archive.stat().st_size, archive.stat().st_mtime_ns) == (saved.st_size, saved.st_mtime_ns)
+    assert main([*args, '--resume']) == 0
+    assert compiled_status() == 'blocked'
+    assert _json(report / 'progress.json')['scanned_sources'] == 1
+
+    entry, = _json(cache / 'cache-index.json')['sources'].values()
+    cached = Path(entry['workflows'][0]['local_path'])
+    cached_stamp = cached.stat()
+    cached.write_bytes(original.encode('utf-8'))
+    os.utime(cached, ns=(cached_stamp.st_atime_ns, cached_stamp.st_mtime_ns))
+    assert (cached.stat().st_size, cached.stat().st_mtime_ns) == (cached_stamp.st_size, cached_stamp.st_mtime_ns)
+    assert main([*args, '--resume']) == 0
+    assert compiled_status() == 'blocked'
+    entry, = _json(cache / 'cache-index.json')['sources'].values()
+    assert Path(entry['workflows'][0]['local_path']).read_text(encoding='utf-8') == changed
+    assert main([*args, '--resume']) == 0
+    assert _json(report / 'progress.json')['reused_sources'] == 1
+
+
+def test_resume_invalidates_a_unchanged_canvas_when_nested_macro_bytes_change(tmp_path):
+    workflow, _ = _builder()
+    _macro(workflow, 'macros/outer.yxmc')
+    source = tmp_path / 'pipeline.yxmd'
+    source.write_text(workflow.render(), encoding='utf-8')
+    macros = tmp_path / 'macros'
+    macros.mkdir()
+    outer, _ = _builder()
+    _macro(outer, 'inner.yxmc')
+    (macros / 'outer.yxmc').write_text(outer.render(), encoding='utf-8')
+    inner, _ = _builder()
+    _macro(inner, 'ProbeMissingA.yxmc')
+    child = macros / 'inner.yxmc'
+    child.write_text(inner.render(), encoding='utf-8')
+    report = tmp_path / 'report'
+    args = ['scan-portfolio', str(source), '--macro-root', str(macros), '--output-dir', str(report), '--workers', '1']
+    assert main(args) == 0
+    report_before = _json(report / 'local-details.json')
+    assert 'ProbeMissingA.yxmc' in json.dumps(report_before)
+
+    stamp = child.stat()
+    child.write_bytes(child.read_bytes().replace(b'ProbeMissingA.yxmc', b'ProbeMissingB.yxmc'))
+    os.utime(child, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert (child.stat().st_size, child.stat().st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns)
+    assert main([*args, '--resume']) == 0
+    report_after = json.dumps(_json(report / 'local-details.json'))
+    assert 'ProbeMissingB.yxmc' in report_after and 'ProbeMissingA.yxmc' not in report_after
+    assert _json(report / 'progress.json')['scanned_sources'] == 1
+    assert main([*args, '--resume']) == 0
+    assert _json(report / 'progress.json')['reused_sources'] == 1

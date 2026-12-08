@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from datetime import datetime
 from subprocess import CalledProcessError, TimeoutExpired
 from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from alteryx2python.file_capabilities import split_table_reference
 from alteryx2python.contracts import validate_node_contract
 from alteryx2python.diagnostics import build_node_failure_diagnostic, build_routing_failure_diagnostic
 from alteryx2python.runtime.node_result import NodeResult, WorkflowGraphResult
@@ -79,13 +81,14 @@ def run_workflow_graph(
     from xml.etree import ElementTree as ET
     runtime = dict(context.runtime_config or {})
     runtime.setdefault('execute_commands', True)
+    runtime['as_of'] = runtime.get('as_of') or datetime.now().isoformat()
     if "_amp_engine" not in runtime:
         runtime["_amp_engine"] = workflow_uses_amp(workflow.source_xml)
     owns_email_queue = "_native_email_queue" not in runtime
     runtime.setdefault("_native_email_queue", context.native_email_queue)
     runtime.setdefault("_written_db_files", context.written_db_files)
     input_bindings = runtime.pop("input_bindings", {})
-    with variable_scope(workflow_variables(workflow, runtime.get('constants'))):
+    with variable_scope({**workflow_variables(workflow, runtime.get('constants')), "__as_of__": runtime.get("as_of")}):
         if workflow.source_xml and not workflow.metadata.get('configuration_applied') and not runtime.get('skip_app_configuration'):
             root = ET.fromstring(workflow.source_xml)
             if root.find('./Properties/RuntimeProperties/Questions') is not None or root.find('./Properties/RuntimeProperties/Actions') is not None:
@@ -188,6 +191,10 @@ def _run_workflow_graph(
     bindings = (context.runtime_config or {}).get("_embedded_macro_bindings", {})
     attach_macro_ordering(workflow, embedded, bindings=bindings, tolerate_unreadable=audit)
     attach_macro_effects(workflow, embedded, bindings=bindings)
+    if any(node.tool_type == "PortfolioComposerRender"
+           or "PortfolioComposerRender" in node.metadata.get("macro_effects", {}).get("sink_tools", ())
+           for node in workflow.nodes):
+        context.runtime_config = {**(context.runtime_config or {}), "_render_reporting": True}
     for node in workflow.nodes:
         if node.tool_type.startswith("Macro_"):
             node.metadata["connected_output_anchors"] = sorted({
@@ -202,6 +209,8 @@ def _run_workflow_graph(
     )
     outgoing_edges = _outgoing_edges_by_source(workflow.edges)
     executable_node_ids = _target_ancestor_node_ids(workflow, target_node_ids)
+    executable_node_ids.difference_update(node.node_id for node in workflow.nodes
+                                          if node.metadata.get("saved_metadata_placeholder"))
     executable_nodes = [node for node in workflow.nodes if node.node_id in executable_node_ids]
     executable_edges = [
         edge
@@ -242,6 +251,7 @@ def _run_workflow_graph(
         )
         inputs = dict(initial_inputs.get(node_id, {}))
         input_connection_names: dict[str, str] = {}
+        python_input_edges = {}
         for edge in incoming_edges.get(node_id, []):
             if edge.source_node_id in detour_skips or (edge.source_node_id, edge.source_anchor) in inactive_detours:
                 continue
@@ -277,6 +287,8 @@ def _run_workflow_graph(
                 raise exc
             target_anchor = _next_input_anchor_name(inputs, edge.target_anchor)
             inputs[target_anchor] = upstream.outputs[edge.source_anchor]
+            if node.tool_type == "JupyterCode":
+                python_input_edges[target_anchor] = edge
             connection_name = _edge_connection_name(edge)
             if connection_name:
                 input_connection_names[target_anchor] = connection_name
@@ -318,7 +330,7 @@ def _run_workflow_graph(
         if runtime.get("redirect_sinks") and node.tool_type in {"DbFileInput", "DbFileOutput"}:
             from pathlib import Path
 
-            file, separator, sheet = str(config.get("file", "")).partition("|||")
+            file, separator, sheet = split_table_reference(config.get("file"), (config.get("file_attributes") or {}).get("FileFormat"))
             logical_file = normalize_static_file_path(file, config.get("base_dir"))
             if node.tool_type == "DbFileOutput":
                 config["file"] = str(Path(runtime["output_dir"]) / Path(file).name) + separator + sheet
@@ -335,7 +347,7 @@ def _run_workflow_graph(
                 captured = {}
                 for sink in workflow.nodes:
                     if sink.tool_type == "DbFileOutput":
-                        filename = str(_execution_config(sink).get("file", "")).partition("|||")[0]
+                        filename = split_table_reference(_execution_config(sink).get("file"))[0]
                         owner = sink_owners.get(sink.node_id, sink.node_id)
                         path = Path(capture_dir) / f"python-sink-{identity}-{owner}{Path(filename).suffix}"
                         captured[filename] = str(path)
@@ -348,7 +360,7 @@ def _run_workflow_graph(
                     runtime = {**runtime, "output_dir": str(Path(capture_dir) / f"blob-{node_id}")}
                     config["capture_output_root"] = runtime["output_dir"]
             elif not audit or config.get('file'):
-                filename, separator, selector = str(config.get('file', 'output.csv')).partition('|||')
+                filename, separator, selector = split_table_reference(config.get('file', 'output.csv'), (config.get('file_attributes') or {}).get('FileFormat'))
                 suffix = Path(filename).suffix
                 owner = sink_owners.get(node_id, node_id)
                 target = Path(capture_dir) / f'python-sink-{identity}-{owner}{suffix}'
@@ -362,6 +374,8 @@ def _run_workflow_graph(
                     config['file'] += separator + selector
         if input_connection_names:
             config["input_connection_names"] = input_connection_names
+        if python_input_edges:
+            config["python_input_edges"] = python_input_edges
         try:
             if node.tool_type == "ControlContainer":
                 members = container_members(node, nodes_by_id)
@@ -375,7 +389,7 @@ def _run_workflow_graph(
             if audit:
                 from alteryx2python.workflow_audit import audit_side_effect, diagnostic_message_only, feeds_control_log, review_message
 
-                if audit_side_effect(node.tool_type, metadata, runtime.get('delivery_profile')):
+                if audit_side_effect(node.tool_type, metadata):
                     context.record_node(node_id=node_id, tool_type=node.tool_type, source_tool_id=node.source_tool_id,
                                         inputs=inputs, outputs={}, status='blocked', config={'reason': 'side_effect_not_run'})
                     blocked.add(node_id)

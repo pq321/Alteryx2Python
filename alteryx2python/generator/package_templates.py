@@ -347,7 +347,8 @@ def render_runner_py(
         blocks.append(textwrap.dedent(f"""
             def _read_dynamic(entry, input_dir, parameters, frame, field, *, runtime=None):
                 template = parameters.get(entry.get("parameter"), entry["template"])
-                if Path(template.partition("|||")[0]).suffix.lower() != entry["expected_suffix"]:
+                filename, _, _ = {operation_helpers["split_table_reference"]}(template, entry["read_options"].get("excel_driver"))
+                if (entry["action"] != "Path" or not entry["read_options"].get("excel_driver")) and Path(filename).suffix.lower() != entry["expected_suffix"]:
                     raise ValueError("Dynamic Input template must keep its configured file format")
                 input_dir = Path(entry.get("input_dir", input_dir))
                 aliases = entry.get("path_aliases")
@@ -355,7 +356,7 @@ def render_runner_py(
                     for value in frame[field].dropna().unique():
                         if isinstance(value, str) and value.strip():
                             reference = {operation_helpers['dynamic_reference']}(value, template, entry["action"])
-                            filename = reference.partition("|||")[0]
+                            filename = {operation_helpers["split_table_reference"]}(reference, entry["read_options"].get("excel_driver"))[0]
                             if str((input_dir / filename).resolve()) not in (aliases or {{}}):
                                 raise ValueError(f"Dynamic Input path is absent from the frozen snapshot: {{filename}}")
                 options = {{"header": None, "nrows": None, **entry["read_options"]}}
@@ -459,15 +460,6 @@ def render_runner_py(
             "    def write_result(frame, key, label, config_override=None):",
             "        active_config = config if config_override is None else config_override",
         ])
-        if "render_xlsx" in operation_helpers:
-            lines.extend([
-                '        entry = active_config["outputs"][key]',
-                '        if entry["format"] == "render_xlsx":',
-                '            destination = resolve_output_path(active_config, entry)',
-                f"            return {operation_helpers['render_xlsx']}(",
-                '                frame, destination, entry["field"], entry["group_field"] or None, entry["modifier"] or None,',
-                '            )',
-            ])
         lines.append("        return write_output_table(frame, active_config, key, audit=audit, tool_label=label)")
         sink = ", write_result=write_adapter_result"
     writer = "write_result" if sink else "None"
@@ -1118,9 +1110,10 @@ def render_io_utils_py(
                     raise ValueError(f"Required input: {param_key}")
                 raw = str(answer or entry["path"])
                 if entry.get("format") == "excel":
-                    raw = raw.partition("|||")[0]
+                    raw = _split_table_reference(raw, "25")[0]
                 expected_suffix = entry.get("expected_suffix")
-                if param_key and expected_suffix and Path(raw).suffix.lower() != str(expected_suffix).lower():
+                allowed_renamed_excel = entry.get("excel_driver") == "25" and Path(raw).suffix.lower() in {".xls", ".xlsx", ".xlsm"}
+                if param_key and expected_suffix and not allowed_renamed_excel and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Input file parameter {param_key!r} must have {expected_suffix} extension")
                 raw = _expand_path_tokens(raw)
                 if entry.get("external_path") and not answer:
@@ -1149,7 +1142,7 @@ def render_io_utils_py(
                 if answer and "parameter_prefix" in entry:
                     raw = entry["parameter_prefix"] + str(answer) + entry["parameter_suffix"]
                 if entry.get("format") == "excel":
-                    raw = raw.partition("|||")[0]
+                    raw = _split_table_reference(raw, "25")[0]
                 expected_suffix = entry.get("expected_suffix")
                 if expected_suffix and (param_key or entry.get("format") == "excel") and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Output destination must have {expected_suffix} extension")
@@ -1228,7 +1221,7 @@ def render_io_utils_py(
         ''').strip()
     from alteryx2python.tools.flat_ascii import read_flat_ascii
     from alteryx2python.tools.delivery import (
-        deliver_event_email, deliver_native_email, flush_email_deliveries, html_report_field, queue_email_delivery,
+        deliver_event_email, deliver_native_email, flush_email_deliveries, queue_email_delivery, render_options, render_report,
     )
 
     flat_reader = io_linker.function(read_flat_ascii) if has_flat_in else None
@@ -1236,7 +1229,10 @@ def render_io_utils_py(
         str(event.get("kind", "")).startswith("email") for event in spec.events
     ) else None
     native_delivery = io_linker.function(deliver_native_email) if needs_email else None
-    report_field = io_linker.function(html_report_field) if needs_render_html else None
+    render = io_linker.function(render_report) if needs_render_html or needs_render_xlsx else None
+    bound_render = io_linker.function(render_options) if render and any(
+        "render_settings" in entry for entry in spec.outputs.values()
+    ) else None
     if needs_email:
         queue_email = io_linker.function(queue_email_delivery)
         flush_email = io_linker.function(flush_email_deliveries)
@@ -1249,6 +1245,10 @@ def render_io_utils_py(
     yxdb_reader = csv_writer = excel_writer = None
     csv_reader = io_linker.function(read_csv_text_table) if has_csv_in else None
     excel_reader = io_linker.function(read_excel_table) if has_excel_in else None
+    if has_excel_in:
+        from alteryx2python.tools.dbfileinput import excel_selection_options
+
+        select_excel_runtime = io_linker.function(excel_selection_options)
     if has_yxdb_in:
         from alteryx2python.yxdb_file import read_yxdb_frame
 
@@ -1257,21 +1257,30 @@ def render_io_utils_py(
         from alteryx2python.tools.dbfileoutput import write_delimited_table
 
         csv_writer = io_linker.function(write_delimited_table)
+    from alteryx2python.file_capabilities import split_table_reference
+
+    split_reference = io_linker.function(split_table_reference)
     if has_excel_out:
-        from alteryx2python.tools.dbfileoutput import write_xlsx
+        from alteryx2python.tools.dbfileoutput import excel_append_map, excel_output_mode, write_xlsx
+
+        append_settings = io_linker.function(excel_append_map)
+        output_mode = io_linker.function(excel_output_mode)
 
         excel_writer = io_linker.function(write_xlsx)
         output_selection = io_linker.function(excel_output_selection)
     if dynamic_in or dynamic_out:
         table_binding = io_linker.function(effective_table_binding)
     if multi_file_out:
-        from alteryx2python.tools.dbfileoutput import multi_file_partitions, validate_multi_file_paths
+        from alteryx2python.tools.dbfileoutput import multi_file_partitions, validate_multi_file_paths, write_excel_partitions
+
+        excel_partitions = io_linker.function(write_excel_partitions) if has_excel_out else None
 
         output_selection = io_linker.function(excel_output_selection)
         partitions = io_linker.function(multi_file_partitions)
         validate_paths = io_linker.function(validate_multi_file_paths)
     if io_linker.definitions:
         sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
+    sections.append(f"_split_table_reference = {split_reference}")
     if dynamic_in or dynamic_out:
         sections.append(f"apply_table_binding = {table_binding}")
 
@@ -1424,7 +1433,10 @@ def render_io_utils_py(
             def read_input_table(config: dict, key: str, *, audit=None, tool_label: str = "") -> pd.DataFrame:
                 t0 = time.perf_counter()
                 entry = config["inputs"][key]
+            __SELECT_EXCEL_RUNTIME__
                 path = resolve_input_path(config, entry)
+                if entry.get("saved_biff97_file") and not any(char in path.name for char in "*?") and not path.exists():
+                    raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {entry['saved_biff97_file']})")
                 input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
                 try:
                     df = __READ_FILES__(
@@ -1451,6 +1463,24 @@ def render_io_utils_py(
             '''
             ).strip().replace("__READ_DISPATCH__", read_dispatch)
             .replace("__READ_FILES__", read_files)
+            .replace("__SELECT_EXCEL_RUNTIME__", textwrap.indent(textwrap.dedent(f"""
+                if entry.get("format") == "excel":
+                    answer = config.get("parameters", {{}}).get(entry.get("parameter"))
+                    _, marker, selector = _split_table_reference(answer, "25")
+                    if marker:
+                        entry = dict(entry)
+                        limit = entry.get("selector_max_rows", -1)
+                        selected = {select_excel_runtime if has_excel_in else None}(selector, {{
+                            "skiprows": entry.get("selector_skip_rows", 0),
+                            "nrows": None if limit == -1 else limit,
+                            "header": 0 if entry.get("has_header", True) else None,
+                        }})
+                        for name in ("sheet_name", "defined_name", "usecols", "sheet_list"):
+                            entry.pop(name, None)
+                            if name in selected:
+                                entry[name] = selected[name]
+                        entry.update(skip_rows=selected["skiprows"], max_rows=selected["nrows"])
+            """).strip(), "    ") if has_excel_in else "")
     )
 
     if spec.references:
@@ -1559,24 +1589,35 @@ def render_io_utils_py(
                 f'''
                 if fmt == "excel":
                     path = resolve_output_path(config, entry)
-                    path.parent.mkdir(parents=True, exist_ok=True)
                     sheet_name = str(entry.get("sheet_name") or "Sheet1")
                     cell_range = entry.get("cell_range")
                     answer = config.get("parameters", {{}}).get(entry.get("parameter"))
-                    if answer and (selector := str(answer).partition("|||")[2]):
+                    _, marker, selector = _split_table_reference(answer, "25")
+                    if marker:
                         sheet_name, cell_range = {output_selection}(selector)
                     has_header = bool(entry.get("has_header", True))
                     seed = entry.get("initial_workbook")
                     if seed:
                         input_dir = Path(config.get("runtime", {{}}).get("input_dir") or PACKAGE_DIR)
                         seed = input_dir / seed
+                    mode = entry.get("excel_mode")
+                    mapping, fields = entry.get("append_map"), entry.get("append_fields", ())
+                    if "_action_output_option" in entry:
+                        mode = {output_mode}({{"format_specific_options": {{"OutputOption": entry["_action_output_option"]}}}})
+                    if mode not in ("append", "delete_and_append"):
+                        mapping, fields = None, ()
+                    elif "saved_append_map" in entry:
+                        import json
+
+                        saved_map = json.loads(entry["saved_append_map"])
+                        mapping, fields = {append_settings}({{"format_specific_options": {{"AppendMap": saved_map}}}}, mode=mode)
                     _write_excel(
                         path, out_df, sheet_name, header=has_header,
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
-                        mode=entry.get("excel_mode"), cell_range=cell_range, initial_workbook=seed,
+                        mode=mode, cell_range=cell_range, initial_workbook=seed,
                         preserve_format=bool(entry.get("preserve_format", True)),
                         native_integer_style=entry.get("native_integer_style", False),
-                        append_map=entry.get("append_map"), append_fields=entry.get("append_fields", ()),
+                        append_map=mapping, append_fields=fields,
                         expected_suffix=entry.get("expected_suffix"),
                     )
                     return path
@@ -1585,21 +1626,23 @@ def render_io_utils_py(
             "    ",
         )
 
-    if needs_render_html:
+    if render:
+        render_binding = (
+            'if "render_settings" in entry:\n'
+            '        settings = {**entry["render_settings"], "output_file": entry["path"]}\n'
+            f'        entry = {{**entry, **{bound_render}(settings, entry["render_default"])}}'
+        ) if bound_render else ""
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
-                f'''
-                if fmt == "render_html":
-                    path = resolve_output_path(config, entry)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    data_field = {report_field}(out_df, str(entry.get("data_field") or "Report"))
-                    fragments = [str(v) for v in out_df.get(data_field, pd.Series(dtype=object)) if v is not None and not pd.isna(v)]
-                    html_doc = "<!DOCTYPE html><html><head><meta charset=\\"utf-8\\"></head><body>" + "\\n".join(fragments) + "</body></html>"
-                    path.write_text(html_doc, encoding="utf-8")
-                    return path
-                '''
-            ).strip(),
-            "    ",
+                f"""
+                if fmt in {{"render_html", "render_xlsx"}}:
+                    __RENDER_BINDING__
+                    runtime = config.get("runtime", {{}})
+                    workflow_base = Path(runtime.get("input_dir") or PACKAGE_DIR) if runtime.get("use_workflow_output_paths") else None
+                    paths = {render}(out_df, resolve_output_path(config, entry), entry, workflow_base=workflow_base)
+                    return next(iter(paths)) if len(paths) == 1 else None
+                """
+            ).strip().replace("__RENDER_BINDING__", render_binding), "    ",
         )
 
     if has_structured_out:
@@ -1651,23 +1694,28 @@ def render_io_utils_py(
         writer_code += "\n\n\n" + textwrap.dedent(f'''
             def _write_multi_file(frame, config, entry, key, audit, tool_label, started):
                 excel = entry["format"] == "excel"
-                planned = []
-                for name, selector, rows in {partitions}(
+                groups = list({partitions}(
                     frame, entry["multi_file_template"], entry["multi_file_field"],
                     entry["multi_file_mode"], entry["keep_file_field"], entry.get("expected_suffix", ".csv"),
                     excel=excel, migrate_biff97=entry.get("migrate_biff97", False),
-                ):
-                    target = {{**entry, "path": name}}
-                    if excel:
-                        target["sheet_name"], target["cell_range"] = {output_selection}(selector)
-                    planned.append((resolve_output_path(config, target), target, rows))
-                {validate_paths}(path for path, _, _ in planned)
-                written = None
-                for _, target, rows in planned:
-                    written = _write_output_impl(rows, config, target)
+                ))
+                paths = [resolve_output_path(config, {{**entry, "path": name}}) for name, _, _ in groups]
+                if excel:
+                    {excel_partitions}(
+                        paths, groups, mode=entry["excel_mode"], header=bool(entry.get("has_header", True)),
+                        preserve_format=bool(entry.get("preserve_format", True)),
+                        native_integer_style=entry.get("native_integer_style", False),
+                        append_map=entry.get("append_map"), append_fields=entry.get("append_fields", ()),
+                        expected_suffix=entry.get("expected_suffix"),
+                    )
+                else:
+                    {validate_paths}(paths)
+                for path, (name, _, rows) in zip(paths, groups, strict=True):
+                    if not excel:
+                        _write_output_impl(rows, config, {{**entry, "path": name}})
                     if audit is not None:
-                        audit.record_io("output", key, tool_label, rows, written, (time.perf_counter() - started) * 1000.0)
-                return written
+                        audit.record_io("output", key, tool_label, rows, path, (time.perf_counter() - started) * 1000.0)
+                return paths[-1] if paths else None
         ''').strip()
     writer_code += "\n\n\n" + textwrap.dedent(
         '''

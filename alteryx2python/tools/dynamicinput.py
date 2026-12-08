@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
-from alteryx2python.file_capabilities import resolve_file_capability, restore_biff97_input, xlsx_replacement_reference
+from alteryx2python.file_capabilities import resolve_file_capability, restore_biff97_input, split_table_reference, xlsx_replacement_reference
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import read_csv_input
@@ -60,6 +60,8 @@ def read_list_options(config, *, allow_legacy_xls=None):
         options = {"nrows": options["nrows"], "filename_mode": filename_mode}
     elif spec.subtype == "xls97":
         options["allow_legacy_xls"] = True
+    if spec.format_name == "excel":
+        options["excel_driver"] = spec.format_id
     if "_saved_biff97_file" in template:
         options["migrate_biff97"] = True
     return field, reference, behaviour, options
@@ -68,7 +70,7 @@ def read_list_options(config, *, allow_legacy_xls=None):
 def dynamic_source_reference(value, template, action, *, fallback_to_input_dir: bool = False):
     if action == "Path":
         return value
-    filename, separator, sheet = template.partition("|||")
+    filename, separator, sheet = split_table_reference(template)
     path = PureWindowsPath(filename) if fallback_to_input_dir and "\\" in filename else Path(filename)
     workbook = path.suffix.lower() in (*EXCEL_SUFFIXES, ".xls")
     name = sheet.strip("'\x60") if workbook else path.stem
@@ -88,11 +90,12 @@ def read_file_list(
     action="Path", path_aliases=None, schema_reference=None, filename_mode="none",
     fallback_to_input_dir: bool = False, amp_yxdb_reader=None,
 ):
-    template_path, _, template_sheet = template.partition("|||")
-    suffix = Path(template_path).suffix.lower()
-    workbook = suffix in (*EXCEL_SUFFIXES, ".xls")
-    yxdb = suffix == ".yxdb"
     read_options = dict(read_options)
+    excel_driver = read_options.pop("excel_driver", None)
+    template_path, _, template_sheet = split_table_reference(template, excel_driver)
+    suffix = Path(template_path).suffix.lower()
+    workbook = excel_driver is not None or suffix in (*EXCEL_SUFFIXES, ".xls")
+    yxdb = suffix == ".yxdb"
     migrate_biff97 = read_options.pop("migrate_biff97", False)
     flat = read_options.pop("file_family", None) == "flat" or suffix == ".flat"
     filename_mode = read_options.pop("filename_mode", filename_mode)
@@ -104,9 +107,10 @@ def read_file_list(
     def read_one(reference, options):
         if not isinstance(reference, str) or not reference.strip():
             raise ValueError(f"Dynamic Input path in {field!r} must be nonempty text")
+        original = reference
         if migrate_biff97:
             reference = xlsx_replacement_reference(reference)
-        filename, _, sheet = reference.partition("|||")
+        filename, marker, sheet = split_table_reference(reference, excel_driver)
         if fallback_to_input_dir:
             source = Path(input_dir) / filename.replace("\\", "/")
             source = mounted_input_path(filename, source, input_dir)
@@ -115,7 +119,9 @@ def read_file_list(
         path = source
         if path_aliases:
             path = Path(path_aliases.get(str(path.resolve()), path))
-        if path.suffix.lower() != suffix:
+        if migrate_biff97 and reference != original and not path.exists():
+            raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {original})")
+        if path.suffix.lower() != suffix and not (workbook and action == "Path" and excel_driver in {"25", "56"}):
             raise ValueError(f"Dynamic Input expected {suffix} files, got {path.name!r}")
         if flat:
             if sheet or template_sheet:
@@ -130,7 +136,7 @@ def read_file_list(
                 raise NotImplementedError("Delimited Dynamic Input does not support sheet selectors")
             data = read_csv_input(path, **options)
         else:
-            data = read_excel_selection(path, sheet or template_sheet, allow_bare=True, **options)
+            data = read_excel_selection(path, sheet if marker else template_sheet, allow_bare=True, **options)
             if options["header"] is None:
                 data.columns = [f"F{index}" for index in range(1, len(data.columns) + 1)]
         return add_input_filename(data, source, filename_mode)
@@ -171,7 +177,7 @@ def read_file_list(
             if expected_shape is not None and shape(data) != expected_shape:
                 subject = "YXDB field definitions" if yxdb else "column names"
                 raise ValueError(f"{subject} differ from the Dynamic Input schema")
-        except (OSError, ValueError, BadZipFile) as error:
+        except (OSError, ValueError, BadZipFile, NotImplementedError) as error:
             if behaviour != "warning":
                 raise
             message = f"Dynamic Input skipped {reference!r}: {error}"

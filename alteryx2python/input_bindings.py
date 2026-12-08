@@ -3,6 +3,7 @@
 from pathlib import PurePosixPath, PureWindowsPath
 
 
+from alteryx2python.file_capabilities import split_table_reference
 from alteryx2python.tools.table_files import SUFFIX_FORMATS
 
 
@@ -23,7 +24,8 @@ def portable_staging_bindings(workflow):
             continue
         config = node.config.get("normalized", node.config)
         try:
-            filename = resolve_variable_tokens(config.get("file", ""), variables).partition("|||")[0]
+            filename = split_table_reference(resolve_variable_tokens(config.get("file", ""), variables),
+                                             (config.get("file_attributes") or {}).get("FileFormat"))[0]
         except ValueError:
             continue
         windows = PureWindowsPath(filename)
@@ -50,8 +52,9 @@ def apply_input_bindings(workflow, bindings):
         if node is None or node.tool_type != "DbFileInput":
             raise ValueError(f"Input binding target {node_id} is not an Input Data node")
         settings = node.config.get("normalized", node.config)
-        old_path, marker, old_selector = str(settings.get("file", "")).partition("|||")
-        new_path, separator, _ = replacement.partition("|||")
+        file_format = (settings.get("file_attributes") or {}).get("FileFormat")
+        old_path, marker, old_selector = split_table_reference(settings.get("file"), file_format)
+        new_path, separator, _ = split_table_reference(replacement, file_format)
         suffix = PureWindowsPath(new_path).suffix.lower()
         if not suffix or suffix != PureWindowsPath(old_path).suffix.lower():
             raise ValueError(f"Input binding at node {node_id} changes the configured file format")

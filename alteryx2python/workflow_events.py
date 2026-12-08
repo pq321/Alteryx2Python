@@ -98,12 +98,7 @@ def workflow_events(source_xml):
         if when is None:
             raise NotImplementedError(f'Unknown enabled workflow event timing: {raw_when}')
         if mail:
-            from alteryx2python.tools.delivery import smtp_security
-
-            try:
-                security = smtp_security(value('email_Encryption', default='None'))
-            except ValueError as exc:
-                raise NotImplementedError(str(exc)) from exc
+            security = value('email_Encryption', default='None')
             result.append({'id': str(index), 'when': when, 'kind': 'email',
                            'sender': value('email_From'), 'recipient': value('email_To'),
                            'subject': value('email_Subject'), 'body': value('email_Body'),
@@ -168,10 +163,8 @@ def run_events(events, phase, context, attachment_paths=None, *, log_run=None, w
             context.record_diagnostic({"kind": "workflow_log", "record": record})
             continue
         if event.get('kind') == 'email':
-            from alteryx2python.tools.delivery import deliver_event_email, PROFILE, SMTP_PROFILE
-            profile = runtime.get('delivery_profile')
-            if profile not in {PROFILE, SMTP_PROFILE}:
-                raise NotImplementedError('Email events require an explicit html-draft-v1 or html-smtp-v1 profile')
+            from alteryx2python.tools.delivery import deliver_event_email, email_delivery_profile, PROFILE, SMTP_PROFILE
+            profile = email_delivery_profile(runtime.get('delivery_profile'), event=True)
             if event['dcm'] and profile == SMTP_PROFILE:
                 raise NotImplementedError('Email event DCM connection needs an explicit SMTP adapter')
             output_dir = Path(runtime.get('output_dir') or base / 'output')

@@ -1,11 +1,13 @@
 """Ordering constraints for barriers, control containers, and shared files."""
 from __future__ import annotations
 
+from collections import deque
 from graphlib import CycleError, TopologicalSorter
 from itertools import combinations, pairwise
 import ntpath
 import re
 
+from alteryx2python.file_capabilities import split_table_reference
 from alteryx2python.tools.crew_macros import BARRIER_TYPES, ordered_anchors
 
 
@@ -38,9 +40,31 @@ def _dependency_cycle(pairs):
     return ()
 
 
+def _shortest_inferred_cycle(pairs, inferred, cycle):
+    """Find the shortest cycle that includes an inferred edge of this saved DAG."""
+    successors = {}
+    for before, after in sorted(pairs):
+        successors.setdefault(before, []).append(after)
+    for before, after in sorted(inferred):
+        pending = deque([(after,)])
+        visited = {after}
+        while pending:
+            path = pending.popleft()
+            if len(path) + 1 >= len(cycle):
+                break
+            if path[-1] == before:
+                cycle = (before, *path)
+                break
+            for target in successors.get(path[-1], ()):
+                if target not in visited:
+                    visited.add(target)
+                    pending.append((*path, target))
+    return cycle
+
+
 def normalize_static_file_path(value, base_dir=None):
     """Identify a physical file independently of its Alteryx sheet or range selector."""
-    raw_path = str(value or "").partition("|||")[0]
+    raw_path = split_table_reference(value)[0]
     if not raw_path.strip() or any(mark in raw_path for mark in "*?") or re.search(r"%[^%]+%", raw_path):
         return None
     return ntpath.normcase(ntpath.normpath(ntpath.join(str(base_dir or ""), raw_path)))
@@ -61,14 +85,14 @@ def _file_accesses(node, cfg):
         return [(cfg.get("output_file"), "overwrite_file")]
     if node.tool_type == "BlobOutput" and str(cfg.get("modify_method") or "").strip().casefold() in {"", "none"}:
         return [(cfg.get("file_name"), "overwrite_file")]
-    if node.tool_type != "DbFileOutput" or cfg.get("multi_file"):
+    if node.tool_type != "DbFileOutput" or (cfg.get("multi_file") and cfg.get("multi_file_type", "").casefold() != "filename"):
         return []
 
     from alteryx2python.tools.dbfileoutput import _file_attribute, _format_option, excel_output_mode
     from alteryx2python.tools.table_files import table_format
 
     file = cfg.get("file")
-    suffix = ntpath.splitext(str(file or "").partition("|||")[0])[1]
+    suffix = ntpath.splitext(split_table_reference(file, _file_attribute(cfg, "FileFormat"))[0])[1]
     if table_format(_file_attribute(cfg, "FileFormat"), suffix) == "excel":
         try:
             overwrite = excel_output_mode(cfg) == "replace_file"
@@ -230,24 +254,28 @@ def scheduling_dependencies(nodes, edges):
             parallel = ordered_anchors({edge.source_anchor for edge in outgoing.get(node.node_id, ())})
         if node.tool_type == 'BlockUntilDone' or parallel:
             anchors = list(parallel) if parallel else ['Output', 'Output2', 'Output3']
-            branches = []
-            for anchor in anchors:
-                branch = set()
-                for edge in outgoing.get(node.node_id, []):
-                    if edge.source_anchor == anchor:
-                        branch |= descendants(edge.target_node_id)
-                branches.append(branch)
-            for index, branch in enumerate(branches):
-                others = set().union(*(branches[:index] + branches[index + 1:]))
-                exclusive = branch - others
-                for next_index, next_branch in enumerate(branches[index + 1:], start=index + 1):
-                    later = next_branch - set().union(*branches[:index + 1])
-                    for before in exclusive:
-                        for after in later - {before}:
-                            require(before, after,
-                                    f"{node.tool_type} #{node.node_id} orders {anchors[index]} before {anchors[next_index]}")
+            entries = [{edge.target_node_id for edge in outgoing.get(node.node_id, ())
+                        if edge.source_anchor == anchor} for anchor in anchors]
+            branches = [set().union(*(descendants(entry) for entry in targets)) for targets in entries]
+            earlier = set()
+            for index, (targets, branch) in enumerate(zip(entries, branches)):
+                # A shared downstream node waits for input from a later release.
+                # Only the prefix independent of unreleased outputs can finish.
+                unreleased = set().union(*branches[index:])
+                completed = earlier - unreleased
+                frontier = {
+                    prior for prior in completed
+                    if completed.isdisjoint(dependency_targets.get(prior, ()))
+                }
+                for after in targets:
+                    for before in frontier:
+                        source_anchor = next(anchors[i] for i in range(index) if before in branches[i])
+                        require(before, after,
+                                f"{node.tool_type} #{node.node_id} orders {source_anchor} before {anchors[index]}")
+                earlier.update(branch)
     pairs = saved | inferred.keys()
     if pairs != saved and (cycle := _dependency_cycle(pairs)) and not _dependency_cycle(saved):
+        cycle = _shortest_inferred_cycle(pairs, inferred, cycle)
         for edge in edges:
             pair = edge.source_node_id, edge.target_node_id
             inferred.setdefault(pair, set()).add(f"saved {edge.source_anchor} -> {edge.target_anchor}")

@@ -339,3 +339,46 @@ def test_action_changes_join_projection_using_the_same_join_keys(tmp_path, monke
     namespace["run_workflow"](output_dir=tmp_path / "single-file", projection=changed_fields, checkpoints=checkpoints)
     for anchor in ("Join", "Left", "Right"):
         pd.testing.assert_frame_equal(checkpoints[str(join)][anchor], alternative[str(join), anchor])
+
+def test_action_uses_per_run_clock_and_answers_in_all_exports(tmp_path, monkeypatch):
+    from alteryx2python.workflow_audit import audit_workflow
+
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["value"], [[7]])
+    weekday = builder.add_csv_output("active.csv")
+    builder.connect(source, weekday)
+    workflow = _app(builder, tmp_path, [("label", "TextBox", "default")], [
+        ("label", f"{weekday}/File", "UpdateValueFormula"),
+    ])
+    root = ET.fromstring(workflow.source_xml)
+    action = root.find(".//Actions/NoCondition/True/Action")
+    ET.SubElement(action, "ToolId", value="90")
+    ET.SubElement(action, "Mode").text = "Expression"
+    ET.SubElement(action, "Expression").text = (
+        'IF DateTimeFormat(DateTimeNow(), "%u") = "6" THEN [label] + "-saturday.csv" '
+        'ELSE [label] + "-weekday.csv" ENDIF'
+    )
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), tmp_path / "clock.yxwz")
+    phase_one, readable = {}, {"__name__": "clock_readable", "__file__": str(tmp_path / "clock_readable.py")}
+    exec(PythonGenerator().generate(workflow, include_main=False), phase_one)
+    exec(ReadablePythonGenerator().generate(workflow).source, readable)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for level in (0, 2):
+        ModularPackageGenerator().generate(workflow, optimization_level=level).write(tmp_path / f"clock_{level}")
+    assert not audit_workflow(workflow)["phase_two"].get("issues")
+    for label, clock, filename in (
+        ("north", "2026-12-04T23:59:00-08:00", "north-weekday.csv"),
+        ("south", "2026-12-05T00:01:00+08:00", "south-saturday.csv"),
+    ):
+        one = tmp_path / f"one-{label}"
+        phase_one["run_workflow"]({"answers": {"label": label}, "as_of": clock, "output_dir": one, "redirect_sinks": True})
+        assert pd.read_csv(one / filename)["value"].tolist() == [7]
+        single = tmp_path / f"single-{label}"
+        readable["run_workflow"](label=label, as_of=clock, output_dir=single)
+        assert pd.read_csv(single / filename)["value"].tolist() == [7]
+        for level in (0, 2):
+            io = import_module(f"clock_{level}.io_utils")
+            runner = import_module(f"clock_{level}.runner")
+            out = tmp_path / f"package-{level}-{label}"
+            runner.run_pipeline(io.load_config(overrides={"parameters": {"label": label, "as_of": clock}}, output_dir=out))
+            assert pd.read_csv(out / filename)["value"].tolist() == [7]

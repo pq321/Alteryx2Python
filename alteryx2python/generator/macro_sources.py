@@ -13,6 +13,8 @@ from xml.etree import ElementTree as ET
 _SCAN_MACRO_ROOTS = ContextVar("scan_macro_roots", default=None)
 _EXPLICIT_MACRO_ROOTS = ContextVar("explicit_macro_roots", default=())
 _LOCAL_MACRO_SOURCES = ContextVar("local_macro_sources", default=None)
+_PACKAGE_MACRO_ROOTS = ContextVar("package_macro_roots", default=None)
+_MACRO_LOOKUP_PATHS = ContextVar("macro_lookup_paths", default=None)
 MACRO_SUFFIXES = frozenset({".yxmc", ".yxmcbatch"})
 
 
@@ -23,7 +25,7 @@ class MacroResolutionError(ValueError):
         self.reference = reference
         self.candidates = tuple(candidates)
         details = ", ".join(str(candidate) for candidate in candidates)
-        super().__init__(f"Ambiguous macro reference {reference!r} matches multiple external files: {details}")
+        super().__init__(f"Ambiguous macro reference {reference!r} matches multiple definitions: {details}")
 
 
 @contextmanager
@@ -44,6 +46,25 @@ def portfolio_macro_roots(roots):
         yield
     finally:
         _SCAN_MACRO_ROOTS.reset(token)
+
+
+@contextmanager
+def package_macro_roots(roots):
+    token = _PACKAGE_MACRO_ROOTS.set((tuple(Path(root).resolve() for root in roots), {}))
+    try:
+        yield
+    finally:
+        _PACKAGE_MACRO_ROOTS.reset(token)
+
+
+@contextmanager
+def track_macro_lookups():
+    paths = set()
+    token = _MACRO_LOOKUP_PATHS.set(paths)
+    try:
+        yield paths
+    finally:
+        _MACRO_LOOKUP_PATHS.reset(token)
 
 
 @contextmanager
@@ -93,6 +114,51 @@ def _binding_base(base):
     return os.path.normcase(os.path.abspath(base))
 
 
+def _package_owner(base):
+    package = _PACKAGE_MACRO_ROOTS.get()
+    if package is None or not package[0]:
+        return None
+    directory = Path(base).resolve()
+    return next((root for root in package[0] if directory.is_relative_to(root)), None)
+
+
+def _package_macro_candidates(name, owner):
+    _, indexes = _PACKAGE_MACRO_ROOTS.get()
+    if owner not in indexes:
+        index = {}
+        for item in sorted(owner.rglob("*")):
+            if item.suffix.casefold() in MACRO_SUFFIXES and item.is_file():
+                index.setdefault(item.name.casefold(), []).append(item)
+        indexes[owner] = index
+    return indexes[owner].get(name.casefold(), ())
+
+
+def _package_definition_key(path, owner, tree=()):
+    """Compare copies inside their owner without collapsing distinct relative bindings."""
+    if path in tree or not path.is_relative_to(owner):
+        return None
+    data = path.read_bytes()
+    root = ET.fromstring(data)
+    dependencies = []
+    for settings in root.iter("EngineSettings"):
+        raw = settings.get("Macro")
+        if not raw:
+            continue
+        relative = Path(raw.replace("\\", "/"))
+        if PureWindowsPath(raw).drive or relative.is_absolute():
+            return None
+        candidates = ((base / relative).resolve() for base in (path.parent, owner))
+        child = next((candidate for candidate in candidates if candidate.is_relative_to(owner)
+                      and candidate.is_file()), None)
+        if child is None or (identity := _package_definition_key(child, owner, (*tree, path))) is None:
+            return None
+        dependencies.append(identity)
+    if any((element.text or "").strip() for tag in ("File", "FileName", "OutputFile", "Attachment")
+           for element in root.iter(tag)):
+        dependencies.append(str(path.parent))
+    return hashlib.sha256(data).hexdigest(), tuple(dependencies)
+
+
 def resolve_macro_path(raw, base, embedded=(), *, bindings=None):
     if bindings:
         if selected := bindings.get(_binding_base(base), {}).get(raw):
@@ -117,6 +183,11 @@ def resolve_macro_path(raw, base, embedded=(), *, bindings=None):
         selected = candidate.resolve()
         if roots is not None and not any(selected.is_relative_to(root) for root in roots):
             return None
+        package = _PACKAGE_MACRO_ROOTS.get()
+        if (lookups := _MACRO_LOOKUP_PATHS.get()) is not None and not (
+            package and any(selected.is_relative_to(root) for root in package[0])
+        ):
+            lookups.add(selected)
         if str(selected) in embedded:
             return selected
         if selected.is_file():
@@ -130,10 +201,33 @@ def resolve_macro_path(raw, base, embedded=(), *, bindings=None):
             return selected
 
     foreign_absolute = bool(windows.drive and not path.is_absolute())
-    direct = None if foreign_absolute else locate(path if path.is_absolute() else Path(base) / path)
+    absolute = path.is_absolute() or foreign_absolute
+    direct_path = path if path.is_absolute() else Path(base) / path
+    owner = _package_owner(base)
+    if owner is not None:
+        if not foreign_absolute and Path(os.path.abspath(direct_path)).is_relative_to(owner):
+            if (direct := locate(direct_path)) and direct.is_relative_to(owner):
+                return direct
+        if not absolute and (owned_path := Path(os.path.abspath(owner / path))).is_relative_to(owner):
+            if (owned_exact := locate(owned_path)) and owned_exact.is_relative_to(owner):
+                return owned_exact
+        candidates = _package_macro_candidates(windows.name, owner) if absolute or path.name == str(path) else ()
+        owned = tuple(dict.fromkeys(match for candidate in candidates
+                                    if (match := locate(candidate)) is not None and match.is_relative_to(owner)))
+        if owned:
+            if len(owned) > 1:
+                try:
+                    keys = {_package_definition_key(candidate, owner) for candidate in owned}
+                except (OSError, ET.ParseError):
+                    keys = {None}
+                if len(keys) != 1 or None in keys:
+                    raise MacroResolutionError(raw, owned)
+            return owned[0]
+
+    direct = None if foreign_absolute else locate(direct_path)
     if direct is not None:
         return direct
-    if path.is_absolute() or foreign_absolute:
+    if absolute:
         matches = tuple(dict.fromkeys(match for root in _EXPLICIT_MACRO_ROOTS.get()
                                      if (match := locate(root / windows.name)) is not None))
         if len(matches) > 1:
