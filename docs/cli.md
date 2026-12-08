@@ -74,8 +74,16 @@ Use `--delivery-profile {html-draft-v1,html-smtp-v1,xlsx-table-v1}` to validate
 the intended delivery configuration. The scan never sends email or writes
 workflow outputs. Omitting the profile leaves a delivery-policy finding;
 implementation blockers are reported independently. Resume with the same
-profile (or omit it again); scans from before profile tracking need a new
-output directory.
+profile (or omit it again). Scans from before profile tracking can resume
+with the default profile.
+
+Use `--resume` with the same inputs, scan version, options and output directory
+to continue from completed analyses. Use `--rescan` after updating the scanner
+or changing analysis options. It archives the preceding reports and checkpoint
+under `previous-scans/` inside the same output directory and analyzes every
+selected source again. Both modes can use the same `--cache-dir`. The console
+and `progress.json` show the number of analyses reused, scanned during this run
+and still pending. The total counts source files and packages.
 
 | Wave | Meaning |
 | --- | --- |

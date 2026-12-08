@@ -26,8 +26,10 @@ class CheckpointCompatibilityError(ValueError):
 
 
 class SourceCheckpoint:
-    def __init__(self, output_dir: Path, *, resume: bool, compatibility: dict | None = None):
-        if output_dir.exists() and (not output_dir.is_dir() or (not resume and any(output_dir.iterdir()))):
+    def __init__(self, output_dir: Path, *, resume: bool, compatibility: dict | None = None,
+                 allow_existing: bool = False):
+        if output_dir.exists() and (not output_dir.is_dir()
+                                    or (not (resume or allow_existing) and any(output_dir.iterdir()))):
             raise FileExistsError(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         self.path = output_dir / "checkpoint.jsonl"
@@ -44,7 +46,7 @@ class SourceCheckpoint:
                         )
             elif resume and self.path.exists() and self.path.stat().st_size:
                 raise CheckpointCompatibilityError(
-                    "Checkpoint has no compatibility metadata; scan into a new output directory"
+                    "Checkpoint has no compatibility metadata; use --rescan or a new output directory"
                 )
             else:
                 atomic_json(metadata_path, compatibility)

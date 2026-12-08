@@ -284,9 +284,16 @@ python -m alteryx2python scan-portfolio `
   --jobs 8
 ```
 
-Use an empty or new `--output-dir` to start a scan. To continue after Ctrl+C or a disconnected share, rerun with the same inputs and `--output-dir` plus `--resume`. Sources already in `checkpoint.jsonl` are skipped. `--jobs` accepts `1` to `64`. Add `-v` or `--verbose` for one stderr progress line per completed source. The default reports progress every 10 sources.
+Use an empty or new `--output-dir` to start a scan. For an existing report directory, choose a mode:
 
-Add `--cache-dir "C:\AlteryxCache"` to either command to keep extracted archive definitions and standalone UNC workflows on local disk. Reuse the same cache with fresh report directories. Sources with the same path, size, and modification time reuse their extracted definitions when the XML size limit permits it. `cache-index.json` and `catalog.csv` map each archive ID to its workflow names and local paths. To rescan entirely offline, pass `"C:\AlteryxCache\extracted"` as the source. The cache retains earlier extracts and copies of UNC archives.
+| Option | When to use it | What happens |
+| --- | --- | --- |
+| `--resume` | Continue after Ctrl+C or a disconnected share with the same scanner version, inputs and analysis options. | Load completed analyses from `checkpoint.jsonl`, scan the remaining sources and update the report in the same directory. |
+| `--rescan` | Recalculate the blocker report after updating the code or changing analysis options. | Archive the previous scan reports and checkpoint under `previous-scans/`, then start a new analysis in the same output directory. Reuse extracted definitions via the same `--cache-dir` or by scanning the existing `extracted` directory. |
+
+The progress total counts source files and packages. An archive can contain multiple workflows. If 120 of 985 sources already have a checkpoint, a resume starts with 120 reused and 865 to scan. `progress.json` records `reused_sources`, `scanned_sources` and `pending_sources`. `--jobs` accepts `1` to `64`. Add `-v` or `--verbose` for one stderr progress line per completed source. The default reports progress every 10 sources.
+
+Add `--cache-dir "C:\AlteryxCache"` to keep extracted archive definitions and standalone UNC workflows on local disk. Sources with the same path, size, and modification time reuse their extracted definitions when the XML size limit permits it. `cache-index.json` and `catalog.csv` map each archive ID to its workflow names and local paths. To scan entirely offline, pass `"C:\AlteryxCache\extracted"` as the source. The cache retains earlier extracts and copies of UNC archives.
 
 Use `--max-xml-mb N` with `scan-portfolio` or `batch-convert` to change the per-definition limit. The default is 128 MiB for standalone and archived XML definitions.
 

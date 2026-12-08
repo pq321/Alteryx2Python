@@ -46,10 +46,10 @@ def test_scan_refreshes_while_earlier_archive_is_still_running(tmp_path, monkeyp
     scan = portfolio._scan
     atomic_json = portfolio.atomic_json
 
-    def controlled_scan(job, macro_roots):
+    def controlled_scan(job, macro_roots, delivery_profile):
         if job[0] == slow:
             assert release_slow.wait(15)
-        return scan(job, macro_roots)
+        return scan(job, macro_roots, delivery_profile)
 
     def observe_progress(path, payload):
         atomic_json(path, payload)
@@ -65,6 +65,7 @@ def test_scan_refreshes_while_earlier_archive_is_still_running(tmp_path, monkeyp
             assert [record["source"] for record in _checkpoint(output)] == [str(fast)]
             assert _json(output / "progress.json") == {
                 "completed_sources": 1, "total_sources": 2, "workflows": 1,
+                "reused_sources": 0, "scanned_sources": 1, "pending_sources": 1,
                 "skipped_assets": 0, "scan_errors": 0, "status": "running",
             }
             assert "Portfolio blocker summary" in (output / "blocker-summary.md").read_text(encoding="utf-8")
@@ -85,10 +86,10 @@ def test_scan_resume_skips_completed_source_and_repairs_truncated_tail(tmp_path,
         path.write_text(_workflow(), encoding="utf-8")
     scan = portfolio._scan
 
-    def interrupt_second(job, roots):
+    def interrupt_second(job, roots, delivery_profile):
         if job[0] == duplicate:
             raise KeyboardInterrupt
-        return scan(job, roots)
+        return scan(job, roots, delivery_profile)
 
     monkeypatch.setattr(portfolio, "_scan", interrupt_second)
     with pytest.raises(KeyboardInterrupt):
@@ -101,9 +102,9 @@ def test_scan_resume_skips_completed_source_and_repairs_truncated_tail(tmp_path,
 
     calls = []
 
-    def track_scan(job, roots):
+    def track_scan(job, roots, delivery_profile):
         calls.append(job[0])
-        return scan(job, roots)
+        return scan(job, roots, delivery_profile)
 
     monkeypatch.setattr(portfolio, "_scan", track_scan)
     assert main(["scan-portfolio", str(first), str(duplicate), str(other), "--output-dir", str(output),
@@ -115,7 +116,108 @@ def test_scan_resume_skips_completed_source_and_repairs_truncated_tail(tmp_path,
     assert rows[1]["source"] == str(other)
     captured = capsys.readouterr()
     assert json.loads(captured.out)["workflow_count"] == 2
-    assert "3/3 sources completed" in captured.err
+    assert "3 total sources, 1 analyses reused, 2 to scan" in captured.err
+    assert "3/3 sources completed (1 reused, 2 scanned this run, 0 remaining)" in captured.err
+    progress = _json(output / "progress.json")
+    assert (progress["reused_sources"], progress["scanned_sources"], progress["pending_sources"]) == (1, 2, 0)
+
+
+def test_scan_rescan_reuses_extraction_and_rebuilds_reports_in_same_directory(tmp_path, monkeypatch):
+    source = tmp_path / "source.yxzp"
+    cache = tmp_path / "cache"
+    output = tmp_path / "reports"
+    _archive(source)
+    args = ["scan-portfolio", str(source), "--cache-dir", str(cache), "--output-dir", str(output)]
+    assert main(args) == 0
+    cached_file, = (cache / "extracted").rglob("*.yxmd")
+    notes = output / "notes.txt"
+    notes.write_text("manual notes", encoding="utf-8")
+    old_markdown = (output / "blocker-summary.md").read_bytes()
+    old_checkpoint = (output / "checkpoint.jsonl").read_bytes()
+    scan_workflow = portfolio._scan_workflow
+    analyzed = []
+
+    def track(path, *args, **kwargs):
+        analyzed.append(path)
+        row = scan_workflow(path, *args, **kwargs)
+        row["wave"] = 3
+        return row
+
+    def no_extraction(*args, **kwargs):
+        pytest.fail("Existing workflow extraction should be reused")
+
+    monkeypatch.setattr(portfolio, "_extract_definitions", no_extraction)
+    monkeypatch.setattr(portfolio, "_scan_workflow", track)
+    assert main([*args, "--rescan"]) == 0
+    assert analyzed == [cached_file]
+    previous, = (output / "previous-scans").iterdir()
+    assert (previous / "blocker-summary.md").read_bytes() == old_markdown
+    assert (previous / "checkpoint.jsonl").read_bytes() == old_checkpoint
+    assert notes.read_text(encoding="utf-8") == "manual notes"
+    assert _json(output / "summary.json")["waves"]["wave_3"] == 1
+    assert _json(output / "progress.json")["reused_sources"] == 0
+    assert len(_checkpoint(output)) == 1
+    assert main([*args, "--resume"]) == 0
+    assert analyzed == [cached_file]
+
+
+def test_scan_refuses_concurrent_rescan_and_keeps_previous_report(tmp_path):
+    source = tmp_path / "source.yxmd"
+    source.write_text(_workflow(), encoding="utf-8")
+    output = tmp_path / "reports"
+    portfolio.scan_portfolio([source], jobs=1, output_dir=output)
+    lock_path = output / ".scan.lock"
+    with portfolio._cache_file_lock(lock_path):
+        with pytest.raises(BlockingIOError, match="already writing"):
+            portfolio.scan_portfolio([source], jobs=1, output_dir=output, rescan=True)
+    assert len(_checkpoint(output)) == 1
+    assert not (output / "previous-scans").exists()
+
+
+def test_scan_rescan_refuses_an_unrelated_output_directory(tmp_path):
+    output = tmp_path / "unrelated"
+    output.mkdir()
+    summary = output / "summary.json"
+    summary.write_text('{"from_other_tool": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="previous portfolio scan"):
+        portfolio.scan_portfolio([], jobs=1, output_dir=output, rescan=True)
+    assert _json(summary) == {"from_other_tool": True}
+    assert not (output / "previous-scans").exists()
+
+
+def test_scan_resume_refuses_checkpoint_without_compatibility_metadata(tmp_path):
+    from alteryx2python._source_checkpoint import CheckpointCompatibilityError
+
+    source = tmp_path / "source.yxmd"
+    source.write_text(_workflow(), encoding="utf-8")
+    output = tmp_path / "reports"
+    portfolio.scan_portfolio([source], jobs=1, output_dir=output)
+    metadata = output / "checkpoint-metadata.json"
+    metadata.unlink()
+    with pytest.raises(CheckpointCompatibilityError, match="--rescan"):
+        portfolio.scan_portfolio([source], jobs=1, output_dir=output, resume=True)
+    assert not metadata.exists()
+    portfolio.scan_portfolio([source], jobs=1, output_dir=output, rescan=True)
+    assert metadata.is_file()
+
+
+def test_scan_restores_report_set_if_archiving_fails(tmp_path, monkeypatch):
+    source = tmp_path / "source.yxmd"
+    source.write_text(_workflow(), encoding="utf-8")
+    output = tmp_path / "reports"
+    portfolio.scan_portfolio([source], jobs=1, output_dir=output)
+    prior = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
+    rename = Path.rename
+
+    def fail_on_checkpoint(path, target):
+        if path == output / "checkpoint.jsonl":
+            raise PermissionError("Checkpoint is locked")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_on_checkpoint)
+    with pytest.raises(PermissionError, match="Checkpoint is locked"):
+        portfolio.scan_portfolio([source], jobs=1, output_dir=output, rescan=True)
+    assert {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()} == prior
 
 
 def test_batch_reports_live_and_resumes_only_remaining_source(tmp_path, monkeypatch, capsys):

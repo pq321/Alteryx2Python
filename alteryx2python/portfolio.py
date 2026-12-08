@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import csv
 import hashlib
 from io import StringIO
@@ -226,8 +227,8 @@ def _archive_definitions(path, members, work_dir, budget):
 
 
 @contextmanager
-def _cache_file_lock(path):
-    """The OS releases this lock even when a cache writer is interrupted."""
+def _cache_file_lock(path, *, blocking=True):
+    """The OS releases this lock even when a writer is interrupted."""
     with path.open("a+b") as stream:
         if os.name == "nt":
             import errno
@@ -235,15 +236,20 @@ def _cache_file_lock(path):
 
             while True:
                 try:
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
                     break
                 except OSError as error:
                     if error.errno not in {errno.EACCES, errno.EDEADLK}:
                         raise
+                    if not blocking:
+                        raise BlockingIOError("A portfolio scan is already writing to this output directory") from error
         else:
             import fcntl
 
-            fcntl.flock(stream, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError as error:
+                raise BlockingIOError("A portfolio scan is already writing to this output directory") from error
         yield
 
 
@@ -828,18 +834,85 @@ def _scan_with_limit(scan, args, max_xml_bytes):
         _SCAN_XML_BYTES.reset(token)
 
 
+_SCAN_REPORT_FILES = (
+    "blocker-summary.md", "blocker-details.md", "pattern-inventory.json", "pattern-inventory.md",
+    "summary.json", "progress.json", "local-details.json", "portfolio-scan.json", "portfolio-scan.md",
+    "shareable-summary.json", "portfolio-aggregate-summary.json", "portfolio-aggregate-summary.md", "workflows.csv",
+    "checkpoint.jsonl", "checkpoint-metadata.json",
+)
+
+
+def _archive_scan_reports(output_dir):
+    reports = [output_dir / name for name in _SCAN_REPORT_FILES if (output_dir / name).exists()]
+    if not reports:
+        return False
+    if not (output_dir / "checkpoint.jsonl").is_file() or not any(
+        (output_dir / marker).is_file() for marker in
+        ("checkpoint-metadata.json", "blocker-summary.md", "portfolio-scan.json")
+    ):
+        raise ValueError("--rescan requires a previous portfolio scan in this output directory")
+    if any(not path.is_file() for path in reports):
+        raise ValueError("Portfolio report paths must be files")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    history = output_dir / "previous-scans"
+    if history.exists() and _linked(history):
+        raise ValueError("Portfolio report history must be inside the output directory")
+    backup = history / f"{timestamp}-{uuid4().hex[:8]}"
+    backup.mkdir(parents=True)
+    moved = []
+    try:
+        for report in reports:
+            destination = backup / report.name
+            report.rename(destination)
+            moved.append((destination, report))
+    except BaseException:
+        for destination, report in reversed(moved):
+            destination.rename(report)
+        backup.rmdir()
+        raise
+    print(f"[scan-portfolio] Previous reports archived in {backup}", file=sys.stderr, flush=True)
+    return True
+
+
 def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = None,
-                   resume: bool = False, verbose: bool = False, refresh_every: int = 10,
+                   resume: bool = False, rescan: bool = False, verbose: bool = False, refresh_every: int = 10,
                    cache_dir: Path | None = None, max_xml_bytes: int = MAX_XML_BYTES,
                    delivery_profile: str | None = None):
     if jobs < 1 or refresh_every < 1 or max_xml_bytes < 1:
         raise ValueError("jobs, refresh_every and max_xml_bytes must be at least 1")
-    checkpoint = SourceCheckpoint(output_dir, resume=resume, compatibility={"delivery_profile": delivery_profile}
-                                  ) if output_dir is not None else None
+    if resume and rescan:
+        raise ValueError("Choose either --resume or --rescan")
+    if rescan and output_dir is None:
+        raise ValueError("--rescan requires --output-dir")
+    macro_roots = tuple(path.resolve(strict=True) for path in macro_roots)
+    if any(not path.is_dir() for path in macro_roots):
+        raise ValueError("Every macro root must be a directory")
+    lock = nullcontext()
+    if output_dir is not None:
+        output_dir = output_dir.resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        lock = _cache_file_lock(output_dir / ".scan.lock", blocking=False)
+    with lock:
+        return _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, verbose,
+                                   refresh_every, cache_dir, max_xml_bytes, delivery_profile)
+
+
+def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, verbose, refresh_every,
+                        cache_dir, max_xml_bytes, delivery_profile):
+    checkpoint = None
+    if output_dir is not None:
+        if (output_dir / "batch-report.json").is_file():
+            raise ValueError("Choose a portfolio report directory instead of a batch-convert output directory")
+        archived = rescan and _archive_scan_reports(output_dir)
+        if not (resume or archived) and any(path.name != ".scan.lock" for path in output_dir.iterdir()):
+            raise FileExistsError(output_dir)
+        checkpoint = SourceCheckpoint(output_dir, resume=resume, compatibility={"delivery_profile": delivery_profile},
+                                      allow_existing=True)
     in_memory_completed = set()
     completed = checkpoint.records.keys() if checkpoint is not None else in_memory_completed
+    reused = len(completed)
     rows = []
-    total = len(completed)
+    total = reused
 
     def refresh(status):
         all_rows = rows if checkpoint is None else [
@@ -852,7 +925,8 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
             else:
                 _write_live_summary(output_dir, summary)
             atomic_json(output_dir / "progress.json", {
-                "completed_sources": len(completed), "total_sources": total,
+                "completed_sources": len(completed), "total_sources": total, "reused_sources": reused,
+                "scanned_sources": len(completed) - reused, "pending_sources": total - len(completed),
                 "workflows": summary["workflow_count"], "skipped_assets": summary["skipped_asset_count"],
                 "scan_errors": summary["scan_errors"], "status": status,
             })
@@ -866,8 +940,9 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
             in_memory_completed.add(source)
         count = len(completed)
         if verbose or (checkpoint is not None and count % refresh_every == 0):
-            print(f"[scan-portfolio] {count}/{total} sources completed" + (f" {source}" if verbose else ""),
-                  file=sys.stderr, flush=True)
+            print(f"[scan-portfolio] {count}/{total} sources completed "
+                  f"({reused} reused, {count - reused} scanned this run, {total - count} remaining)"
+                  + (f" {source}" if verbose else ""), file=sys.stderr, flush=True)
 
     try:
         if checkpoint is not None or verbose:
@@ -878,9 +953,9 @@ def scan_portfolio(inputs, *, jobs, macro_roots=(), output_dir: Path | None = No
                                  cache_directory=cache.directory if cache is not None else None)
         rows.extend(errors)
         total += len(work)
-        macro_roots = tuple(path.resolve(strict=True) for path in macro_roots)
-        if any(not path.is_dir() for path in macro_roots):
-            raise ValueError("Every macro root must be a directory")
+        if checkpoint is not None or verbose:
+            print(f"[scan-portfolio] {total} total sources, {reused} analyses reused, {len(work)} to scan",
+                  file=sys.stderr, flush=True)
         if checkpoint is not None:
             refresh("running")
         with ThreadPoolExecutor(max_workers=jobs) as executor:

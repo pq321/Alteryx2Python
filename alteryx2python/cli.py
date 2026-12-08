@@ -136,7 +136,11 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
                            help="Additional directory for local shared macros")
     portfolio.add_argument("--delivery-profile", choices=["html-draft-v1", "html-smtp-v1", "xlsx-table-v1"],
                            help="Delivery profile to validate without sending email or writing workflow outputs")
-    portfolio.add_argument("--resume", action="store_true", help="Reuse completed sources from checkpoint.jsonl")
+    scan_mode = portfolio.add_mutually_exclusive_group()
+    scan_mode.add_argument("--resume", action="store_true",
+                           help="Continue in the same output directory and reuse completed analysis")
+    scan_mode.add_argument("--rescan", action="store_true",
+                           help="Archive prior reports and reanalyze every source using the existing extraction cache")
     portfolio.add_argument("-v", "--verbose", action="store_true", help="Print progress for each completed source")
     portfolio.set_defaults(func=_scan_portfolio_command)
 
@@ -739,10 +743,18 @@ def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], i
     try:
         _, summary = scan_portfolio(
             args.sources, jobs=args.jobs, macro_roots=args.macro_root,
-            output_dir=args.output_dir, resume=args.resume, verbose=args.verbose,
+            output_dir=args.output_dir, resume=args.resume, rescan=args.rescan, verbose=args.verbose,
             cache_dir=args.cache_dir, max_xml_bytes=args.max_xml_mb * 1024**2, delivery_profile=args.delivery_profile,
         )
     except CheckpointCompatibilityError as error:
+        print(str(error), file=sys.stderr)
+        raise
+    except FileExistsError as error:
+        if error.args == (args.output_dir.resolve(),):
+            print("Output directory already contains files. Use --resume to continue, "
+                  "--rescan to rebuild, or choose a new output directory.", file=sys.stderr)
+        raise
+    except BlockingIOError as error:
         print(str(error), file=sys.stderr)
         raise
     incomplete = summary["scan_errors"] or not summary["workflow_count"]
