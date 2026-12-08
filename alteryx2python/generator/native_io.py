@@ -280,7 +280,7 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
     if kind == "flat":
         reader = compiler.linker.function(read_flat_ascii)
         options = flat_input_options(config, spec)
-        return lines + [f"return {read_files}(path, {reader}, {arguments}, **{options!r})"]
+        return lines + [f"return {read_files}(path, {reader}, {arguments}, layout_base_dir=input_dir, **{options!r})"]
     if kind in {"json", "parquet"}:
         from alteryx2python.tools.table_files import read_structured_file
 
@@ -338,7 +338,8 @@ def _output(config: dict, raw: str, selector: str | None, frame: str, compiler) 
             f"output = {prepare}({frame}, {_max_records(config)!r}, {suppress_blank_output(config)!r})",
             "if output is None:",
             "    return None",
-            f"groups = list({split}(output, {args}, excel={kind == 'excel'}))",
+            f"groups = list({split}(output, {args}, excel={kind == 'excel'}, "
+            f"migrate_biff97={'_saved_biff97_file' in config}))",
             f"paths = [{resolve_output}(name, output_dir, input_dir, use_workflow_output_paths) for name, _, _ in groups]",
             f"{validate}(paths)",
             "for path, (name, selector, rows) in zip(paths, groups, strict=True):",

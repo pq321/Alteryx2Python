@@ -17,6 +17,61 @@ def normalize_batch_output_mode(mode):
             "autobyposition": "AutoByPosition"}.get(mode.strip().casefold(), mode)
 
 
+def parse_batch_group_by(value, input_names, incoming, control_anchor):
+    """Resolve the native newline-delimited Group By fields against caller inputs."""
+    if value is None or value == "":
+        return {}
+    if not isinstance(value, str):
+        raise ValueError("expected newline-delimited anchor=field bindings")
+
+    fields = {}
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        anchor, separator, field = line.partition("=")
+        if not separator or not anchor.strip() or not field.strip() or anchor in fields:
+            raise ValueError(f"invalid or duplicate Group By binding: {line!r}")
+        fields[anchor] = field
+    if not fields:
+        return {}
+    if control_anchor not in fields:
+        raise ValueError("a Group By on a data input requires a Group By on the Control input")
+    data_names = tuple(input_names)
+    if control_anchor in data_names or len(set(data_names)) != len(data_names):
+        raise ValueError("macro input names must be unambiguous")
+    for anchor in fields:
+        if anchor != control_anchor and anchor not in data_names:
+            raise ValueError(f"unknown Group By input anchor: {anchor!r}")
+        if incoming.count(anchor) != 1:
+            raise ValueError(f"expected one caller connection to Group By input {anchor!r}")
+    return fields
+
+
+def grouped_batch_rows(control, control_fields, data, control_group_field, data_group_fields):
+    """Yield control values and data slices in ascending Group By key order."""
+    if list(control.columns).count(control_group_field) != 1:
+        raise ValueError(f"BatchMacroGroupBy requires one Control field named {control_group_field!r}")
+    partitions = []
+    for frame, field in zip(data, data_group_fields):
+        if field is None:
+            partitions.append(None)
+            continue
+        if list(frame.columns).count(field) != 1:
+            raise ValueError(f"BatchMacroGroupBy requires one data field named {field!r}")
+        groups = frame.groupby(frame[field], sort=False, dropna=False, observed=True)
+        partitions.append({None if pd.isna(key) else key: indexes for key, indexes in groups.indices.items()})
+    keys = control[control_group_field].reset_index(drop=True)
+    order = keys.sort_values(kind="stable", na_position="first").index
+    ordered = control.iloc[order]
+    for key, *values in ordered[[control_group_field, *control_fields]].itertuples(index=False, name=None):
+        key = None if pd.isna(key) else key
+        inputs = tuple(
+            frame if groups is None else frame.iloc[groups.get(key, [])].copy()
+            for frame, groups in zip(data, partitions)
+        )
+        yield tuple(values), inputs
+
+
 def macro_output(
     inputs: dict[str, pd.DataFrame], config: dict[str, Any], context: WorkflowContext
 ) -> dict[str, pd.DataFrame]:
@@ -209,13 +264,19 @@ def execute_static_macro(
         controls = [q for q in question_manifest(root) if q.kind == "ControlParam"]
         if not controls:
             raise ToolUnavailableError("Batch macro requires at least one ControlParam")
-        if decoded.macro_settings.get("BatchMacroGroupBy"):
+        default_control_anchor = controls[0].name if len(controls) == 1 and "Control" not in inputs else "Control"
+        control_anchor = config.get("control_anchor") or default_control_anchor
+        try:
+            group_by = parse_batch_group_by(
+                decoded.macro_settings.get("BatchMacroGroupBy"),
+                (names.get(node.node_id) or "Input" for node in child_workflow.nodes if node.tool_type == "MacroInput"),
+                config.get("connected_input_anchors") or list(inputs), control_anchor,
+            )
+        except ValueError as error:
             raise ToolUnavailableError(
                 f"Batch macro {path.name} at node #{config.get('node_id', 'unknown')} has unsupported "
-                "BatchMacroGroupBy bindings. Group-to-input partitioning requires verified native behavior."
-            )
-        default_control_anchor = controls[0].name if len(controls) == 1 and "Control" not in inputs else "Control"
-        control_anchor = config.get("control_anchor", default_control_anchor)
+                f"BatchMacroGroupBy bindings: {error}"
+            ) from error
         control_frame = inputs.get(control_anchor)
         if control_frame is None:
             raise KeyError(f"Batch macro control input is missing: {control_anchor}")
@@ -231,9 +292,17 @@ def execute_static_macro(
             control_fields[control.name] = field
         data = {key: value for key, value in inputs.items() if key != control_anchor}
         collected = {}
-        selected = control_frame[list(control_fields.values())] if len(control_frame) else control_frame
-        for row in selected.itertuples(index=False, name=None):
-            result = once(data, {**values, **dict(zip(control_fields, row))})
+        if group_by and len(control_frame):
+            grouped = grouped_batch_rows(
+                control_frame, list(control_fields.values()), tuple(data.values()),
+                group_by[control_anchor], tuple(group_by.get(anchor) for anchor in data),
+            )
+            batches = ((row, dict(zip(data, frames))) for row, frames in grouped)
+        else:
+            selected = control_frame[list(control_fields.values())] if len(control_frame) else control_frame
+            batches = ((row, data) for row in selected.itertuples(index=False, name=None))
+        for row, batch_data in batches:
+            result = once(batch_data, {**values, **dict(zip(control_fields, row))})
             for name, frame in result.items():
                 collected.setdefault(name, []).append(frame)
         mode = normalize_batch_output_mode(batch.findtext("OutputMode", "AllSame"))

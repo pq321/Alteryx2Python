@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
-from alteryx2python.file_capabilities import resolve_file_capability
+from alteryx2python.file_capabilities import resolve_file_capability, restore_biff97_input, xlsx_replacement_reference
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.csv_input import read_csv_input
@@ -29,6 +29,9 @@ def read_list_options(config, *, allow_legacy_xls=None):
     if mode != "ReadList" or action not in READ_LIST_ACTIONS:
         raise NotImplementedError(f"Dynamic Input requires a supported ReadList action, got {mode!r} / {action!r}")
     template = config.get("input_configuration", {})
+    if allow_legacy_xls:
+        template = restore_biff97_input(template)
+        config = {**config, "input_configuration": template}
     reference = template.get("file", "")
     spec = resolve_file_capability("DynamicInput", config, allow_legacy_xls=allow_legacy_xls)
     if not spec.supported:
@@ -57,6 +60,8 @@ def read_list_options(config, *, allow_legacy_xls=None):
         options = {"nrows": options["nrows"], "filename_mode": filename_mode}
     elif spec.subtype == "xls97":
         options["allow_legacy_xls"] = True
+    if "_saved_biff97_file" in template:
+        options["migrate_biff97"] = True
     return field, reference, behaviour, options
 
 
@@ -88,6 +93,7 @@ def read_file_list(
     workbook = suffix in (*EXCEL_SUFFIXES, ".xls")
     yxdb = suffix == ".yxdb"
     read_options = dict(read_options)
+    migrate_biff97 = read_options.pop("migrate_biff97", False)
     flat = read_options.pop("file_family", None) == "flat" or suffix == ".flat"
     filename_mode = read_options.pop("filename_mode", filename_mode)
     if flat:
@@ -98,6 +104,8 @@ def read_file_list(
     def read_one(reference, options):
         if not isinstance(reference, str) or not reference.strip():
             raise ValueError(f"Dynamic Input path in {field!r} must be nonempty text")
+        if migrate_biff97:
+            reference = xlsx_replacement_reference(reference)
         filename, _, sheet = reference.partition("|||")
         if fallback_to_input_dir:
             source = Path(input_dir) / filename.replace("\\", "/")
@@ -112,7 +120,7 @@ def read_file_list(
         if flat:
             if sheet or template_sheet:
                 raise NotImplementedError("Flat ASCII Dynamic Input does not support sheet selectors")
-            data = read_flat_ascii(path, **options)
+            data = read_flat_ascii(path, layout_base_dir=input_dir, **options)
         elif yxdb:
             if sheet or template_sheet:
                 raise NotImplementedError("YXDB Dynamic Input does not support sheet selectors")

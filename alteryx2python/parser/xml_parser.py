@@ -700,6 +700,9 @@ class XmlWorkflowParser(BaseWorkflowParser):
                         [f"Node {node_id} ({tool_type}): {message}" for message in parsed.warnings]
                     )
                 if isinstance(normalized_config, dict):
+                    from alteryx2python.file_capabilities import use_xlsx_for_biff97
+
+                    normalized_config = use_xlsx_for_biff97(tool_type, normalized_config)
                     normalized_config = {**normalized_config, "base_dir": str(source_path.parent)}
                     if macro_name:
                         normalized_config.update(macro_path=macro_name, macro_tool_type=tool_type)

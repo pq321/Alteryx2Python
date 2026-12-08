@@ -178,7 +178,8 @@ def test_collect_all_reports_exact_node_and_action_xml_and_keeps_public_reports_
     row, = _read_json(output / 'portfolio-scan.json')['rows']
     assert row['wave'] == 3
     diagnostics = '\n'.join(item['message'] for item in row['blockers'])
-    tokens = ('DateRange', 'Quarter-YYYY', 'UnsupportedPattern', 'template format is unsupported: .xls',
+    assert 'template format is unsupported: .xls' not in diagnostics
+    tokens = ('DateRange', 'Quarter-YYYY', 'UnsupportedPattern',
               'unknownbehaviour', '@ImportLine', 'Unsupported DbFileInput FileFormat: 23', 'PRIVATEFN', 'OTHERFN',
               'Support/Missing.yxmc', 'Macro has no output: EmptyMacro.yxmc', 'Unsupported batch output mode: PrivateMode',
               'Alteryx.firstApi', 'Alteryx.secondApi', 'connected output anchor: Output', 'Desk.SecretTool',

@@ -257,6 +257,42 @@ def test_flat_layout_runtime_and_standalone(tmp_path, external):
             dbfileinput_tool({}, node.config["normalized"], WorkflowContext())
 
 
+@pytest.mark.parametrize(("import_line", "expected_start"), [("", 0), ("2", 1)])
+def test_flat_external_layout_uses_workflow_relative_reference_and_configured_payload(tmp_path, import_line, expected_start):
+    input_dir = tmp_path / "inputs"
+    (input_dir / "data").mkdir(parents=True)
+    (input_dir / "layouts").mkdir()
+    (input_dir / "data" / "records.asc").write_bytes(b"0007 12.500021 -2.00")
+    descriptor = input_dir / "layouts" / "schema.flat"
+    descriptor.write_text(
+        f'<flatfile version="1"><file path="alternate.asc" eoltype="none" trimWhiteSpace="t"/>'
+        f'{FLAT_FIELDS}</flatfile>', encoding="utf-8",
+    )
+    builder = WorkflowBuilder()
+    source = builder._node("DbFileInput", '<File FileFormat="21">data/records.asc</File>'
+        '<FormatSpecificOptions><FlatFileXML><flatfile version="1" external="layouts\\schema.flat"/>'
+        f'</FlatFileXML><ImportLine>{import_line}</ImportLine></FormatSpecificOptions>', (0, 0))
+    sink = builder.add_csv_output("read.csv")
+    builder.connect(source, sink)
+    workflow = parse(builder, tmp_path)
+    node = workflow.nodes[0]
+    assert resolve_file_capability(node).supported
+    assert not list(node_contract_issues(node, "classic", contract_root()))
+    context = WorkflowContext(runtime_config={"input_dir": str(input_dir)})
+    frame = dbfileinput_tool({}, node.config["normalized"], context)["Output"]
+    assert frame.to_dict("records") == [{"Code": "0007", "Amount": Decimal("12.50")},
+                                        {"Code": "0021", "Amount": Decimal("-2.00")}][expected_start:]
+    ModularPackageGenerator().generate(workflow).write(tmp_path / "target")
+    completed = run_target(tmp_path, "--input-dir", str(input_dir))
+    assert completed.returncode == 0, completed.stderr
+    assert (tmp_path / "out/read.csv").read_text(encoding="utf-8-sig").splitlines() == [
+        "Code,Amount", *["0007,12.50", "0021,-2.00"][expected_start:],
+    ]
+    descriptor.unlink()
+    with pytest.raises(FileNotFoundError, match=r"descriptor not found: .*schema\.flat"):
+        dbfileinput_tool({}, node.config["normalized"], context)
+
+
 @pytest.mark.parametrize(("eol", "newline"), [("crlf", "\r\n"), ("lf", "\n")])
 def test_flat_explicit_character_width_and_short_long_lines(tmp_path, eol, newline):
     path = tmp_path / "chars.asc"
@@ -270,22 +306,27 @@ def test_flat_explicit_character_width_and_short_long_lines(tmp_path, eol, newli
         read_flat_ascii(path, layout_xml=xml.replace('allowLongLines="t"', ''), encoding="utf-8")
 
 
-def test_dynamic_flat_template_uses_the_same_compiled_reader(tmp_path):
-    (tmp_path / "actual.asc").write_bytes(b"0007 12.50")
+@pytest.mark.parametrize("external", [False, True])
+def test_dynamic_flat_template_uses_the_same_compiled_reader(tmp_path, external):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "actual.asc").write_bytes(b"0007 12.50")
+    layout = f'<flatfile eol="none" trimWhiteSpace="t">{FLAT_FIELDS}</flatfile>'
+    if external:
+        (tmp_path / "schema.flat").write_text(layout, encoding="utf-8")
+        layout = '<flatfile version="1" external="schema.flat"/>'
     builder = WorkflowBuilder()
-    source = builder.add_text_input(["Path"], [["actual.asc"]])
+    source = builder.add_text_input(["Path"], [["data/actual.asc"]])
     dynamic = builder._node("DynamicInput", '<Mode>ReadList</Mode><ReadList_Field>Path</ReadList_Field>'
         '<ReadList_Type>Path</ReadList_Type><InputConfiguration><Configuration>'
-        '<File FileFormat="21">template.asc</File><FlatFileXML>'
-        f'<flatfile eol="none" trimWhiteSpace="t">{FLAT_FIELDS}</flatfile>'
-        '</FlatFileXML></Configuration></InputConfiguration>', (1, 0))
+        f'<File FileFormat="21">template.asc</File><FlatFileXML>{layout}</FlatFileXML>'
+        '</Configuration></InputConfiguration>', (1, 0))
     sink = builder.add_csv_output("dynamic.csv")
     builder.connect(source, dynamic)
     builder.connect(dynamic, sink)
     workflow = parse(builder, tmp_path)
     node = next(node for node in workflow.nodes if node.tool_type == "DynamicInput")
     assert resolve_file_capability(node).format_name == "flat"
-    data = dynamicinput_tool({"Input": pd.DataFrame({"Path": ["actual.asc"]})}, node.config["normalized"],
+    data = dynamicinput_tool({"Input": pd.DataFrame({"Path": ["data/actual.asc"]})}, node.config["normalized"],
                              WorkflowContext(runtime_config={"input_dir": str(tmp_path)}))["Output"]
     assert data.to_dict("records") == [{"Code": "0007", "Amount": Decimal("12.50")}]
     ModularPackageGenerator().generate(workflow).write(tmp_path / "target")

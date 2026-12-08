@@ -146,11 +146,14 @@ def test_sentinel_select_destination_requires_one_compatible_outgoing_target(tar
             resolve_action_destination(root, native_action)
 
 
-def test_explicit_target_conflict_is_not_remapped():
-    root = _app(_node(1, "Detour", '<DetourRight value="False"/>') + _node(2, "Detour", '<DetourRight value="False"/>'),
+@pytest.mark.parametrize("connections", [_connection(9, 1, "Action") + _connection(9, 2, "Action"),
+                                         _connection(9, 3, "Action")])
+def test_explicit_target_conflict_rejects_multiple_or_incompatible_wires(connections):
+    config = '<DetourRight value="False"/>'
+    root = _app(_node(1, "Detour", config) + _node(2, "Detour", config) + _node(3, "Detour", ""),
                 _question("enabled", "CheckBox", "False"),
                 _action("UpdateValue", "1/DetourRight/@value", "<Variable>enabled</Variable>", "9"),
-                _connection(9, 2, "Action"))
+                connections)
     with pytest.raises(ValueError, match="Conflicting Action destination"):
         configure_workflow(root)
 

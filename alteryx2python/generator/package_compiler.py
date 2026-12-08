@@ -1659,12 +1659,18 @@ class _SubgraphEmitter:
             body = []
             data_args = dict(arg_names)
             kwargs = [f"_macro_scope=macro_scope.child({node.node_id!r})"]
+            group_by = node.metadata.get("macro_group_by", {})
             if loop and spec.kind == "batch":
                 anchor = _normalized_control_anchor(node, spec, data_args)
                 if anchor not in data_args:
                     raise UnsupportedLowering(f"Batch macro control input is missing: {anchor}")
                 control = data_args.pop(anchor)
                 args.append(control)
+                if group_by:
+                    kwargs.extend((
+                        f"control_group_field={group_by[anchor]!r}",
+                        f"input_group_fields={tuple(group_by.get(name) for name in spec.input_anchors)!r}",
+                    ))
                 if not spec.output_anchors:
                     body.extend([f"if len({control}) == 0:", "    return None"])
                 kwargs.append(f"control_fields={node.metadata['macro_control_fields']!r}")
@@ -1673,6 +1679,7 @@ class _SubgraphEmitter:
                     child.config.get("normalized", child.config).get("fields", ())
                 for child in spec.workflow.nodes if child.tool_type in {"MacroInput", "MacroBoundaryInput"}
             }
+            input_mappers = []
             for anchor in spec.input_anchors:
                 value = data_args.get(anchor)
                 if value is None and len(spec.input_anchors) == len(data_args) == 1:
@@ -1681,8 +1688,16 @@ class _SubgraphEmitter:
                     raise UnsupportedLowering(f"Macro #{node.node_id} input is missing: {anchor}")
                 if binding := node.metadata.get("macro_input_field_maps", {}).get(anchor):
                     mapper = self.linker.function(apply_macro_input_field_map)
-                    value = f"{mapper}({value}, {binding!r}, {input_fields.get(anchor, ())!r})"
+                    map_args = f"{binding!r}, {input_fields.get(anchor, ())!r}"
+                    if group_by:
+                        input_mappers.append(f"lambda frame: {mapper}(frame, {map_args})")
+                    else:
+                        value = f"{mapper}({value}, {map_args})"
+                elif group_by:
+                    input_mappers.append("None")
                 args.append(value)
+            if group_by:
+                kwargs.append(f"input_mappers=[{', '.join(input_mappers)}]")
             if not loop:
                 names = self.macro_configs[m_key].python_param_names
                 answers = node.metadata.get("macro_call_answers", {})
@@ -3359,6 +3374,10 @@ class ModularPackageGenerator:
 
             concat_batch = helper_linker.function(concat_batch_frames)
             empty_batch = helper_linker.function(empty_batch_outputs)
+        if spec.grouped:
+            from alteryx2python.tools.macro_engine import grouped_batch_rows
+
+            batch_rows = helper_linker.function(grouped_batch_rows)
         body_py, stages = sub_emitter.compile_pipeline()
         all_outs = list(spec.output_anchors)
         if spec.kind == "iterative" and spec.iteration_output and spec.iteration_output not in all_outs:
@@ -3380,10 +3399,28 @@ class ModularPackageGenerator:
                 if name in output_columns and columns:
                     output_columns[name] = columns
             parameters = ["control_df: pd.DataFrame", *(f"{arg}: pd.DataFrame" for arg in in_args)]
-            signature = ", ".join([*parameters, "*", "control_field=None", "control_fields=None", "_macro_scope=None"])
-            body_args = ", ".join(["_macro_scope", "bound_parameters", *in_args])
-            empty_args = ", ".join(["_macro_scope.schema_probe()", repr(sub_cfg.parameters),
-                                    *(f"{arg}.iloc[:0].copy()" for arg in in_args)])
+            keywords = ["control_field=None", "control_fields=None", "_macro_scope=None"]
+            batch_loop = "for control_values in control_df[columns].itertuples(index=False, name=None):"
+            batch_inputs = in_args
+            empty_inputs = [f"{arg}.iloc[:0].copy()" for arg in in_args]
+            setup = []
+            if spec.grouped:
+                keywords.extend(("control_group_field", "input_group_fields", "input_mappers"))
+                setup = [
+                    f"data_inputs = ({', '.join(in_args)},)" if in_args else "data_inputs = ()",
+                    "def map_inputs(frames):",
+                    "    return [frame if mapper is None else mapper(frame)",
+                    "            for frame, mapper in zip(frames, input_mappers)]",
+                ]
+                empty_inputs = ["*map_inputs(frame.iloc[:0].copy() for frame in data_inputs)"]
+                batch_loop = (
+                    f"for control_values, group_inputs in {batch_rows}("
+                    "control_df, columns, data_inputs, control_group_field, input_group_fields):"
+                )
+                batch_inputs = ["*map_inputs(group_inputs)"]
+            signature = ", ".join([*parameters, "*", *keywords])
+            body_args = ", ".join(["_macro_scope", "bound_parameters", *batch_inputs])
+            empty_args = ", ".join(["_macro_scope.schema_probe()", repr(sub_cfg.parameters), *empty_inputs])
             if all_outs:
                 empty_return = [
                     f"empty = {empty_batch}({output_columns!r}, lambda: _run_macro_body({empty_args}))",
@@ -3405,6 +3442,7 @@ class ModularPackageGenerator:
             lines = [
                 f"def run_{spec.macro_key}_batch({signature}):",
                 *_macro_scope_setup(spec, sub_cfg),
+                *(f"    {line}" for line in setup),
                 "    if len(control_df) == 0:",
                 *(f"        {line}" for line in empty_return),
                 f"    parameters = {control_parameters!r}",
@@ -3418,7 +3456,7 @@ class ModularPackageGenerator:
                 "    if any(column not in control_df for column in columns):",
                 '        raise ValueError("Batch macro requires a valid control field for each parameter")',
                 *(f"    {line}" for line in start),
-                "    for control_values in control_df[columns].itertuples(index=False, name=None):",
+                f"    {batch_loop}",
                 f"        bound_parameters = {{**{sub_cfg.parameters!r}, **dict(zip(parameters.values(), control_values))}}",
                 *(f"        {line}" for line in invoke),
                 *(f"    {line}" for line in end),

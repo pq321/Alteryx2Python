@@ -83,6 +83,62 @@ def _execute(tmp_path, monkeypatch, workflow, name, *, trace=True, delivery_prof
     return run
 
 
+@pytest.mark.parametrize("wired_field", ["result", "second"])
+def test_wired_action_destination_matches_designer_2025_1(tmp_path, monkeypatch, wired_field):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["x"], [[2], [5]])
+    result = builder.add_formula([("result", "Int64", "8", "100")])
+    second = builder.add_formula([("second", "Int64", "8", "200")])
+    builder.connect(source, result)
+    builder.connect(result, second)
+    builder.connect(second, builder.add_csv_output("result.csv"))
+    action_id = 90
+    wired, saved = (result, second) if wired_field == "result" else (second, result)
+    builder.connect(action_id, wired, source_anchor="Action", target_anchor="Action")
+    workflow = _app(builder, tmp_path, [("value", "NumericUpDown", 777)], [
+        ("value", f"{saved}/FormulaFields/FormulaField/@expression", "UpdateValue"),
+    ])
+    root = ET.fromstring(workflow.source_xml)
+    action = root.find(".//Actions/NoCondition/True/Action")
+    ET.SubElement(action, "ToolId", value=str(action_id))
+    action.find("Type").text = "UpdateValueFormula"
+    ET.SubElement(action, "Mode").text = "Expression"
+    ET.SubElement(action, "Expression").text = "[value]"
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), tmp_path / "wired.yxwz")
+    run = _execute(tmp_path, monkeypatch, workflow, f"wired_{wired_field}")
+    for case, answers, value in [("designer", {}, 777), ("override", {"value": 42}, 42)]:
+        final = run(case, answers)[str(second), "Output"]
+        assert final["x"].tolist() == [2, 5]
+        assert final["result"].tolist() == [value if wired_field == "result" else 100] * 2
+        assert final["second"].tolist() == [value if wired_field == "second" else 200] * 2
+
+
+def test_action_changes_one_select_field_type_and_schema(tmp_path, monkeypatch):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["id", "label"], [[12, "left"], [34, "right"]])
+    select = builder._node(
+        "Select",
+        '<OrderChanged value="True"/><SelectFields>'
+        '<SelectField field="id" type="V_WString" selected="True"/>'
+        '<SelectField field="label" selected="True"/></SelectFields>',
+        (250, 150),
+    )
+    builder.connect(source, select)
+    builder.connect(select, builder.add_csv_output("result.csv"))
+    workflow = _app(builder, tmp_path, [("id_type", "TextBox", "V_WString")], [
+        ("id_type", f"{select}/SelectFields/SelectField[@field='id']/@type", "UpdateValue"),
+    ])
+    run = _execute(tmp_path, monkeypatch, workflow, "select_type_action")
+    default = run("text", {})[str(select), "Output"]
+    changed = run("integer", {"id_type": "int16"})[str(select), "Output"]
+    assert default["id"].tolist() == ["12", "34"]
+    assert changed["id"].tolist() == [12, 34]
+    assert changed["label"].tolist() == ["left", "right"]
+    assert str(changed["id"].dtype) == "Int16"
+    assert default.attrs["alteryx_schema"][0] == {"name": "id", "type": "V_WString", "size": 65535}
+    assert changed.attrs["alteryx_schema"][0] == {"name": "id", "type": "Int16", "size": 2}
+
+
 @pytest.mark.parametrize("amp", [False, True])
 def test_actions_bind_datetime_filter_sample_and_blob_scalar_values(tmp_path, monkeypatch, amp):
     builder = WorkflowBuilder()

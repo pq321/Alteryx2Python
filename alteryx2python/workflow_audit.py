@@ -449,55 +449,124 @@ def _input_option_checks(config, family, selector):
         yield 'Excel selector', lambda: excel_selection_options(selector, {})
 
 
-def _io_findings(node, config):
-    from alteryx2python.file_capabilities import resolve_file_capability
-    from alteryx2python.tools.dynamicinput import read_list_options
+def _io_findings(workflow, node, config):
+    from alteryx2python.file_capabilities import inspect_file_capability
+    from alteryx2python.tools.dbfileoutput import (
+        _max_records, delimited_output_options, excel_output_selection, excel_skip_field_names,
+        validate_excel_output_options, validate_excel_output_sheet,
+    )
+    from alteryx2python.tools.dynamicinput import READ_LIST_ACTIONS
+    from alteryx2python.tools.table_files import validate_wildcard_pattern
 
     tool = node.tool_type
+    if tool in {'BlobInput', 'BlobOutput'}:
+        connected = any(edge.target_node_id == node.node_id and edge.target_anchor == 'Input'
+                        for edge in workflow.edges)
+        yield from _blob_findings(config, tool, connected)
+        return
     if tool not in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
         return
-    if tool == 'DynamicInput':
-        # A broken template can hide independent ReadList settings from the first error.
-        reference = {'mode': 'ReadList', 'read_list_type': 'Path', 'read_list_field': '__field__',
-                     'input_configuration': {'file': 'template.csv'}}
-        messages = set()
-        for probe in (config, {**reference, 'error_behaviour': config.get('error_behaviour')}):
-            try:
-                read_list_options(probe)
-            except (NotImplementedError, ValueError) as error:
-                if str(error) not in messages:
-                    messages.add(str(error))
-                    yield {**compiler_blocker(error, 'config_extract', category='io_format_or_connector'),
-                           'code': 'dynamic_input_configuration'}
-        template = config.get('input_configuration', {})
-        spec = resolve_file_capability(tool, config)
-        yield from _file_input_option_findings(template, spec, tool)
-        return
-    path = str(config.get('file') or '')
+    dynamic = tool == 'DynamicInput'
+    file_config = (config.get('input_configuration') or {}) if dynamic else config
+    path = str(file_config.get('file') or '')
+    if dynamic:
+        yield from _dynamic_list_findings(config, READ_LIST_ACTIONS)
     if not path:
         yield {'code': 'missing_file_configuration', 'detail': f'{tool} config requires file'}
-        return
     if path.casefold().startswith(('odbc:', 'oledb:', 'dcm:', 'oci:', 'aka:')):
         yield {'code': 'database_connection_binding'}
         return
-    spec = resolve_file_capability(tool, config)
-    if not spec.supported:
-        yield _static_finding(spec.reason_code, detail=spec.reason_detail, category='io_format_or_connector',
-                              stage='config_extract', value=spec.format_id or spec.suffix,
-                              field='Configuration/File/@FileFormat')
-        return
-    if tool == 'DbFileInput':
-        yield from _file_input_option_findings(config, spec, tool)
+    spec, problems = inspect_file_capability(tool, config)
+    for code, detail, field in problems:
+        if path or code != 'unsupported_file_format':
+            yield _io_finding(code, detail, 'Configuration/' + field)
+    if (dynamic and config.get('mode') == 'ReadList' and config.get('read_list_type') in READ_LIST_ACTIONS - {'Path'}
+            and spec.format_name == 'excel' and not spec.selector):
+        yield _io_finding('dynamic_input_configuration',
+                          'Dynamic Input workbook name actions require a saved worksheet selector', 'Configuration/File')
+    if spec.direction == 'input':
+        yield from _audit_option_checks(tool, _input_option_checks(file_config, spec.format_name, spec.selector or ''))
+        if tool == 'DbFileInput':
+            filename = PureWindowsPath(path.partition('|||')[0])
+            try:
+                validate_wildcard_pattern(filename)
+            except ValueError as error:
+                yield _io_finding('invalid_wildcard_input', str(error), 'Configuration/File')
+            else:
+                if '*' in filename.name or '?' in filename.name:
+                    yield _runtime_io_check('wildcard_input_matches',
+                                            'Check matched input files at runtime', 'Configuration/File')
+    else:
+        checks = [('File/@MaxRecords', lambda: _max_records(config))]
+        if spec.format_name == 'excel':
+            checks.extend([
+                ('File', lambda: validate_excel_output_sheet(excel_output_selection(spec.selector)[0])),
+                ('FormatSpecificOptions', lambda: validate_excel_output_options(config)),
+                ('FormatSpecificOptions/SkipFieldNames', lambda: excel_skip_field_names(config)),
+            ])
+        elif spec.format_name == 'csv':
+            checks.append(('FormatSpecificOptions/CodePage', lambda: codecs.lookup(delimited_output_options(config)[3])))
+        yield from _audit_option_checks(tool, checks)
 
 
-def _file_input_option_findings(config, spec, tool):
-    for field, check in _input_option_checks(config, spec.format_name, spec.selector or ''):
+def _io_finding(code, detail, field):
+    return _static_finding(code, detail=detail, field=field, category='io_format_or_connector', stage='config_extract')
+
+
+def _dynamic_list_findings(config, supported_actions):
+    mode, action = config.get('mode'), config.get('read_list_type')
+    if mode != 'ReadList' or action not in supported_actions:
+        yield _io_finding('dynamic_input_configuration',
+                          f'Dynamic Input requires a supported ReadList action, got {mode!r} / {action!r}',
+                          'Configuration/ReadList_Type')
+    if mode == 'ReadList':
+        if not config.get('read_list_field'):
+            yield _io_finding('dynamic_input_configuration', 'Dynamic Input requires a ReadList_Field',
+                              'Configuration/ReadList_Field')
+        behaviour = (config.get('error_behaviour') or 'Error').strip().lower()
+        if behaviour not in {'error', 'warning'}:
+            yield _io_finding('dynamic_input_configuration', f'Unsupported Dynamic Input ErrorBehaviour: {behaviour!r}',
+                              'Configuration/ErrorBehaviour')
+
+
+def _runtime_io_check(code, detail, field, **evidence):
+    return _static_finding(code, detail=detail, field=field, verification='runtime_required', **evidence)
+
+
+def _blob_findings(config, tool, connected):
+    from alteryx2python.tools.blobinput import blob_filename_options, blob_input_options
+
+    input_side = tool == 'BlobInput'
+    try:
+        mode, field = blob_filename_options(config, implicit_field=input_side)
+    except NotImplementedError as error:
+        yield _io_finding('unsupported_blob_filename_mode', str(error), 'Configuration/ModifyMethod')
+    else:
+        row_path = (not input_side or connected) and mode != 'none' and bool(mode or field)
+        if row_path and not field:
+            yield _io_finding('missing_blob_filename_field', f'{tool} filename mode requires a configured field',
+                              'Configuration/ModifyFilenameField')
+        if row_path and field:
+            yield _runtime_io_check('blob_row_path', f'Check {tool} paths derived from field {field!r}',
+                                    'Configuration/ModifyFilenameField', path_mode=mode or 'fallback',
+                                    path_field=field)
+        if not config.get('file_name') and not (row_path and mode in {'', 'path'}):
+            yield _io_finding('missing_blob_filename', f'{tool} requires a filename or a field replacing the entire path',
+                              'Configuration/FileName')
+    if input_side:
+        # Inspect the chunk settings independently if the filename modifier is invalid.
+        chunk_config = {**config, 'modify_method': 'none'}
+        yield from _audit_option_checks(tool, [('Configuration/BlobChunkSize', lambda: blob_input_options(chunk_config))])
+    elif not config.get('blob_field'):
+        yield _io_finding('missing_blob_field', 'Blob Output requires a blob field', 'Configuration/BlobField')
+
+
+def _audit_option_checks(tool, checks):
+    for field, check in checks:
         try:
             check()
         except (LookupError, NotImplementedError, ValueError) as error:
-            yield {**compiler_blocker(error, 'config_extract', category='io_format_or_connector'),
-                   'code': 'unsupported_format_option_value', 'field': field,
-                   'detail': f'{tool} {field}: {error}'}
+            yield _io_finding('unsupported_format_option_value', f'{tool} {field}: {error}', field)
 
 
 def _python_tool_issues(workflow, node, config):
@@ -570,7 +639,7 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
             yield {'code': 'side_effect_delivery'}
         if app and tool == 'DynamicInput':
             yield {'code': 'app_dynamic_input_preflight'}
-        yield from _io_findings(node, config)
+        yield from _io_findings(workflow, node, config)
     if tool == 'DateTime':
         try:
             datetime_tool_format(config.get('format', ''))
@@ -583,6 +652,8 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
                               field='Configuration/Simple/Operator', mode='Simple')
     if contracts and tool not in {'Email', 'PortfolioComposerRender'}:
         for issue in node_contract_issues(node, engine, contracts):
+            if delivery_scan and tool in {'BlobInput', 'BlobOutput'} and (issue.get('field') or '').endswith('/ModifyMethod'):
+                continue  # The execution normalizer accepts native aliases.
             if delivery_scan and tool in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
                 # Direction, format and options are checked by the compiler's providers.
                 field = issue.get('field') or ''
@@ -753,6 +824,37 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
                         child_answers = None
                     else:
                         child_answers = decoded.answers
+                        if (decoded.macro_settings.get('BatchMacroGroupBy') and
+                                (child_root := ET.fromstring(child.source_xml)).find(
+                                    './Properties/RuntimeProperties/BatchMacro'
+                                ) is not None):
+                            from alteryx2python.tools.macro_engine import parse_batch_group_by
+                            from alteryx2python.runtime.app_config import question_manifest
+
+                            controls = [question.name for question in question_manifest(child_root)
+                                        if question.kind == 'ControlParam']
+                            incoming = [edge.target_anchor for edge in workflow.edges
+                                        if edge.target_node_id == node.node_id]
+                            control_anchor = config.get('control_anchor') or (
+                                controls[0] if len(controls) == 1 and 'Control' not in incoming else 'Control'
+                            )
+                            input_names = [
+                                child_root.findtext(f".//Node[@ToolID='{tool.node_id}']/Properties/Configuration/Name")
+                                or 'Input'
+                                for tool in child.nodes if tool.tool_type == 'MacroInput'
+                            ]
+                            try:
+                                parse_batch_group_by(
+                                    decoded.macro_settings['BatchMacroGroupBy'], input_names, incoming, control_anchor,
+                                )
+                            except ValueError as error:
+                                yield {**call_site, **_static_finding(
+                                    'unsupported_batch_group_by',
+                                    detail=f'Batch macro {path.name} at node #{node.node_id} has unsupported '
+                                           f'BatchMacroGroupBy bindings: {error}',
+                                    field='Configuration/Value[@name="BatchMacroGroupBy"]',
+                                    category='macro_lowering', stage='macro_resolve',
+                                )}
                     exposed = messages_exposed or feeds_control_log(node, by_id, workflow.edges)
                     child_effects = set()
                     findings = list(_inventory(child, engine, contracts, (*call_path, node.node_id), (*parents, path),
@@ -776,7 +878,13 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
         elif metadata is None or metadata.execution_profile == 'unavailable':
             plugin = node.metadata.get('plugin_name') or node.tool_type
             subject = f'{node.tool_type} ({plugin})' if plugin != node.tool_type else node.tool_type
-            yield {**location, **_static_finding('unsupported_tool', plugin_id=plugin, detail=f'Unsupported tool: {subject}')}
+            if node.tool_type in {'SharePointListOutput', 'SharePointListInput'}:
+                yield {**location, **_static_finding(
+                    'external_connector_required', plugin_id=plugin, category='io_format_or_connector',
+                    stage='config_extract', detail=f'{node.tool_type} requires a configured SharePoint connector',
+                )}
+            else:
+                yield {**location, **_static_finding('unsupported_tool', plugin_id=plugin, detail=f'Unsupported tool: {subject}')}
 
     if workflow.source_xml:
         root = ET.fromstring(workflow.source_xml)
@@ -928,19 +1036,40 @@ def _canonical_python_compile_workflow(workflow):
 
 
 def _file_path_evidence(workflow, prepared, input_bindings, staged):
+    from alteryx2python.tools.blobinput import blob_filename_options
+
     def paths(graph):
+        connected = {edge.target_node_id for edge in graph.edges if edge.target_anchor == 'Input'}
         for node in graph.nodes:
-            if node.tool_type not in {'DbFileInput', 'DbFileOutput', 'DynamicInput'}:
+            tool = node.tool_type
+            if tool not in {'DbFileInput', 'DbFileOutput', 'DynamicInput', 'BlobInput', 'BlobOutput'}:
                 continue
             config = node.config.get('normalized', node.config)
-            if node.tool_type == 'DynamicInput':
+            if tool in {'BlobInput', 'BlobOutput'}:
+                try:
+                    mode, field = blob_filename_options(config, implicit_field=tool == 'BlobInput')
+                except NotImplementedError:
+                    mode, field = None, None
+                if node.node_id not in connected:
+                    mode, field = 'none', ''
+                yield node.node_id, (tool, config.get('file_name'), mode, field)
+                continue
+            if tool == 'DynamicInput':
                 config = config.get('input_configuration') or {}
-            yield node.node_id, (node.tool_type, config.get('file'))
+            yield node.node_id, (tool, config.get('file'), None, None)
 
     effective = dict(paths(prepared)) if prepared else {}
     evidence = []
-    for node_id, (tool_type, saved) in paths(workflow):
-        path = effective.get(node_id, (None, None))[1]
+    original_configs = {node.node_id: node.config.get('normalized', node.config) for node in workflow.nodes}
+    for node_id, (tool_type, saved, _, _) in paths(workflow):
+        _, path, mode, field = effective.get(node_id, (None, None, None, None))
+        extra = {}
+        original = original_configs[node_id]
+        if tool_type == 'DynamicInput':
+            original = original.get('input_configuration') or {}
+        replaced_xls = '_saved_biff97_file' in original
+        if replaced_xls:
+            saved = original['_saved_biff97_file']
         if node_id in input_bindings:
             binding = str(input_bindings[node_id])
             _, separator, selector = str(path or '').partition('|||')
@@ -948,10 +1077,19 @@ def _file_path_evidence(workflow, prepared, input_bindings, staged):
             origin = 'staged_preflight' if node_id in staged else 'input_binding'
         elif node_id not in effective:
             origin = 'unavailable'
+        elif replaced_xls:
+            origin = 'biff97_xlsx_replacement'
+        elif tool_type in {'BlobInput', 'BlobOutput'} and field and mode != 'none':
+            extra.update(path_mode=mode or 'fallback', path_field=field)
+            if mode not in {'path', ''}:
+                extra['path_template'] = path
+            elif not mode:
+                extra['fallback_path'] = path
+            path, origin = None, 'row_field'
         else:
             origin = 'prepared' if path != saved else 'saved'
         evidence.append({'node_id': node_id, 'tool_type': tool_type, 'saved_path': saved,
-                         'effective_path': path, 'effective_origin': origin})
+                         'effective_path': path, 'effective_origin': origin, **extra})
     return evidence
 
 

@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 
 
 _SCAN_MACRO_ROOTS = ContextVar("scan_macro_roots", default=None)
+_EXPLICIT_MACRO_ROOTS = ContextVar("explicit_macro_roots", default=())
 _LOCAL_MACRO_SOURCES = ContextVar("local_macro_sources", default=None)
 MACRO_SUFFIXES = frozenset({".yxmc", ".yxmcbatch"})
 
@@ -43,6 +44,15 @@ def portfolio_macro_roots(roots):
         yield
     finally:
         _SCAN_MACRO_ROOTS.reset(token)
+
+
+@contextmanager
+def explicit_macro_roots(roots):
+    token = _EXPLICIT_MACRO_ROOTS.set(tuple(roots))
+    try:
+        yield
+    finally:
+        _EXPLICIT_MACRO_ROOTS.reset(token)
 
 
 def _installed_macro_roots():
@@ -95,9 +105,8 @@ def resolve_macro_path(raw, base, embedded=(), *, bindings=None):
         directory, stage_source, staged, original_dirs = local
         base = original_dirs.get(Path(base), base)
     path = Path(raw.replace("\\", "/"))
-    if roots is not None and (
-        path.suffix.lower() not in MACRO_SUFFIXES or (PureWindowsPath(raw).drive and not path.is_absolute())
-    ):
+    windows = PureWindowsPath(raw)
+    if roots is not None and path.suffix.lower() not in MACRO_SUFFIXES:
         return None
 
     def locate(candidate):
@@ -120,9 +129,16 @@ def resolve_macro_path(raw, base, embedded=(), *, bindings=None):
                 return staged[selected]
             return selected
 
-    direct = locate(path if path.is_absolute() else Path(base) / path)
-    if direct is not None or path.is_absolute():
+    foreign_absolute = bool(windows.drive and not path.is_absolute())
+    direct = None if foreign_absolute else locate(path if path.is_absolute() else Path(base) / path)
+    if direct is not None:
         return direct
+    if path.is_absolute() or foreign_absolute:
+        matches = tuple(dict.fromkeys(match for root in _EXPLICIT_MACRO_ROOTS.get()
+                                     if (match := locate(root / windows.name)) is not None))
+        if len(matches) > 1:
+            raise MacroResolutionError(raw, matches)
+        return matches[0] if matches else None
     if roots is None:
         return next((match for root in _installed_macro_roots() if (match := locate(root / path)) is not None), None)
     matches = tuple(dict.fromkeys(

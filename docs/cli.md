@@ -70,12 +70,26 @@ packages. It extracts workflow and Macro definitions to temporary directories.
 The audit compiles the default configuration in memory without executing the
 workflow, reading table data, opening Designer or connecting to databases.
 Use repeatable `--macro-root` options to resolve shared Macro definitions.
+For an unavailable absolute Macro reference, place its actual definition in an
+explicit macro root using the saved filename. Multiple matching definitions
+require a unique match. SharePoint output requires a separate connector.
+For BIFF97 (`FileFormat="8"`), Python migration uses the corresponding `.xlsx`
+file and preserves the worksheet selector. Place a converted input workbook
+at that path before execution.
 Use `--delivery-profile {html-draft-v1,html-smtp-v1,xlsx-table-v1}` to validate
 the intended delivery configuration. The scan never sends email or writes
 workflow outputs. Omitting the profile leaves a delivery-policy finding;
 implementation blockers are reported independently. Resume with the same
-profile (or omit it again). Scans from before profile tracking can resume
-with the default profile.
+profile (or omit it again). Use `--rescan` for older checkpoints without
+compatibility metadata.
+
+The inventory reports independent configuration errors even when package
+generation stops early. For example, it can report an incompatible Excel
+extension, unsupported SQL and an invalid AppendMap on the same output.
+`blocker-summary.md` lists checks that require execution separately.
+`local-details.json` identifies their tools and includes saved and effective
+file paths. Row-derived Blob paths include the driving field. The actual
+wildcard matches and file contents are established during execution.
 
 Use `--resume` with the same inputs, scan version, options and output directory
 to continue from completed analyses. Use `--rescan` after updating the scanner

@@ -1,8 +1,10 @@
+import csv
 import json
 from pathlib import Path
 import runpy
 import subprocess
 import sys
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pandas as pd
@@ -19,6 +21,7 @@ from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import run_workflow_graph
 from alteryx2python.runtime.scheduling import SchedulingConflictError
 from alteryx2python.tools.unavailable import ToolUnavailableError
+from alteryx2python.workflow_audit import collect_workflow_inventory
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 from test_sink_macro_effects import compile_run, macro_call, macro_input, node, render, write_macro
@@ -165,13 +168,76 @@ def test_archive_resolves_exact_path_without_indexing_external_names(tmp_path, a
     assert list(pd.read_csv(replay).itertuples(index=False, name=None)) == expected
 
 
-def test_unknown_batch_grouping_blocks_both_paths_with_call_site(tmp_path):
-    caller, _, _ = _batch_caller(tmp_path, grouping="unverified_binding")
+@pytest.mark.parametrize("case", ["grouped", "ungrouped", "repeated", "null", "empty"])
+def test_batch_group_matches_designer_in_phase_one_and_package(tmp_path, case):
+    fixtures = Path(__file__).parent / "fixtures" / "real_workflows" / "batch_group"
+    native = ET.parse(fixtures / "BatchGroupMatched.yxmd")
+    macro = native.find("./Nodes/Node[@ToolID='3']")
+    child_name = "Marker.yxmcbatch" if case == "ungrouped" else "Marker.yxmc"
+    if case == "ungrouped":
+        macro.find("EngineSettings").set("Macro", child_name)
+        config = macro.find("./Properties/Configuration")
+        config.remove(config.find("Value[@name='BatchMacroGroupBy']"))
+    elif case in {"repeated", "null", "empty"}:
+        control_values = {
+            "repeated": ("West", "East", "West"), "null": ("East", None, "West"), "empty": (),
+        }[case]
+        control = native.find("./Nodes/Node[@ToolID='2']/Properties/Configuration")
+        control.find("NumRows").set("value", str(len(control_values)))
+        rows = control.find("Data")
+        rows.clear()
+        for value in control_values:
+            ET.SubElement(ET.SubElement(rows, "r"), "c").text = value
+        if case == "null":
+            data_rows = native.findall("./Nodes/Node[@ToolID='1']/Properties/Configuration/Data/r")
+            for row, value in zip(data_rows, ("East", None, "East")):
+                row[1].text = value
+    workflow_file = tmp_path / "caller.yxmd"
+    native.write(workflow_file, encoding="utf-8", xml_declaration=True)
+    (tmp_path / child_name).write_bytes((fixtures / "Marker.yxmc").read_bytes())
+    workflow = XmlWorkflowParser().parse(workflow_file)
+
+    issues, _ = collect_workflow_inventory(workflow)
+    assert not {"unsupported_batch_group_by", "unreadable_macro"} & {item["code"] for item in issues}
+    phase_one = tmp_path / "phase_one.py"
+    phase_one.write_text(PythonGenerator().generate(workflow), encoding="utf-8")
+    # Both conversion paths use the embedded macro, independent of the original source file.
+    (tmp_path / child_name).unlink()
+    runpy.run_path(str(phase_one))["run_workflow"]({"use_workflow_output_paths": True})
+    phase_one_result = tmp_path / "result.csv"
+
+    package = tmp_path / "package"
+    ModularPackageGenerator().generate(read_phase_one(phase_one)).write(package)
+    output_dir = tmp_path / "generated"
+    completed = subprocess.run(
+        [sys.executable, "-I", str(package / "cli.py"), "--output-dir", str(output_dir)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+    with (fixtures / f"designer-{case}.csv").open(newline="", encoding="utf-8-sig") as file:
+        expected = list(csv.reader(file))
+    for result in (phase_one_result, output_dir / "result.csv"):
+        with result.open(newline="", encoding="utf-8-sig") as file:
+            assert list(csv.reader(file)) == expected
+
+
+@pytest.mark.parametrize("grouping", [
+    "unverified_binding",
+    "Input=value",  # Designer requires a grouped Control anchor.
+    "Control=offset_value\nUnknown=value",
+    "Control=offset_value\nControl=value",
+])
+def test_unknown_batch_grouping_blocks_both_paths_with_call_site(tmp_path, grouping):
+    caller, _, _ = _batch_caller(tmp_path, grouping=grouping)
     workflow = XmlWorkflowParser().parse(caller)
     for run, failure in ((lambda: run_workflow_graph(workflow, WorkflowContext()), ToolUnavailableError),
                          (lambda: ModularPackageGenerator().generate(workflow), UnsupportedLowering)):
         with pytest.raises(failure, match=r"Offset\.yxmcbatch at node #3.*BatchMacroGroupBy"):
             run()
+    issues, _ = collect_workflow_inventory(workflow)
+    finding, = [item for item in issues if item["code"] == "unsupported_batch_group_by" and item["active"]]
+    assert finding["node_id"] == "3"
 
 
 def test_macro_resolution_prefers_exact_relative_owner_and_rejects_ambiguous_fallback(tmp_path):

@@ -305,6 +305,9 @@ class SourceLinker:
                                   'alteryx2python.expressions.errors', 'alteryx2python.comparison.schema_diff',
                                   'alteryx2python.workflow_logging', 'alteryx2python.yxdb_file',
                                   'alteryx2python.yxdb_writer')) and not (
+                                      module == 'alteryx2python.file_capabilities'
+                                      and function.__name__ == 'xlsx_replacement_reference'
+                                  ) and not (
                                       module == 'alteryx2python.generator.native_io'
                                       and function.__name__ in {'csv_text_fields', 'effective_table_binding', 'read_json_table', 'read_xml_table', 'target_read_blob_rows'}
                                   ) and not (

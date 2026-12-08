@@ -352,6 +352,8 @@ def _slot(node, dest, positions):
         or tool in {"Join", "JoinMultiple"} and path == ("SelectConfiguration", "Configuration", "SelectFields")
     ):
         return ("select_fields",), "select"
+    if tool == "Select" and path == ("SelectFields", "SelectField") and attr == "type":
+        return ("select_fields", positions[-1], "dtype"), "option"
     if tool == "Unique" and path == ("UniqueFields",) and dest.write_to == "subtree":
         return ("unique_fields",), "field_list"
     if first == "SummarizeFields" and tool == "Summarize" and path == (first,):
@@ -500,6 +502,12 @@ def lower_action_bindings(root, analysis, workflow, answers, dynamic_names):
                 for other_id, _, other_kind in native_targets
             ):
                 raise UnsupportedLowering("Text Input whole Data and cell Actions require separate destinations")
+            if path[0] == "select_fields" and any(
+                other_id == dest.target_id and other_path[0] == "select_fields"
+                and (len(path) == 1) != (len(other_path) == 1)
+                for other_id, other_path, _ in native_targets
+            ):
+                raise UnsupportedLowering("Select whole field list and individual field Actions cannot be combined")
             key = dest.target_id, path, kind
             native_targets.setdefault(key, dest.path)
             old = element.get(dest.attribute, "") if dest.attribute else element.text or ""

@@ -467,6 +467,7 @@ def test_dbfileoutput_parser_normalizes_file_and_options():
 def test_macroinput_parser_uses_embedded_textinput_config():
     result = parse_macroinput_config(
         {
+            "Name": {"text": "Trades"},
             "TextInput": {
                 "Configuration": {
                     "NumRows": {"attributes": {"value": "1"}},
@@ -478,6 +479,7 @@ def test_macroinput_parser_uses_embedded_textinput_config():
     )
 
     assert result.normalized_config == {
+        "name": "Trades",
         "fields": ["Account ID"],
         "rows": [["2081220001"]],
         "num_rows": 1,

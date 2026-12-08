@@ -7,7 +7,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import OPAQUE_TYPES, TEMPORAL_TYPES, coerce_field, field_contract
+from alteryx2python.tools.field_contracts import DEFAULT_SIZES, OPAQUE_TYPES, TEMPORAL_TYPES, coerce_field, field_contract
 
 
 SUPPORTED_TYPE_MAP = {
@@ -28,6 +28,14 @@ SUPPORTED_TYPE_MAP = {
     "float64": "float64",
     "bool": "boolean",
 }
+
+_TYPE_NAMES = {name.casefold(): name for name in DEFAULT_SIZES}
+
+
+def normalize_select_type(dtype):
+    if dtype and dtype not in {"string", "int64", "bool"}:
+        return _TYPE_NAMES.get(dtype.casefold(), dtype)
+    return dtype
 
 
 def _validate_inputs(inputs: dict[str, pd.DataFrame]) -> pd.DataFrame:
@@ -94,7 +102,7 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
         else {
             "source": field["source"],
             "rename": field.get("rename", field["source"]),
-            "dtype": field.get("dtype"),
+            "dtype": normalize_select_type(field.get("dtype")),
             "selected": field.get("selected", True),
             "size": field.get("size"),
             "forced": field.get("forced", False),

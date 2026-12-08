@@ -3,7 +3,7 @@
   "milestone": "M3.2",
   "gate_status": "closed",
   "python_target_extensions": {
-    "21": {"input": "explicit .flat descriptor or embedded FlatFileXML", "output": "unsupported"},
+    "21": {"input": "explicit .flat descriptor or inline/referenced FlatFileXML layout", "output": "unsupported"},
     "8": {"input": "read-only BIFF97 via xlrd with allow_legacy_xls", "output": "unsupported"},
     "56": {"output": ".xlsm required, including resolved runtime bindings"},
     "excel_output": {

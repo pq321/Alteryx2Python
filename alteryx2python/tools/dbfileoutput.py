@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.comparison.schema_diff import snapshot_schema
-from alteryx2python.file_capabilities import option_has_content, resolve_file_capability
+from alteryx2python.file_capabilities import option_has_content, resolve_file_capability, xlsx_replacement_reference
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.dbfileinput import _ExcelError, _normalize_excel_mixed_columns
@@ -80,7 +80,7 @@ def prepare_output_frame(frame, max_records, suppress_blank):
     return None if suppress_blank and output.empty else output
 
 
-def multi_file_partitions(frame, template, field, mode, keep_field, expected_suffix, *, excel):
+def multi_file_partitions(frame, template, field, mode, keep_field, expected_suffix, *, excel, migrate_biff97=False):
     """Build first-seen partitions and validate their references before writing."""
     if field not in frame.columns:
         raise ValueError(f"MultiFile destination field {field!r} is missing")
@@ -95,11 +95,12 @@ def multi_file_partitions(frame, template, field, mode, keep_field, expected_suf
             path = PureWindowsPath(base)
             name, selector = str(path.with_name(path.stem + value + path.suffix)), saved_sheet
         else:
-            name, selector = _split_alteryx_file_reference(value.strip())
+            reference = xlsx_replacement_reference(value.strip()) if migrate_biff97 else value.strip()
+            name, selector = _split_alteryx_file_reference(reference)
             if selector is None:
                 selector = saved_sheet
         suffix = PureWindowsPath(name).suffix.casefold()
-        if (excel and suffix != expected_suffix) or (not excel and suffix not in {".csv", ".txt", ".tsv", ".data", ".eml"}):
+        if (excel and suffix != expected_suffix) or (not excel and suffix not in {".csv", ".txt", ".tsv", ".data", ".eml", ".xml"}):
             raise ValueError(f"MultiFile destination extension {suffix!r} does not match {expected_suffix}")
         if selector and not excel:
             raise ValueError("MultiFile worksheet or range selector requires Excel")
@@ -1038,20 +1039,13 @@ def validate_excel_output_sheet(sheet):
         raise NotImplementedError("Excel output requires a single worksheet name")
 
 
-def xlsx_output_options(config, selector):
-    sheet, _ = excel_output_selection(selector)
-    validate_excel_output_sheet(sheet)
+def validate_excel_output_options(config):
     options = config.get("format_specific_options") or {}
-    excel_output_mode(config)
     defaults = {
         "PreserveFormat": {"", "false", "0", "true", "1"},
         "UNCLocal": {"", "false", "0"},
         "SuppressBlankFile": {"", "false", "0"},
     }
-    sql = [name for name in ("PreSQL", "PostSQL") if option_has_content(options.get(name))]
-    if sql:
-        raise NotImplementedError(f"Excel output does not support nonempty {' / '.join(sql)}")
-    excel_append_map(config)
     ignored_metadata = {"OutputOption", "HeaderRow", "SkipFieldNames", "SuppressBlankFile", "MipSensitivity", "MipTenantId",
                         "AppendMap", "PreSQL", "PostSQL", "attributes", "text"}
     unsupported = [
@@ -1060,11 +1054,27 @@ def xlsx_output_options(config, selector):
     ]
     if unsupported:
         raise NotImplementedError("Unsupported Excel output options: " + ", ".join(sorted(unsupported)))
-    header = _format_option(config, "HeaderRow", "True").lower() == "true"
+
+
+def excel_skip_field_names(config):
     skip = _format_option(config, "SkipFieldNames", "False").strip().lower()
     if skip not in {"", "false", "0", "true", "1"}:
         raise ValueError(f"Invalid Excel SkipFieldNames setting: {skip!r}")
-    return sheet, header and skip not in {"true", "1"}
+    return skip in {"true", "1"}
+
+
+def xlsx_output_options(config, selector):
+    sheet, _ = excel_output_selection(selector)
+    validate_excel_output_sheet(sheet)
+    options = config.get("format_specific_options") or {}
+    excel_output_mode(config)
+    sql = [name for name in ("PreSQL", "PostSQL") if option_has_content(options.get(name))]
+    if sql:
+        raise NotImplementedError(f"Excel output does not support nonempty {' / '.join(sql)}")
+    excel_append_map(config)
+    validate_excel_output_options(config)
+    header = _format_option(config, "HeaderRow", "True").lower() == "true"
+    return sheet, header and not excel_skip_field_names(config)
 
 
 def dbfileoutput_tool(
@@ -1094,7 +1104,7 @@ def dbfileoutput_tool(
     if config.get("multi_file"):
         partitions = list(multi_file_partitions(
             output_frame, file_value, config["multi_file_field"], config["multi_file_type"].casefold(),
-            config["keep_file_field"], spec.suffix, excel=kind == "excel",
+            config["keep_file_field"], spec.suffix, excel=kind == "excel", migrate_biff97="_saved_biff97_file" in config,
         ))
         destinations = [_resolve_path(name, base or config.get("base_dir")) for name, _, _ in partitions]
         validate_multi_file_paths(destinations)

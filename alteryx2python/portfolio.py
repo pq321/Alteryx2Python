@@ -31,7 +31,8 @@ from .diagnostics import (
     workflow_identity, workflow_label,
 )
 from .generator.macro_sources import (
-    MACRO_SUFFIXES, MacroResolutionError, fingerprint_macro_sources, local_macro_sources, portfolio_macro_roots,
+    MACRO_SUFFIXES, MacroResolutionError, explicit_macro_roots, fingerprint_macro_sources, local_macro_sources,
+    portfolio_macro_roots,
 )
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
@@ -466,7 +467,9 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
             except Exception as inventory_error:
                 blocker = compiler_blocker(inventory_error, "inventory", workflow=workflow)
                 inventory = [{**blocker, "code": "audit_failed", "detail": blocker["message"], "active": True}]
-            findings = [item for item in inventory if item["active"]]
+            active = [item for item in inventory if item["active"]]
+            row["runtime_checks"] = [item for item in active if item.get("verification") == "runtime_required"]
+            findings = [item for item in active if item.get("verification") != "runtime_required"]
             _project_macro_patterns(row.get("patterns", {}), inventory)
             attach_blocker_xml(findings, data, source=workflow.source_file)
             row["findings"].extend(findings)
@@ -494,7 +497,9 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
         return {**_error(source, "audit_failed", error, members, stage="inventory"), "patterns": patterns}
 
     _project_macro_patterns(patterns, audit["inventory"])
-    findings = [{**item, "origin": "inventory"} for item in audit["inventory"] if item["active"]]
+    runtime_checks = [item for item in audit["inventory"] if item["active"] and item.get("verification") == "runtime_required"]
+    findings = [{**item, "origin": "inventory"} for item in audit["inventory"]
+                if item["active"] and item.get("verification") != "runtime_required"]
     saved_findings = [{**item, "origin": "inventory"} for item in audit["inventory"] if item.get("saved_only")]
     inventory_status = "partial" if any(item["code"] in {"audit_failed", "contract_audit_unavailable"}
                                        for item in findings) else "complete"
@@ -525,7 +530,7 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
             "saved_findings": saved_findings, "compilation": {key: value for key, value in phase_two.items()
                                                             if key != "issues"},
             "inventory_status": inventory_status, "native_evidence": "not_evaluated",
-            "file_paths": audit["file_paths"],
+            "file_paths": audit["file_paths"], "runtime_checks": runtime_checks,
             "patterns": patterns, "blockers": deduplicate_blockers(candidates), "missing_macros": missing_macro_references(findings),
             "_identity": (path.name.casefold(), hashlib.sha256(data).hexdigest(), dependencies, wave)
             if dependencies is not None else None}
@@ -819,6 +824,9 @@ def _portfolio_summary(rows, source_count):
         "inventory": dict(sorted(Counter(row.get("inventory_status", "unavailable") for row in scanned).items())),
         "native_evidence": dict(sorted(Counter(row.get("native_evidence", "not_evaluated") for row in scanned).items())),
     }
+    summary["runtime_checks"] = dict(sorted(Counter(
+        item["code"] for row in scanned for item in row.get("runtime_checks", ())
+    ).items()))
     summary["blocker_summary"] = blocker_summary(unique)
     summary["pattern_inventory"] = _pattern_inventory(unique)
     macro_counts = Counter(reference for row in unique for reference in row.get("missing_macros", ()))
@@ -826,10 +834,11 @@ def _portfolio_summary(rows, source_count):
     return unique, summary
 
 
-def _scan_with_limit(scan, args, max_xml_bytes):
+def _scan_with_limit(scan, args, max_xml_bytes, macro_roots=()):
     token = _SCAN_XML_BYTES.set(max_xml_bytes)
     try:
-        return redact_report_values(scan(*args))
+        with explicit_macro_roots(macro_roots):
+            return redact_report_values(scan(*args))
     finally:
         _SCAN_XML_BYTES.reset(token)
 
@@ -965,9 +974,10 @@ def _run_portfolio_scan(inputs, jobs, macro_roots, output_dir, resume, rescan, v
                     if cache is not None or job[0] in cached_paths:
                         future = executor.submit(_scan_with_limit, _scan_cached,
                                                  (job, macro_roots, cache, cached_paths.get(job[0]), delivery_profile),
-                                                 max_xml_bytes)
+                                                 max_xml_bytes, macro_roots)
                     else:
-                        future = executor.submit(_scan_with_limit, _scan, (job, macro_roots, delivery_profile), max_xml_bytes)
+                        future = executor.submit(_scan_with_limit, _scan, (job, macro_roots, delivery_profile),
+                                                 max_xml_bytes, macro_roots)
                     futures[future] = str(job[0])
                 for index, future in enumerate(as_completed(futures), 1):
                     record(futures[future], future.result())
@@ -1013,6 +1023,9 @@ def _write_summary_markdown(path, summary):
 
 def _write_live_summary(output, summary):
     blocker_lines = ["# Portfolio blocker summary", "", *blocker_summary_markdown(summary["blocker_summary"])]
+    if checks := summary.get("runtime_checks"):
+        blocker_lines.extend(["", "## Checks requiring execution", "", "| Check | Tool occurrences |", "| --- | ---: |"])
+        blocker_lines.extend(f"| {markdown_cell(code)} | {count} |" for code, count in checks.items())
     if summary["missing_macros"]:
         blocker_lines.extend(["", "## Missing macros", "", "| Reference | Workflows |", "| --- | ---: |"])
         blocker_lines.extend(f"| {markdown_cell(name)} | {count} |" for name, count in summary["missing_macros"].items())

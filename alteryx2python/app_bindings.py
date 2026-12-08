@@ -343,7 +343,8 @@ def resolve_action_destination(source, action, *, connections=None, nodes=None):
     explicit = {tool for tool in (dest.target_id, declared) if tool and tool != "-1"}
     if len(explicit) > 1:
         raise ValueError(f"Conflicting Action destination for #{action_id}: {path}")
-    def checked(tool_id):
+
+    def checked(tool_id, *, require_attribute=False):
         candidate = replace(dest, target_id=tool_id)
         if dest.element_path[-1] == "SelectFields" and tool_id in nodes:
             tool = _tool_type(nodes[tool_id])
@@ -354,17 +355,29 @@ def resolve_action_destination(source, action, *, connections=None, nodes=None):
                 if config is not None and config.find("SelectFields") is None:
                     candidate = replace(candidate, element_path=("SelectConfiguration", "Configuration", "SelectFields"),
                                         index=(None, None, dest.index[0]))
-        candidate.targets(root, nodes=nodes)
+        targets = candidate.targets(root, nodes=nodes)
+        if require_attribute and candidate.attribute and any(candidate.attribute not in target.attrib for target in targets):
+            raise ValueError(f"Action destination not found: {candidate.path}")
         return candidate
 
     if explicit:
         tool_id = next(iter(explicit))
-        # Installed macros can retain obsolete node IDs after an editor rewrite.
-        if tool_id not in nodes and len(wired) == 1 and not declared:
-            return checked(next(iter(wired)))
-        if wired and wired != {tool_id}:
-            raise ValueError(f"Conflicting Action destination for #{action_id}: {path}, wired to {sorted(wired)}")
-        return checked(tool_id)
+        if not wired or wired == {tool_id}:
+            return checked(tool_id)
+        if len(wired) == 1 and not declared:
+            wire_id, = wired
+            # Designer 2025.1 uses the single wire for equivalent Formula slots.
+            # Installed macros can also retain obsolete IDs after an editor rewrite.
+            if tool_id not in nodes:
+                return checked(wire_id)
+            if wire_id in nodes and _tool_type(nodes[tool_id]) == _tool_type(nodes[wire_id]):
+                try:
+                    checked(tool_id, require_attribute=True)
+                    return checked(wire_id, require_attribute=True)
+                except ValueError as exc:
+                    raise ValueError(f"Conflicting Action destination for #{action_id}: {path}, "
+                                     f"wired to {wire_id}; {exc}") from exc
+        raise ValueError(f"Conflicting Action destination for #{action_id}: {path}, wired to {sorted(wired)}")
     compatible = []
     for tool_id in sorted(wired):
         try:
@@ -566,6 +579,7 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
     actions = walk(root.find("./Properties/RuntimeProperties/Actions"))
     layout = frozenset(node_id for node_id, node in nodes.items() if _tool_type(node) in LAYOUT - {"MacroInput", "MacroOutput"})
     scoped, scalar_destinations, tokens = {}, {}, {}
+    unused_aliases = set()
     for node_id, node in nodes.items():
         config = node.find("Properties/Configuration")
         if config is None or node_id in action_ids or node_id in by_id or node_id in layout:
@@ -584,9 +598,11 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
                 dest = ActionDestination(node_id, (scalar_tag,), (None,), "attribute", "value")
                 scalar_destinations[dest] = predicate
         for alias, name in aliases:
-            used.add(name)
             if alias not in refs and alias not in direct_tokens and alias.removeprefix("Question.") not in direct_tokens:
+                if alias and tool in {"Formula", "Filter"}:
+                    unused_aliases.add((node_id, alias, name))
                 continue
+            used.add(name)
             bindings = scoped.setdefault(node_id, {})
             if alias in bindings and bindings[alias] != name:
                 blockers.append(f"Wireless Question conflicts on {tool} tool #{node_id}: {alias}")
@@ -602,11 +618,15 @@ def analyze_app_interface(workflow) -> AppInterfaceAnalysis:
     events = frozenset(_token_names(_xml_values(event_xml)) & names if event_xml is not None else ())
     used.update(events)
     bound.update(events)
-    used.update(by_id[edge.source_id] for edge in links if edge.source_id in by_id and
+    question_links = tuple(edge for edge in links if edge.source_id in by_id and not (
+        edge.wireless and edge.target_anchor in {"Question", "Q"}
+        and (edge.target_id, edge.alias, by_id[edge.source_id]) in unused_aliases
+    ))
+    used.update(by_id[edge.source_id] for edge in question_links if
                 edge.target_anchor in {"Action", "Condition", "Question", "Q"} and edge.target_id not in by_id)
     choices = tuple(edge for edge in links if edge.target_id in by_id and edge.source_id not in by_id and edge.source_id in nodes)
     action_connections = tuple(edge for edge in links if edge.target_id in action_ids or edge.source_id in action_ids)
-    data_questions = tuple(edge for edge in links if edge.source_id in by_id and edge.target_id in nodes
+    data_questions = tuple(edge for edge in question_links if edge.target_id in nodes
                            and edge.target_id not in by_id and edge.target_id not in action_ids
                            and edge.target_anchor in {"Question", "Q"})
     return AppInterfaceAnalysis(questions, actions, layout, choices, action_connections, data_questions, scoped, scalar_destinations, tokens, events,

@@ -1340,7 +1340,7 @@ def render_io_utils_py(
         read_branches.append(
             f'{keyword} fmt == "flat":\n'
             f'    df = {flat_reader}(path, layout_xml=entry.get("flat_layout_xml", ""),\n'
-            '        encoding=entry.get("encoding"), nrows=nrows, skiprows=skiprows)'
+            '        layout_base_dir=input_dir, encoding=entry.get("encoding"), nrows=nrows, skiprows=skiprows)'
         )
     if has_excel_in:
         keyword = "elif" if read_branches else "if"
@@ -1376,7 +1376,7 @@ def render_io_utils_py(
     sections.append(
         textwrap.dedent(
             '''
-            def _read_input_file(path, entry):
+            def _read_input_file(path, entry, input_dir):
                 fmt = entry.get("format", "csv")
                 has_header = bool(entry.get("has_header", True))
                 header = 0 if has_header else None
@@ -1425,15 +1425,15 @@ def render_io_utils_py(
                 t0 = time.perf_counter()
                 entry = config["inputs"][key]
                 path = resolve_input_path(config, entry)
+                input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
                 try:
                     df = __READ_FILES__(
-                        path, _read_input_file, entry=entry,
+                        path, _read_input_file, entry=entry, input_dir=input_dir,
                         name_mode=entry.get("filename_mode", "none"),
                         recursive=entry.get("search_subdirs", False),
                         directory_order=entry.get("directory_order", False),
                     )
                 except FileNotFoundError as exc:
-                    input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
                     relative = Path(entry["path"])
                     if (not relative.anchor and len(relative.parts) > 1
                             and Path(relative.parts[0]) == Path(input_dir.name)
@@ -1655,7 +1655,7 @@ def render_io_utils_py(
                 for name, selector, rows in {partitions}(
                     frame, entry["multi_file_template"], entry["multi_file_field"],
                     entry["multi_file_mode"], entry["keep_file_field"], entry.get("expected_suffix", ".csv"),
-                    excel=excel,
+                    excel=excel, migrate_biff97=entry.get("migrate_biff97", False),
                 ):
                     target = {{**entry, "path": name}}
                     if excel:

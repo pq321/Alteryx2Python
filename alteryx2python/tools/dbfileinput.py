@@ -78,8 +78,10 @@ def _record_limit(config: dict[str, Any]) -> int | None:
 
 
 def _import_line(config: dict[str, Any]) -> int:
-    raw = _option(config, "ImportLine", "1")
-    return int(raw or "1")
+    options = config.get("format_specific_options")
+    if isinstance(options, dict) and options.get("ImportLine") == {}:
+        return 1
+    return int(_option(config, "ImportLine", "1") or "1")
 
 
 def _header_row(config: dict[str, Any]) -> bool:
@@ -677,7 +679,7 @@ def read_input_files(path, reader, *, name_mode="none", recursive=False, directo
     return stack_union_rows(frames, columns)
 
 
-def _read_input_file(path, spec, config, *, text_fields=False):
+def _read_input_file(path, spec, config, *, text_fields=False, layout_base_dir=None):
     from alteryx2python.tools.table_files import read_structured_file
 
     kind, selector = spec.format_name, spec.selector
@@ -701,7 +703,7 @@ def _read_input_file(path, spec, config, *, text_fields=False):
     if kind == "excel":
         return _read_excel(path, selector, config, allow_legacy_xls=spec.subtype == "xls97")
     if kind == "flat":
-        return read_flat_ascii(path, **flat_input_options(config, spec))
+        return read_flat_ascii(path, layout_base_dir=layout_base_dir, **flat_input_options(config, spec))
     if kind == "xml":
         from alteryx2python.generator.native_io import read_xml_table
 
@@ -722,12 +724,17 @@ def dbfileinput_tool(
 ) -> dict[str, pd.DataFrame]:
     if inputs:
         raise ValueError("DbFileInput does not accept input anchors")
+    from alteryx2python.file_capabilities import restore_biff97_input
+
+    runtime = context.runtime_config or {}
+    legacy = allow_legacy_xls or runtime.get("allow_legacy_xls")
+    if legacy:
+        config = restore_biff97_input(config)
     file_value = str(config.get("file", ""))
     if not file_value:
         raise ValueError("DbFileInput config requires file")
 
     raw_path, selector = _split_alteryx_file_reference(file_value)
-    runtime = context.runtime_config or {}
     input_dir = runtime.get("input_dir")
     path = (Path(input_dir) / raw_path).resolve() if input_dir else _resolve_path(raw_path, config.get("base_dir"))
     if binding := runtime.get("input_node_paths", {}).get(config.get("node_id")):
@@ -736,7 +743,7 @@ def dbfileinput_tool(
         path = Path(aliases.get(str(path), path))
     reference = str(path) + (f"|||{selector}" if selector else "")
     spec = resolve_file_capability("DbFileInput", config, file=reference,
-                                  allow_legacy_xls=True if allow_legacy_xls or runtime.get("allow_legacy_xls") else None)
+                                  allow_legacy_xls=True if legacy else None)
     if not spec.supported:
         raise NotImplementedError(spec.reason_detail)
 
@@ -745,6 +752,7 @@ def dbfileinput_tool(
         path, _read_input_file, name_mode=name_mode, recursive=recursive,
         spec=spec, config=config,
         text_fields=any(char in path.name for char in "*?"),
+        layout_base_dir=input_dir or config.get("base_dir") or ".",
     )
 
     outputs = {"Output": output}

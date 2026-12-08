@@ -75,6 +75,7 @@ class LoopMacroSpec:
     control_param: str | None = None
     control_parameters: tuple[str, ...] = ()
     control_anchor: str | None = None
+    grouped: bool = False
     output_mode: str = "AllSame"
     output_columns: dict[str, list[str]] = field(default_factory=dict)
     iteration_input: str | None = None
@@ -756,13 +757,26 @@ class _IROptimizer:
             if batch_el is not None or iter_el is not None:
                 kind = "batch" if batch_el is not None else "iterative"
                 control_names = tuple(q.name for q in question_manifest(root) if q.kind == "ControlParam")
+                group_by = {}
+                control_anchor = _norm_cfg(parent).get("control_anchor")
                 if batch_el is not None and decoded.macro_settings.get("BatchMacroGroupBy"):
-                    raise UnsupportedLowering(
-                        f"Batch macro {path.name} at node #{parent.node_id} has unsupported BatchMacroGroupBy "
-                        "bindings. Group-to-input partitioning requires verified native behavior."
+                    from alteryx2python.tools.macro_engine import parse_batch_group_by
+
+                    incoming = [edge.target_anchor for edge in self.workflow.edges if edge.target_node_id == parent.node_id]
+                    control_anchor = control_anchor or (
+                        control_names[0] if len(control_names) == 1 and "Control" not in incoming else "Control"
                     )
+                    try:
+                        group_by = parse_batch_group_by(
+                            decoded.macro_settings["BatchMacroGroupBy"], input_names, incoming, control_anchor,
+                        )
+                    except ValueError as error:
+                        raise UnsupportedLowering(
+                            f"Batch macro {path.name} at node #{parent.node_id} has unsupported "
+                            f"BatchMacroGroupBy bindings: {error}"
+                        ) from error
                 static_answers = caller_answers
-                cache_sig = f"{path}::{kind}::{sorted(static_answers.items())}"
+                cache_sig = f"{path}::{kind}::{bool(group_by)}::{sorted(static_answers.items())}"
                 if cache_sig not in loop_key_by_path:
                     macro_key = allocate_key(path.stem)
                     if kind == "batch":
@@ -808,7 +822,8 @@ class _IROptimizer:
                             parameter_expressions=opt_child.parameter_expressions,
                             control_param=control_names[0] if len(control_names) == 1 else None,
                             control_parameters=control_names,
-                            control_anchor=_norm_cfg(parent).get("control_anchor"),
+                            control_anchor=control_anchor,
+                            grouped=bool(group_by),
                             output_mode=output_mode,
                             output_columns=output_columns,
                             effect_summary=effects,
@@ -854,6 +869,8 @@ class _IROptimizer:
                 parent.metadata["loop_macro_key"] = macro_key
                 parent.metadata["macro_call_answers"] = caller_answers
                 parent.metadata["macro_control_fields"] = decoded.control_fields
+                if group_by:
+                    parent.metadata["macro_group_by"] = group_by
                 if "control_field" in _norm_cfg(parent) and len(control_names) == 1:
                     parent.metadata["macro_control_fields"][control_names[0]] = _norm_cfg(parent)["control_field"]
                 parent.output_anchors = [AnchorIR(name, "output") for name in self.loop_macros[macro_key].output_anchors]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from importlib.util import find_spec
 from pathlib import PureWindowsPath
 import re
@@ -69,8 +70,50 @@ def option_has_content(option):
     return bool(str(option).strip()) if option is not None else False
 
 
+def xlsx_replacement_reference(reference):
+    """Point an XLS reference at an XLSX sibling while keeping the sheet selector."""
+    path, separator, selector = str(reference).partition("|||")
+    path = re.sub(r"\.xls\*?$", ".xlsx", path, flags=re.IGNORECASE)
+    return path + separator + selector
+
+
+def use_xlsx_for_biff97(tool, config):
+    """Apply the Python migration policy to a normalized file tool configuration."""
+    if tool == "DynamicInput":
+        template = config.get("input_configuration") or {}
+        if config.get("allow_legacy_xls"):
+            return config
+        replacement = use_xlsx_for_biff97("DbFileInput", template)
+        return {**config, "input_configuration": replacement} if replacement is not template else config
+    if tool not in {"DbFileInput", "DbFileOutput"} or config.get("allow_legacy_xls"):
+        return config
+    attributes = config.get("file_attributes") or {}
+    if str(attributes.get("FileFormat") or "").strip() != "8":
+        return config
+    saved = config.get("file") or ""
+    return {**config, "file": xlsx_replacement_reference(saved), "_saved_biff97_file": saved,
+            "file_attributes": {**attributes, "FileFormat": "25"}}
+
+
+def restore_biff97_input(config):
+    if "_saved_biff97_file" not in config:
+        return config
+    config = dict(config)
+    config["file"] = config.pop("_saved_biff97_file")
+    config["file_attributes"] = {**config["file_attributes"], "FileFormat": "8"}
+    return config
+
+
 def resolve_file_capability(tool, config=None, *, file=None, parameterized=False, allow_legacy_xls=None):
-    """Resolve a tool name and normalized config (or a NodeIR) to one preflight result."""
+    """Resolve the format and return the first error for compiler and runtime callers."""
+    spec, _ = inspect_file_capability(tool, config, file=file, parameterized=parameterized,
+                                      allow_legacy_xls=allow_legacy_xls, first_only=True)
+    return spec
+
+
+def inspect_file_capability(tool, config=None, *, file=None, parameterized=False, allow_legacy_xls=None,
+                            first_only=False):
+    """Return the format and its independently diagnosable configuration errors."""
     if not isinstance(tool, str):
         config = tool.config
         tool = tool.tool_type
@@ -102,64 +145,85 @@ def resolve_file_capability(tool, config=None, *, file=None, parameterized=False
     parameterized = parameterized or any(config.get(key) for key in ("_file_parameter", "_input_path_parameter", "_output_path_parameter"))
     # A saved token is not a literal destination. Phase 1 validates again after substitution.
     parameterized = parameterized or bool(re.search(r"%(?:User|Question|Engine|Global)\.[^%]+%", raw, re.I))
-    reason = detail = None
+    mode = str(config.get("multi_file_type") or "").casefold()
+    row_path = direction == "output" and config.get("multi_file") and mode == "path"
+    errors = _file_capability_errors(tool, config, direction, format_id, family, subtype,
+                                     suffix, expected, selector, options,
+                                     parameterized or row_path, allow_legacy_xls)
+    if first_only:
+        first = next(errors, None)
+        problems = (first,) if first is not None else ()
+    else:
+        problems = tuple(errors)
+    reason, detail, _ = problems[0] if problems else (None, None, None)
+    effective_suffix = expected if (parameterized or row_path) and family in {"excel", "yxdb"} else suffix or expected
+    spec = FileCapabilitySpec(direction, format_id, family, subtype, effective_suffix,
+                              selector or None, options, not problems, reason, detail)
+    return spec, problems
+
+
+def _file_capability_errors(tool, config, direction, format_id, family, subtype, suffix, expected,
+                            selector, options, parameterized, allow_legacy_xls):
     if not family:
-        reason, detail = "unsupported_file_format", f"Unsupported {tool} FileFormat: {code or suffix}"
-    elif subtype in {"xls95", "xls97"}:
+        yield "unsupported_file_format", f"Unsupported {tool} FileFormat: {format_id or suffix}", "File/@FileFormat"
+        return
+    if subtype in {"xls95", "xls97"}:
         if direction == "output" or subtype == "xls95" or not allow_legacy_xls:
-            reason, detail = "legacy_xls", "Legacy .xls is blocked by default; convert to .xlsx or opt in to BIFF97 input (allow_legacy_xls). .xls writes are unsupported."
+            yield ("legacy_xls", "Legacy .xls is blocked by default; convert to .xlsx or opt in to BIFF97 input (allow_legacy_xls). .xls writes are unsupported.",
+                   "File/@FileFormat")
         elif find_spec("xlrd") is None:
-            reason, detail = "missing_xlrd", "BIFF97 .xls input requires the optional xlrd dependency"
+            yield "missing_xlrd", "BIFF97 .xls input requires the optional xlrd dependency", "File/@FileFormat"
     elif direction == "output" and family in {"flat", "xml"}:
-        reason, detail = f"{family}_output", f"Alteryx FileFormat {format_id} does not support {family.upper()} output"
-    if not reason and direction == "output" and config.get("multi_file"):
+        yield f"{family}_output", f"Alteryx FileFormat {format_id} does not support {family.upper()} output", "File/@FileFormat"
+        return
+    if direction == "output" and config.get("multi_file"):
         mode = str(config.get("multi_file_type", "")).casefold()
         if mode not in {"path", "suffix"} or family not in {"csv", "excel"}:
-            reason = "unsupported_multi_file_output"
-            detail = f"Unsupported MultiFile mode/format: {mode}/{format_id}"
-        elif not config.get("multi_file_field"):
-            reason, detail = "missing_multi_file_field", "MultiFile output requires a destination field"
-        elif mode == "path":
-            parameterized = True
-    if not reason and tool == "DynamicInput" and family not in {"csv", "excel", "flat", "yxdb"}:
-        reason, detail = "unsupported_dynamic_format", f"Dynamic Input template format is unsupported: {suffix or code}"
-    if not reason and selector and family in {"yxdb", "flat"}:
-        reason, detail = "invalid_file_selector", f"{family.upper()} {direction} does not support a sheet or range selector"
-    if not reason and not parameterized:
+            yield "unsupported_multi_file_output", f"Unsupported MultiFile mode/format: {mode}/{format_id}", "MultiFileType"
+        if not config.get("multi_file_field"):
+            yield "missing_multi_file_field", "MultiFile output requires a destination field", "MultiFileField"
+    if tool == "DynamicInput" and family not in {"csv", "excel", "flat", "yxdb"}:
+        yield "unsupported_dynamic_format", f"Dynamic Input template format is unsupported: {suffix or format_id}", "File/@FileFormat"
+    if selector and family in {"yxdb", "flat"}:
+        yield "invalid_file_selector", f"{family.upper()} {direction} does not support a sheet or range selector", "File"
+    if not parameterized:
         matching_suffix = _CODES_BY_SUFFIX.get(suffix) == format_id
-        if (family in {"excel", "yxdb"} and suffix != expected) or (
+        matching_mask = direction == "input" and any(char in suffix for char in "*?") and fnmatchcase(expected, suffix)
+        explicit_text_output = direction == "output" and format_id == "0" and suffix == ".xml"
+        if (family in {"excel", "yxdb"} and suffix != expected and not matching_mask) or (
             family not in {"excel", "flat", "yxdb"} and suffix in SUFFIX_FORMATS and not matching_suffix
+            and not explicit_text_output
         ):
-            reason, detail = "file_extension_mismatch", f"{tool} FileFormat {format_id} ({subtype}) requires a {expected} {('destination' if direction == 'output' else 'source')}"
-    if not reason and family == "flat" and suffix != ".flat" and not option_has_content(options.get("FlatFileXML")):
-        reason, detail = "missing_flat_layout", "Flat ASCII input requires a .flat descriptor or embedded FlatFileXML layout"
-    if not reason and family == "flat" and option_has_content(options.get("FlatFileXML")):
+            role = "destination" if direction == "output" else "source"
+            yield "file_extension_mismatch", f"{tool} FileFormat {format_id} ({subtype}) requires a {expected} {role}", "File"
+    if family == "flat" and suffix != ".flat" and not option_has_content(options.get("FlatFileXML")):
+        yield "missing_flat_layout", "Flat ASCII input requires a .flat descriptor or a FlatFileXML layout", "FlatFileXML"
+    if family == "flat" and option_has_content(options.get("FlatFileXML")):
         from xml.etree.ElementTree import ParseError
 
-        from alteryx2python.tools.flat_ascii import flat_layout_xml, parse_flat_layout
+        from alteryx2python.tools.flat_ascii import flat_layout_reference, flat_layout_xml, parse_flat_layout
 
         try:
-            parse_flat_layout(flat_layout_xml(options["FlatFileXML"]))
+            xml = flat_layout_xml(options["FlatFileXML"])
+            if not flat_layout_reference(xml):
+                parse_flat_layout(xml)
         except (ValueError, ParseError, NotImplementedError) as exc:
-            reason, detail = "invalid_flat_layout", f"Invalid embedded Flat ASCII layout: {exc}"
-    if not reason and family == "excel" and direction == "output":
+            yield "invalid_flat_layout", f"Invalid Flat ASCII layout: {exc}", "FlatFileXML"
+    if family == "excel" and direction == "output":
         sql = [name for name in ("PreSQL", "PostSQL") if option_has_content(options.get(name))]
         if sql:
-            reason, detail = "unsupported_excel_sql", f"Excel output does not support nonempty {' / '.join(sql)}"
-        else:
-            from alteryx2python.tools.dbfileoutput import excel_append_map, excel_output_mode
+            yield "unsupported_excel_sql", f"Excel output does not support nonempty {' / '.join(sql)}", "FormatSpecificOptions"
 
-            try:
-                mode = excel_output_mode(config)
-            except NotImplementedError as exc:
-                reason, detail = "unsupported_excel_output_mode", str(exc)
-            else:
-                try:
-                    mapping, _ = excel_append_map(config)
-                    if mapping and mode not in {"append", "delete_and_append"}:
-                        raise ValueError("Excel AppendMap requires Append or Delete output mode")
-                except ValueError as exc:
-                    reason, detail = "unsupported_excel_append_map", str(exc)
-    effective_suffix = expected if parameterized and family in {"excel", "yxdb"} else suffix or expected
-    return FileCapabilitySpec(direction, format_id, family, subtype, effective_suffix,
-                              selector or None, options, not reason, reason, detail)
+        from alteryx2python.tools.dbfileoutput import excel_append_map, excel_output_mode
+
+        mode = None
+        try:
+            mode = excel_output_mode(config)
+        except NotImplementedError as exc:
+            yield "unsupported_excel_output_mode", str(exc), "FormatSpecificOptions/OutputOption"
+        try:
+            mapping, _ = excel_append_map(config)
+            if mapping and mode is not None and mode not in {"append", "delete_and_append"}:
+                raise ValueError("Excel AppendMap requires Append or Delete output mode")
+        except ValueError as exc:
+            yield "unsupported_excel_append_map", str(exc), "FormatSpecificOptions/AppendMap"

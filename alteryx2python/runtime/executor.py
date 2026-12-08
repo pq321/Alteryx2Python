@@ -311,6 +311,9 @@ def _run_workflow_graph(
         runtime = context.runtime_config or {}
         if node.tool_type.startswith("Macro_"):
             config["connected_output_anchors"] = node.metadata["connected_output_anchors"]
+            config["connected_input_anchors"] = [
+                edge.target_anchor for edge in incoming_edges.get(node_id, ())
+            ]
         logical_file = None
         if runtime.get("redirect_sinks") and node.tool_type in {"DbFileInput", "DbFileOutput"}:
             from pathlib import Path

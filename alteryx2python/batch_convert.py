@@ -25,7 +25,7 @@ from .diagnostics import (
     additional_blockers, attach_blocker_xml, blocker_summary, blocker_summary_markdown, compiler_blocker,
     markdown_cell, missing_macro_references, workflow_identity, workflow_label,
 )
-from .generator.macro_sources import collect_macro_sources, local_macro_sources, portfolio_macro_roots
+from .generator.macro_sources import collect_macro_sources, explicit_macro_roots, local_macro_sources, portfolio_macro_roots
 from .generator.package_compiler import ModularPackageGenerator
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
@@ -429,7 +429,7 @@ def batch_convert(
                     emitted.extend(relative_files)
                     return written
 
-                with local_macro_sources(work_dir / "macros", stage_remote_source):
+                with local_macro_sources(work_dir / "macros", stage_remote_source), explicit_macro_roots(resolved_macro_roots):
                     for path, members, destination, roots in sorted(tasks, key=lambda task: len(task[2].parts)):
                         records.append(_compile_one(
                             path, source=source, members=members, destination=destination, macro_roots=roots,

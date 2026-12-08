@@ -108,6 +108,8 @@ def _bind_scoped_config(value, aliases, *, is_expression=False):
 def bind_workflow_variables(workflow, overrides=None, *, preserve_formula_user_literals=False,
                             preserve_scoped_questions=False, analysis=None):
     from alteryx2python.app_bindings import analyze_app_interface
+    from alteryx2python.file_capabilities import use_xlsx_for_biff97
+    from alteryx2python.tools.blobinput import blob_filename_options
 
     result = deepcopy(workflow)
     values = workflow_variables(result, overrides)
@@ -119,6 +121,7 @@ def bind_workflow_variables(workflow, overrides=None, *, preserve_formula_user_l
         conflict = next((message for message in analysis.blockers if message.startswith("Wireless Question")), None)
         if conflict:
             raise ValueError(conflict)
+    connected = {edge.target_node_id for edge in result.edges if edge.target_anchor == "Input"}
     for node in result.nodes:
         aliases = scopes.get(node.node_id, {})
         local = dict(values)
@@ -136,6 +139,23 @@ def bind_workflow_variables(workflow, overrides=None, *, preserve_formula_user_l
                 local[alias] = values[source]
         if renamed and not preserve_scoped_questions:
             node.config = _bind_scoped_config(node.config, renamed)
+        normalized = node.config.get("normalized", node.config)
+        replacement = use_xlsx_for_biff97(node.tool_type, normalized)
+        if replacement is not normalized:
+            if "normalized" in node.config:
+                node.config["normalized"] = replacement
+            else:
+                node.config = replacement
+        if node.tool_type in {"BlobInput", "BlobOutput"} and node.node_id in connected:
+            normalized = node.config.get("normalized", node.config)
+            try:
+                mode, field = blob_filename_options(normalized, implicit_field=node.tool_type == "BlobInput")
+            except NotImplementedError:
+                mode, field = None, None
+            if mode == "path" and field:
+                normalized["file_name"] = ""
+                node.config.pop("FileName", None)
+                node.config.get("raw", {}).pop("FileName", None)
         node.config = resolve_variable_tokens(
             node.config, local,
             preserve_quoted_user=preserve_formula_user_literals and node.tool_type == "Formula",

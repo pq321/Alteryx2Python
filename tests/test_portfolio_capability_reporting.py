@@ -206,6 +206,30 @@ def test_question_with_unsupported_consumer_is_not_reported_as_unused(tmp_path):
     assert not {"unbound_question", "unused_question"} & {item["code"] for item in row["findings"]}
 
 
+def test_unused_named_wire_to_formula_is_not_a_consumer_blocker(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["key"], [[1]])
+    formula = builder.add_formula([("result", "Int64", "8", "[key] + 1")])
+    builder.connect(source, formula)
+    builder.connect(formula, builder.add_csv_output("out.csv"))
+    builder.nodes_xml.append(
+        '<Node ToolID="90"><GuiSettings Plugin="AlteryxGuiToolkit.TextBox.TextBox"/>'
+        '<Properties><Configuration/></Properties></Node>',
+    )
+    xml = builder.render().replace("</Connections>", f"""
+        <Connection name="#1" Wireless="True"><Origin ToolID="90" Connection="Question"/>
+        <Destination ToolID="{formula}" Connection="Question"/></Connection>
+        </Connections>
+    """).replace("<Questions />", """
+        <Questions><Question><Type>TextBox</Type><ToolId value="90"/><Name>scope</Name>
+        <Default>unused</Default></Question></Questions>
+    """)
+    row, = scan_portfolio([_save(tmp_path, "unused_wire.yxwz", xml)], jobs=1)[0]
+    assert not row["blockers"]
+    unused, = [item for item in row["findings"] if item["code"] == "unused_question"]
+    assert unused["node_id"] == "90"
+
+
 def test_sink_only_macro_nested_effect_and_supported_file_options(tmp_path):
     sink = WorkflowBuilder()
     source = sink._node(

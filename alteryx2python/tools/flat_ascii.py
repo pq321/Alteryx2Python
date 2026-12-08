@@ -41,8 +41,7 @@ def _flat_bool(value):
     raise ValueError(f"Invalid Flat ASCII boolean: {value!r}")
 
 
-def parse_flat_layout(xml):
-    """Parse external designer layout XML or an embedded FlatFileXML wrapper."""
+def _flat_layout_root(xml):
     root = ET.fromstring(xml)
     for element in root.iter():
         element.tag = element.tag.rsplit("}", 1)[-1].casefold()
@@ -55,9 +54,21 @@ def parse_flat_layout(xml):
         if nested is not None:
             root = nested
         elif not len(root) and (root.text or "").strip():
-            return parse_flat_layout(root.text.strip())
+            return _flat_layout_root(root.text.strip())
     if root.tag not in {"flatfile", "flatfilexml"} or root.get("version", "1") != "1":
         raise ValueError("Flat ASCII requires a version 1 flatfile layout")
+    return root
+
+
+def flat_layout_reference(xml):
+    """Return the external layout path stored by the Designer layout wizard."""
+    root = _flat_layout_root(xml)
+    return root.get("external", "").strip() if root.tag == "flatfile" else ""
+
+
+def parse_flat_layout(xml):
+    """Parse a concrete layout descriptor or an embedded FlatFileXML wrapper."""
+    root = _flat_layout_root(xml)
     settings = dict(root.attrib)
     file_node = root.find("file")
     if file_node is not None:
@@ -160,17 +171,20 @@ def _flat_rows(records, payload, width, fields, *, short, long, trim, encoding, 
         yield row
 
 
-def read_flat_ascii(path, *, layout_xml="", encoding=None, nrows=None, skiprows=0):
-    """Read a .flat descriptor or explicit inline layout and its data payload."""
+def read_flat_ascii(path, *, layout_xml="", layout_base_dir=None, encoding=None, nrows=None, skiprows=0):
+    """Read fixed-width records with an inline or external Designer layout."""
     path = Path(path)
-    external = not layout_xml
-    if external:
-        if not path.is_file():
-            raise FileNotFoundError(f"Flat ASCII descriptor not found: {path}")
-        layout_xml = path.read_bytes()
+    descriptor = path if not layout_xml else None
+    reference = flat_layout_reference(layout_xml) if layout_xml else ""
+    if reference:
+        descriptor = Path(layout_base_dir or path.parent) / reference.replace("\\", "/")
+    if descriptor is not None:
+        if not descriptor.is_file():
+            raise FileNotFoundError(f"Flat ASCII descriptor not found: {descriptor}")
+        layout_xml = descriptor.read_bytes()
     settings, eol, byte_width, fields = parse_flat_layout(layout_xml)
     payload = path
-    if external or path.suffix.casefold() == ".flat":
+    if not reference and (descriptor is not None or path.suffix.casefold() == ".flat"):
         if not settings.get("path"):
             raise ValueError("Flat ASCII descriptor must specify its data payload path")
         payload = path.parent / settings["path"].replace("\\", "/")

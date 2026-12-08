@@ -38,12 +38,17 @@ def excel_calendar_format(code):
     return "y" in tokens or "d" in tokens or ("m" in tokens and not any(mark in tokens for mark in "hs:"))
 
 
+def validate_wildcard_pattern(path):
+    directories = path.parts[1:-1] if path.anchor else path.parts[:-1]
+    if any("*" in directory or "?" in directory for directory in directories):
+        raise ValueError(f"Wildcards must be in the input filename: {path}")
+
+
 def wildcard_files(path, recursive=False, *, directory_order=False):
     """Expand a filename pattern using deterministic filename and path order."""
+    validate_wildcard_pattern(path)
     if not any(char in path.name for char in "*?"):
         return [path]
-    if any(char in str(path.parent) for char in "*?"):
-        raise ValueError(f"Wildcards must be in the input filename: {path}")
     matches = path.parent.rglob(path.name) if recursive else path.parent.glob(path.name)
     files = [item for item in matches if item.is_file()]
     if directory_order:

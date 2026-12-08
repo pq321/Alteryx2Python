@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from alteryx2python.file_capabilities import option_text
+from alteryx2python.file_capabilities import option_has_content, option_text
 from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list, attributes, child
 
 
@@ -58,6 +58,8 @@ def parse_email_config(raw_config):
     body_mode = option_text(raw_config.get("BodyMode")).casefold()
     if not native and not body_mode and not _bool(raw_config, "IsHTML") and "BodyIsField" not in raw_config:
         flags["body_is_field"] = not _bool(raw_config, "PlainBody")
+    inactive_mip = {name for name in ("MipSensitivity", "MipTenantId")
+                    if not option_has_content(raw_config.get(name))}
     return ToolParserResult(normalized_config={
         **values, **flags,
         "enabled": _bool(raw_config, "Enabled", True),
@@ -72,5 +74,5 @@ def parse_email_config(raw_config):
         "smtp_username_env": option_text(raw_config.get("SMTPUsernameEnv") or raw_config.get("UsernameEnv"), "SMTP_USERNAME"),
         "smtp_password_env": option_text(raw_config.get("SMTPPasswordEnv") or raw_config.get("PasswordEnv"), "SMTP_PASSWORD"),
         "dcm": "Connection" in raw_config,
-        "unsupported_options": sorted(set(raw_config) - supported),
+        "unsupported_options": sorted(set(raw_config) - supported - inactive_mip),
     })

@@ -37,7 +37,7 @@ _COMPILER_STAGES = {
 }
 _STATIC_CATEGORIES = {
     "ambiguous_macro": ("macro_resolve", "missing_macro"),
-    "inferred_scheduling_conflict": ("ir_optimize", "source_workflow_issue"),
+    "inferred_scheduling_conflict": ("ir_optimize", "graph_scheduling"),
     "external_path_binding": ("config_extract", "external_path_binding"),
     "app_configuration_failed": ("app_prepare", "app_action_or_question"),
     "unsupported_action_mode": ("app_prepare", "app_action_or_question"),
@@ -515,6 +515,10 @@ def _redact_inline_credentials(text, *, attribute=False):
         return match[0]
 
     text = _redact_json_credentials(text) if '"' in text and ":" in text else text
+    if "&" in text and ":" in text:
+        decoded = re.sub(_XML_DOUBLE_QUOTE, '"', text)
+        if decoded != text and (redacted := _redact_json_credentials(decoded)) != decoded:
+            text = redacted.replace('"', "&quot;")
     text = _SECRET_HEADER.sub(lambda match: match["prefix"] + _REDACTED, text)
     text = _URL_USERINFO.sub(lambda match: match["protocol"] + _REDACTED + "@", text)
     return _SECRET_FLAG.sub(assignment, _SECRET_ASSIGNMENT.sub(assignment, text))

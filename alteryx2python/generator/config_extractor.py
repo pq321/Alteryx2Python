@@ -747,6 +747,8 @@ def extract_config(
                                  multi_file_mode=cfg["multi_file_type"].casefold(),
                                  keep_file_field=cfg["keep_file_field"],
                                  multi_file_template=file_val)
+                if "_saved_biff97_file" in cfg:
+                    out_entry["migrate_biff97"] = True
             if suppress_blank_output(cfg):
                 out_entry["suppress_blank_file"] = True
             if limit is not None:

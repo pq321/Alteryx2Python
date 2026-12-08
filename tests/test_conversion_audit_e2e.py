@@ -14,6 +14,90 @@ def _scan(directory, builder, *, name="workflow.yxmd"):
     return row, output
 
 
+def test_scan_reports_independent_errors_on_the_same_excel_output(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["id"], [[1]])
+    sink = builder._node("DbFileOutput", """
+        <File FileFormat="56">output.xlsx|||Data</File>
+        <FormatSpecificOptions>
+          <OutputOption>unrecognized</OutputOption>
+          <PreSQL>SELECT 1</PreSQL>
+          <AppendMap mode="unrecognized"/>
+          <UNCLocal>True</UNCLocal>
+          <SkipFieldNames>invalid</SkipFieldNames>
+          <MipSensitivity />
+        </FormatSpecificOptions>
+    """, (200, 0))
+    builder.connect(source, sink)
+
+    row, output = _scan(tmp_path, builder)
+    assert row["compilation"]["status"] == "blocked"
+    assert row["inventory_status"] == "complete"
+    issues = {item["code"]: item for item in row["findings"] if item["origin"] == "inventory"}
+    assert {
+        "file_extension_mismatch", "unsupported_excel_sql", "unsupported_excel_output_mode",
+        "unsupported_excel_append_map",
+    } <= issues.keys()
+    assert issues["unsupported_excel_append_map"]["node_id"] == str(sink)
+    assert not any("MipSensitivity" in str(item.get("field")) for item in issues.values())
+    details = (output / "blocker-details.md").read_text(encoding="utf-8")
+    assert "AppendMap" in details and "PreSQL" in details
+    assert "UNCLocal" in details and "SkipFieldNames" in details
+
+
+def test_scan_reports_wildcard_and_row_bound_blob_evidence(tmp_path):
+    builder = WorkflowBuilder()
+    wildcard = builder._node("DbFileInput", '<File FileFormat="0">incoming/*.csv</File>', (80, 0))
+    invalid = builder._node("DbFileInput", '<File FileFormat="0">team-*/input.csv</File>', (80, 100))
+    builder.connect(wildcard, builder.add_csv_output("wildcard.csv"))
+    builder.connect(invalid, builder.add_csv_output("invalid.csv"))
+    source = builder.add_text_input(["FullName"], [["actual.bin"]])
+    blob = builder._node("BlobInput", """
+        <FileName>saved-but-replaced.bin</FileName>
+        <ModifyMethod>ReplacePath</ModifyMethod><ModifyFilename_Field>FullName</ModifyFilename_Field>
+    """, (180, 0))
+    builder.connect(source, blob)
+
+    row, output = _scan(tmp_path, builder)
+    assert any(item["code"] == "invalid_wildcard_input" and item["node_id"] == str(invalid)
+               for item in row["blockers"])
+    runtime_checks = {(item["node_id"], item["code"]) for item in row["runtime_checks"]}
+    assert runtime_checks == {(str(wildcard), "wildcard_input_matches"), (str(blob), "blob_row_path")}
+    assert not runtime_checks.intersection((item.get("node_id"), item["code"]) for item in row["blockers"])
+    evidence, = [item for item in row["file_paths"] if item["node_id"] == str(blob)]
+    assert evidence["effective_origin"] == "row_field"
+    assert evidence["effective_path"] is None
+    assert evidence["path_field"] == "FullName"
+    assert evidence["saved_path"] == "saved-but-replaced.bin"
+    assert "Checks requiring execution" in (output / "blocker-summary.md").read_text(encoding="utf-8")
+
+
+def test_scan_checks_dynamic_input_fields_even_with_a_database_template(tmp_path):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["path"], [["unused.csv"]])
+    dynamic = builder._node("DynamicInput", """
+        <InputConfiguration><Configuration><File>odbc:synthetic</File></Configuration></InputConfiguration>
+        <Mode>ReadList</Mode><ReadList_Type>Path</ReadList_Type><ErrorBehaviour>invalid</ErrorBehaviour>
+    """, (180, 0))
+    builder.connect(source, dynamic)
+    builder.connect(dynamic, builder.add_csv_output("output.csv"))
+    row, _ = _scan(tmp_path, builder)
+    issues = [item for item in row["findings"] if item.get("node_id") == str(dynamic)]
+    assert any(item["code"] == "database_connection_binding" for item in issues)
+    assert {"Configuration/ReadList_Field", "Configuration/ErrorBehaviour"} <= {
+        item.get("field") for item in issues if item["code"] == "dynamic_input_configuration"
+    }
+
+
+def test_empty_email_mip_metadata_is_inert():
+    from alteryx2python.parser.tool_parsers.email_parser import parse_email_config
+
+    empty = parse_email_config({"MipSensitivity": {}, "MipTenantId": {"attributes": {"value": ""}}})
+    active = parse_email_config({"MipSensitivity": {"text": "sample-label"}})
+    assert empty.normalized_config["unsupported_options"] == []
+    assert active.normalized_config["unsupported_options"] == ["MipSensitivity"]
+
+
 def test_python_audit_checks_actual_calls_after_missing_output(tmp_path):
     builder = WorkflowBuilder()
     source = builder.add_text_input(["id"], [[1]])
@@ -55,6 +139,7 @@ def test_aftererror_email_provenance_and_local_report_redaction(tmp_path):
       <Credential><Value>synthetic-credential-secret</Value></Credential>
       <Endpoint>https://example.test/path?api_key=synthetic-url-secret&amp;page=1</Endpoint>
       <Config>{"nested":{"client_secret":"synthetic-json-secret","mode":"test"},"enabled":true}</Config>
+      <Settings Config="{&quot;access_token&quot;:&quot;synthetic-entity-secret&quot;,&quot;mode&quot;:&quot;test&quot;}"/>
       <Cmd>DSN=abc;PWD="synthetic-odbc-secret with spaces";other=ok</Cmd>
     </Event>""".strip()))
 
