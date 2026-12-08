@@ -28,7 +28,7 @@ from ._source_checkpoint import SourceCheckpoint, atomic_json, atomic_text
 from .diagnostics import (
     attach_blocker_xml, blocker_details_markdown, blocker_summary, blocker_summary_markdown,
     compiler_blocker, deduplicate_blockers, markdown_cell, missing_macro_references, redact_report_values,
-    workflow_identity, workflow_label,
+    without_missing_macro_duplicates, workflow_identity, workflow_label,
 )
 from .generator.macro_sources import (
     MACRO_SUFFIXES, MacroResolutionError, explicit_macro_roots, fingerprint_macro_sources, local_macro_sources,
@@ -43,7 +43,7 @@ from .workflow_audit import (
 )
 
 
-ANALYSIS_CONTRACT_VERSION = 2
+ANALYSIS_CONTRACT_VERSION = 3
 WORKFLOWS = {".yxmd", ".yxwz"}
 PACKAGES = {".yxzp", ".zip"}
 SOURCES = WORKFLOWS | PACKAGES
@@ -463,6 +463,13 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
         return _audit_workflow_file(path, source, members, roots, delivery_profile, cached=cached)
 
 
+def _email_mode_required(finding):
+    return finding.get("code") == "delivery_profile_required" and (
+        finding.get("tool_type") == "Email" or finding.get("event_kind") == "email"
+        or finding["message"].lower().startswith("email ")
+    )
+
+
 def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cached):
     stage = "parse"
     workflow = None
@@ -499,11 +506,15 @@ def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cach
                 inventory = [{**blocker, "code": "audit_failed", "detail": blocker["message"], "active": True}]
             active = [item for item in inventory if item["active"]]
             row["runtime_checks"] = [item for item in active if item.get("verification") == "runtime_required"]
-            findings = [item for item in active if item.get("verification") != "runtime_required"]
+            findings = without_missing_macro_duplicates([
+                item for item in active if item.get("verification") != "runtime_required"
+            ])
             _project_macro_patterns(row.get("patterns", {}), inventory)
             attach_blocker_xml(findings, data, source=workflow.source_file)
             row["findings"].extend(findings)
-            row["blockers"] = deduplicate_blockers([*row["blockers"], *findings])
+            row["blockers"] = deduplicate_blockers([
+                *row["blockers"], *(item for item in findings if not _email_mode_required(item)),
+            ])
             row["missing_macros"] = missing_macro_references(findings)
             row["inventory_status"] = "partial"
         return row
@@ -538,14 +549,16 @@ def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cach
     for issue in phase_two.get("issues", ()):
         if issue.get("reason_code") in {"ambiguous_macro", "inferred_scheduling_conflict"}:
             code = issue["reason_code"]
+        elif issue["category"] == "missing_macro" and issue.get("reference"):
+            code = "unresolved_macro"
         elif issue["category"] == "delivery_policy":
             code = "delivery_profile_required"
         else:
             code = ("action_replacement_target" if "Action replacement token is empty or absent"
                     in issue.get("reason", "") else "compiler_blocked")
         compile_findings.append({**issue, "code": code, "detail": issue["message"], "origin": "compiler"})
-    candidates = [*compile_findings, *(item for item in findings if item.get("category"))]
-    findings.extend(compile_findings)
+    findings = without_missing_macro_duplicates([*compile_findings, *findings])
+    candidates = [item for item in findings if item.get("category") and not _email_mode_required(item)]
     if reason := phase_two.get("deferred_reason"):
         findings.append({"code": "compiler_preflight_deferred", "detail": reason})
     if phase_two.get("file_outputs") == 0:
@@ -555,13 +568,16 @@ def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cach
         primary["primary"] = True
     wave = 3 if primary is not None else 2 if any(item.get("impact") != "observation" for item in findings) else 1
     attach_blocker_xml([*findings, *saved_findings], data, source=workflow.source_file)
+    blockers = deduplicate_blockers(candidates)
+    findings = [item for item in findings if item["code"] != "unresolved_macro"]
+    findings.extend(item for item in blockers if item["code"] == "unresolved_macro")
     return {"source": str(source), "members": list(members), "wave": wave, "kind": "workflow",
             "tools": sorted({node.tool_type for node in workflow.nodes}), "findings": findings,
             "saved_findings": saved_findings, "compilation": {key: value for key, value in phase_two.items()
                                                             if key != "issues"},
             "inventory_status": inventory_status, "native_evidence": "not_evaluated",
             "file_paths": audit["file_paths"], "runtime_checks": runtime_checks,
-            "patterns": patterns, "blockers": deduplicate_blockers(candidates), "missing_macros": missing_macro_references(findings),
+            "patterns": patterns, "blockers": blockers, "missing_macros": missing_macro_references(findings),
             "_identity": (path.name.casefold(), hashlib.sha256(data).hexdigest(), dependencies, wave)
             if dependencies is not None else None}
 
@@ -860,6 +876,11 @@ def _portfolio_summary(rows, source_count):
         item["code"] for row in scanned for item in row.get("runtime_checks", ())
     ).items()))
     summary["blocker_summary"] = blocker_summary(unique)
+    summary["email_delivery_requirements"] = dict(sorted(Counter(
+        (item.get("source_kind") or "unlocated") for row in scanned
+        for item in deduplicate_blockers([finding for finding in row.get("findings", ())
+                                         if _email_mode_required(finding)])
+    ).items()))
     summary["pattern_inventory"] = _pattern_inventory(unique)
     macro_counts = Counter(reference for row in unique for reference in row.get("missing_macros", ()))
     summary["missing_macros"] = dict(sorted(macro_counts.items(), key=lambda item: (-item[1], item[0].casefold(), item[0])))
@@ -1118,6 +1139,16 @@ def _write_summary_markdown(path, summary):
 
 def _write_live_summary(output, summary):
     blocker_lines = ["# Portfolio blocker summary", "", *blocker_summary_markdown(summary["blocker_summary"])]
+    if requirements := summary.get("email_delivery_requirements"):
+        blocker_lines.extend([
+            "", "## Email delivery setup", "",
+            "Choose `html-draft-v1` for local drafts or explicitly configure `html-smtp-v1` for sending.",
+            "See `local-details.json` for the Email node or workflow event.",
+            "", "| Source | Occurrences |", "| --- | ---: |",
+        ])
+        labels = {"canvas_tool": "Email tool", "workflow_event": "Workflow Email event", "unlocated": "Email"}
+        blocker_lines.extend(f"| {labels.get(source, 'Email')} | {count} |"
+                             for source, count in requirements.items())
     if checks := summary.get("runtime_checks"):
         blocker_lines.extend(["", "## Checks requiring execution", "", "| Check | Tool occurrences |", "| --- | ---: |"])
         blocker_lines.extend(f"| {markdown_cell(code)} | {count} |" for code, count in checks.items())

@@ -83,7 +83,7 @@ def test_delivery_policy_does_not_hide_real_primary_blocker(tmp_path):
     assert "PreSQL" in primary["message"] and primary["code"] == "compiler_blocked"
     policy, = [item for item in row["findings"] if item["category"] == "delivery_policy"]
     assert policy["node_id"] == str(email) and policy["code"] == "delivery_profile_required"
-    assert not policy.get("primary")
+    assert policy not in row["blockers"] and not policy.get("primary")
 
 
 def test_native_email_draft_preflight_and_report_redaction(tmp_path, monkeypatch, capsys):
@@ -107,15 +107,22 @@ def test_native_email_draft_preflight_and_report_redaction(tmp_path, monkeypatch
         pattern, = row["patterns"]["email_and_render"]
         assert pattern["node_id"] == str(email)
         assert all(pattern["features"][key] for key in ("Cc", "Bcc", "FromIsField", "SMTPAuth"))
-        assert bool(row["blockers"]) == (profile is None)
+        assert not row["blockers"]
+        pending = [item for item in row["findings"] if item["category"] == "delivery_policy"]
+        assert len(pending) == (1 if profile is None else 0)
         for filename in ("checkpoint.jsonl", "local-details.json", "blocker-details.md", "pattern-inventory.md"):
             report = (directory / filename).read_text(encoding="utf-8")
             assert "supersecret" not in report and "anothersecret" not in report
         details = (directory / "blocker-details.md").read_text(encoding="utf-8")
+        assert "No blockers detected." in details
+        summary = (directory / "blocker-summary.md").read_text(encoding="utf-8")
+        assert ("## Email delivery setup" in summary) == (profile is None)
+        assert "Email requires a delivery profile" not in summary + details
         if profile is None:
-            assert "<Password Password='[REDACTED]'>[REDACTED]</Password>" in details
-            assert "<SMTPServerName>smtp.example.test</SMTPServerName>" in details
-            assert 'annotation="literal Password=\'placeholder\'"' in details
+            snippet = pending[0]["xml_snippet"]
+            assert "<Password Password='[REDACTED]'>[REDACTED]</Password>" in snippet
+            assert "<SMTPServerName>smtp.example.test</SMTPServerName>" in snippet
+            assert 'annotation="literal Password=\'placeholder\'"' in snippet
         assert not list(directory.glob("*.eml"))
     output = capsys.readouterr()
     assert "supersecret" not in output.out + output.err and "anothersecret" not in output.out + output.err
@@ -134,7 +141,7 @@ def test_workflow_email_event_projects_policy_and_validates_selected_profile(tmp
     rows, _ = scan_portfolio([source], jobs=1)
     row, = rows
     policy, = [item for item in row["findings"] if item["category"] == "delivery_policy"]
-    assert row["wave"] == 2 and policy["event_id"] == "0"
+    assert row["wave"] == 2 and policy["event_id"] == "0" and not row["blockers"]
     assert "<email_Password>[REDACTED]</email_Password>" in policy["xml_snippet"]
     rows, _ = scan_portfolio([source], jobs=1, delivery_profile="html-draft-v1")
     assert rows[0]["wave"] == 2 and not rows[0]["blockers"]

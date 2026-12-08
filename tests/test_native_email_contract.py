@@ -30,7 +30,7 @@ NATIVE_EMAIL = """
 <Body>html</Body><BodyIsField value="True"/><BodyMode>Html</BodyMode>
 <Attachments><Attachment><Value>attachment</Value><ValueIsField value="True"/></Attachment>
 <Attachment>literal.txt</Attachment></Attachments>
-<SMTPServerName>smtp.example.test</SMTPServerName><Port>587</Port>
+<SMTPServerName>smtp.example.test:587</SMTPServerName><Port>587</Port>
 <Encryption>STARTTLS</Encryption><SMTPAuth value="True"/><UserName>ignored-user</UserName>
 <SMTPUsernameEnv>MAIL_USER</SMTPUsernameEnv><SMTPPasswordEnv>MAIL_SECRET</SMTPPasswordEnv>
 <Password value="never-serialize-imported-password"/>
@@ -215,3 +215,42 @@ def test_generated_email_attaches_output_written_after_email_node(tmp_path):
     message = BytesParser(policy=policy.default).parsebytes((output / f"email-{email}.eml").read_bytes())
     attached = next(message.iter_attachments())
     assert attached.get_payload(decode=True) == (output / "producer.csv").read_bytes()
+
+def test_event_without_saved_encryption_uses_operator_tls(tmp_path, monkeypatch):
+    from alteryx2python.workflow_events import run_events, workflow_events
+
+    xml = """<AlteryxDocument><Properties><Events><Event>
+      <When>AfterError</When><SendMail value="True"/>
+      <email_SMTPServer>saved.example.test:25</email_SMTPServer>
+      <email_From>sender@example.test</email_From><email_To>one@example.test; two@example.test</email_To>
+      <email_Subject>%Module% - %NumErrors%</email_Subject>
+    </Event></Events></Properties></AlteryxDocument>"""
+    calls = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, *, timeout):
+            calls.append((host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def starttls(self, *, context):
+            calls.append("tls")
+
+        def send_message(self, message):
+            calls.append((str(message["Subject"]), [address.addr_spec for address in message["To"].addresses]))
+            return {}
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setenv("SMTP_HOST", "operator.example.test")
+    monkeypatch.setenv("SMTP_SECURITY", "starttls")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    context = WorkflowContext({"input_dir": tmp_path, "delivery_profile": SMTP_PROFILE})
+    run_events(workflow_events(xml), "failure", context, workflow_name="test-workflow", error=ValueError("test"))
+    assert calls == [
+        ("operator.example.test", 587), "tls",
+        ("test-workflow - 1", ["one@example.test", "two@example.test"]),
+    ]

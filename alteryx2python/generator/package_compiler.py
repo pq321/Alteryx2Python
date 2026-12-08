@@ -1740,8 +1740,11 @@ class _SubgraphEmitter:
             parsed_msg = parse_expression(cfg["message_expression"])
             params_used |= self._collect_expr_params(parsed_msg, param_names)
             msg_code = self._scalar_expression(parsed_msg, param_names, static_consts)
+            defer_error = severity == "error" and not cfg.get("_cancel_on_error", True)
+            runtime_kwargs = ["workflow_errors"] if defer_error else []
             if severity in {"error", "errorstop"}:
-                emit = f"raise ValueError(str({msg_code}))"
+                error = f"ValueError(str({msg_code}))"
+                emit = f"workflow_errors.append({error})" if defer_error else f"raise {error}"
             elif severity == "warning":
                 imps.add("import warnings")
                 emit = f"warnings.warn(str({msg_code}), RuntimeWarning)"
@@ -1749,7 +1752,7 @@ class _SubgraphEmitter:
                 imps.add("import logging")
                 emit = f'logging.getLogger("workflow.message").info(str({msg_code}))'
             if when == "all":
-                return ["row = {}", emit, f"return {frame}.copy()"], imps, params_used, [], False, {}
+                return ["row = {}", emit, f"return {frame}.copy()"], imps, params_used, runtime_kwargs, False, {}
             if when == "filter":
                 parsed_flt = parse_expression(cfg["filter"])
                 params_used |= self._collect_expr_params(parsed_flt, param_names)
@@ -1758,7 +1761,7 @@ class _SubgraphEmitter:
             else:
                 take = "head" if when == "first" else "tail"
                 rows_iter = f"({frame}.{take}(1).to_dict('records') or [{{}}])"
-            return [f"for row in {rows_iter}:", f"    {emit}", f"return {frame}.copy()"], imps, params_used, [], False, {}
+            return [f"for row in {rows_iter}:", f"    {emit}", f"return {frame}.copy()"], imps, params_used, runtime_kwargs, False, {}
 
         if kind == "GenerateRows":
             from alteryx2python.expressions.standard_functions import to_date
@@ -2141,7 +2144,7 @@ class _SubgraphEmitter:
                 source_tool_id=node.source_tool_id,
                 expected_output_schema=node.expected_output_schema,
             )
-            if node.tool_type == "AppendFields":
+            if node.tool_type in {"AppendFields", "Message"}:
                 cfg["_cancel_on_error"] = stop_on_error
 
             # Handle I/O & Reference Boundary Nodes directly in run_pipeline(config)
@@ -2399,7 +2402,11 @@ class _SubgraphEmitter:
         entry_name = "run_pipeline" if self.is_macro else "transform"
         has_deferred_errors = any("workflow_errors" in op.runtime_kwargs for op in compiled_ops.values())
         error_setup = ["    workflow_errors = []"] if has_deferred_errors else []
-        error_check = ["    if workflow_errors:", "        raise workflow_errors[0]"] if has_deferred_errors else []
+        error_check = [
+            "    if workflow_errors:",
+            "        workflow_errors[0]._alteryx_run_errors = tuple(map(str, workflow_errors))",
+            "        raise workflow_errors[0]",
+        ] if has_deferred_errors else []
         if not self.is_macro:
             has_sinks = "write_output_table" in used_io_helpers
             trace_arg = ", trace_hook=None" if self.debug_trace else ""

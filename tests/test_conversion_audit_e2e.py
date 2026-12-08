@@ -147,7 +147,8 @@ def test_aftererror_email_provenance_and_local_report_redaction(tmp_path):
         '"synthetic-odbc-secret with spaces"', "&quot;synthetic-odbc-secret with spaces&quot;",
     )
     row, output = _scan(tmp_path, xml)
-    policy, = row["blockers"]
+    policy, = [item for item in row["findings"] if item["category"] == "delivery_policy"]
+    assert not row["blockers"]
     assert policy["category"] == "delivery_policy"
     assert policy["source_kind"] == "workflow_event"
     assert policy["node_id"] is None and policy["event_id"] == "0"
@@ -166,7 +167,8 @@ def test_aftererror_email_provenance_and_local_report_redaction(tmp_path):
     assert "page=1" in policy["xml_snippet"]
     assert '"mode":"test"' in policy["xml_snippet"] and '"enabled":true' in policy["xml_snippet"]
     assert 'DSN=abc;PWD=[REDACTED];other=ok' in policy["xml_snippet"]
-    assert "workflow_event" in (output / "blocker-details.md").read_text(encoding="utf-8")
+    assert summary["email_delivery_requirements"] == {"workflow_event": 1}
+    assert "Workflow Email event" in (output / "blocker-summary.md").read_text(encoding="utf-8")
 
 
 def test_scan_uses_selected_filter_and_checks_nonempty_mip(tmp_path):

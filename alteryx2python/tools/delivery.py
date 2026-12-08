@@ -214,16 +214,23 @@ def smtp_security(value):
     return aliases[token]
 
 
+def _mailbox_list(value):
+    """Read Alteryx's semicolon-separated mailboxes without changing valid RFC lists."""
+    if ";" in value and SMTP.header_factory("To", value).defects:
+        return re.sub(r'"(?:\\.|[^"\\])*"|;', lambda token: "," if token[0] == ";" else token[0], value)
+    return value
+
+
 def build_email_message(sender, recipient, subject, body, attachments=(), *, cc="", bcc="",
                         is_html=False, draft=False):
     """Build deterministic MIME; Bcc is saved in drafts only."""
     message = EmailMessage(policy=SMTP)
-    message["From"], message["To"], message["Subject"] = sender, recipient, subject
+    message["From"], message["To"], message["Subject"] = sender, _mailbox_list(recipient), subject
     if cc:
-        message["Cc"] = cc
+        message["Cc"] = _mailbox_list(cc)
     if draft:
         if bcc:
-            message["Bcc"] = bcc
+            message["Bcc"] = _mailbox_list(bcc)
         message["X-Unsent"] = "1"
     if is_html:
         message.set_content("This message contains an HTML report.")
@@ -280,6 +287,15 @@ def smtp_send(message, host="", port="", security="", authentication=None, usern
     if not server or not security:
         raise ValueError("SMTP_HOST and a supported SMTP_SECURITY are required")
     configured_port = (port if explicit_settings else "") or os.environ.get("SMTP_PORT") or port
+    server = server.strip()
+    endpoint, sep, embedded_port = server.rpartition(":")
+    if sep and embedded_port.isascii() and embedded_port.isdecimal() and (
+        ":" not in endpoint or endpoint.startswith("[") and endpoint.endswith("]")
+    ):
+        if configured_port and int(configured_port) != int(embedded_port):
+            raise ValueError("SMTP hostname port and configured SMTP port differ")
+        server = endpoint.removeprefix("[").removesuffix("]")
+        configured_port = embedded_port
     port = int(configured_port or {"ssl": "465", "starttls": "587", "plain": "25"}[security])
     if not 1 <= port <= 65535:
         raise ValueError("SMTP_PORT must be between 1 and 65535")
@@ -289,6 +305,7 @@ def smtp_send(message, host="", port="", security="", authentication=None, usern
         raise ValueError(f"SMTP credentials require both {username_env} and {password_env}")
     tls = ssl.create_default_context()
     connection = smtplib.SMTP_SSL(server, port, timeout=30, context=tls) if security == "ssl" else smtplib.SMTP(server, port, timeout=30)
+    bcc = _mailbox_list(bcc)
     private_recipients = [value for _, value in getaddresses([bcc]) if value]
     envelope = [value for _, value in getaddresses([str(message.get("To", "")), str(message.get("Cc", "")), bcc]) if value]
     with connection as client:
@@ -312,11 +329,37 @@ def smtp_send(message, host="", port="", security="", authentication=None, usern
 
 
 def deliver_event_email(sender, recipient, subject, body, attachments, destination=None,
-                        host="", port="", security="", authentication=False, username="", *, is_html=False):
+                        host="", port="", security="", authentication=False, username="", *, is_html=False,
+                        workflow_name="workflow", working_dir=None, warnings=(), error=None, recorded_errors=()):
+    from getpass import getuser
+    from socket import gethostname
+
+    warnings = tuple(map(str, warnings))
+    errors = list(recorded_errors) or [str(item) for item in getattr(error, "_alteryx_run_errors", ())]
+    if not errors and error is not None:
+        errors.append(f"{type(error).__name__}: {error}")
+    messages = [*errors, *warnings]
+    values = {
+        "appname": str(workflow_name), "module": str(workflow_name),
+        "workingdir": str(working_dir or Path.cwd()), "numerrors": str(len(errors)),
+        "numconverrors": "0", "warnings": str(len(warnings)), "outputlog": "\n".join(messages),
+    }
+
+    def expand(text):
+        def replace(match):
+            name = match[1].casefold()
+            if name == "user":
+                return getuser()
+            if name == "computername":
+                return gethostname()
+            return values.get(name, match[0])
+        return re.sub(r"%([A-Za-z]+)%", replace, text)
+
+    subject, body = expand(subject), expand(body)
     message = build_email_message(sender, recipient, subject, body, attachments,
                                   is_html=is_html, draft=destination is not None)
     if destination is None:
-        smtp_send(message, host, port, security, authentication, username)
+        smtp_send(message, host, port, security or 'None', authentication, username)
     else:
         _write_email_draft(message, destination)
 
@@ -366,6 +409,7 @@ def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destina
     plain = spec.get("plain_body", False)
     for values in frame.itertuples(index=True, name=None):
         row = dict(zip(frame.columns, values[1:], strict=True))
+        render_body_html = not plain
         settings = {}
         for name in ("from", "to", "cc", "bcc", "subject", "body"):
             if name == "body" and not spec.get("body_enabled", True):
@@ -376,15 +420,17 @@ def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destina
             if name == "body" and is_field and not plain:
                 value = report_field(frame, value)
             settings[name] = _email_text(_email_field_value(row, value, is_field, name))
-            if name == "body" and not plain:
-                settings[name] = report_html(settings[name])
+            if name == "body":
+                render_body_html |= is_field and settings[name].startswith('{"report_blocks":')
+                if render_body_html:
+                    settings[name] = report_html(settings[name])
         if not settings["from"] or not any(settings[name] for name in ("to", "cc", "bcc")):
             raise ValueError("Email requires a sender and at least one recipient per row")
         paths = _email_attachment_paths(row, spec.get("attachments", ()), input_dir,
                                         output_paths or {}, attachment_aliases or {})
         message = build_email_message(settings["from"], settings["to"], settings["subject"], settings["body"],
                                       paths, cc=settings["cc"], bcc=settings["bcc"],
-                                      is_html=not plain and spec.get("body_enabled", True), draft=draft)
+                                      is_html=render_body_html and spec.get("body_enabled", True), draft=draft)
         messages.append((message, settings["bcc"]))
     if draft:
         return [

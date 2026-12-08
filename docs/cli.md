@@ -82,8 +82,15 @@ no explicit format, the legacy profiles `html-draft-v1` and `html-smtp-v1`
 default to HTML, while `xlsx-table-v1` defaults to XLSX. The two HTML profiles
 also authorize their respective email modes for ordinary Email and Workflow
 Events. `html-draft-v1` writes local `.eml` drafts and `html-smtp-v1` allows SMTP.
-The scan never sends email or writes workflow outputs. Missing delivery
-authorization and unsupported configurations have separate findings.
+The scan never sends email or writes workflow outputs. A valid Email tool or
+workflow Email event awaiting a delivery mode appears under **Email delivery
+setup** in `blocker-summary.md`. Its location is in `local-details.json`.
+Unsupported options and invalid Email configuration appear in the blocker list.
+Choose the delivery mode when exporting a workflow for execution. Email
+events keep their saved trigger conditions. In the generated email,
+`%NumErrors%` counts Python runtime errors recorded for that run and
+`%OutputLog%` includes its captured errors and warnings. Conversion errors
+are reported during export, before an executable email event can run.
 Resume with the same profile (or omit it again). Use `--rescan` for older
 checkpoints without compatibility metadata.
 

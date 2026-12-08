@@ -91,8 +91,9 @@ def test_shared_table_and_layout_feed_html_and_xlsx_and_draft(tmp_path, monkeypa
     builder.connect(layout, html)
     builder.connect(layout, xlsx)
     email = builder._node("Email", """
-      <From>sender@example.test</From><To>recipient@example.test</To>
-      <Subject>Report ready</Subject><Body>Layout</Body>
+      <From>sender@example.test</From><To>first@example.test; second@example.test</To>
+      <SMTPServerName>relay.example.test:25</SMTPServerName><Port>25</Port><Encryption>None</Encryption>
+      <Subject>Report ready</Subject><Body>Layout</Body><BodyIsField value="True"/>
       <Attachments><Attachment>report.xlsx</Attachment><Attachment>report.html</Attachment></Attachments>
     """, (400, 300))
     builder.connect(layout, email)
@@ -109,8 +110,10 @@ def test_shared_table_and_layout_feed_html_and_xlsx_and_draft(tmp_path, monkeypa
     assert main(["scan-portfolio", str(source), "--output-dir", str(scan)]) == 0
     row, = json.loads((scan / "local-details.json").read_bytes())["rows"]
     assert row["compilation"]["status"] == "compiled"
-    finding, = row["blockers"]
-    assert finding["category"] == "delivery_policy" and finding["node_id"] == str(email)
+    assert not row["blockers"]
+    finding, = [finding for finding in row["findings"] if finding["category"] == "delivery_policy"]
+    assert finding["node_id"] == str(email)
+    assert "Email delivery setup" in (scan / "blocker-summary.md").read_text(encoding="utf-8")
     assert not list(scan.rglob("*.eml"))
     phase_one, destinations = _deliver(workflow, tmp_path, "html-draft-v1")
     assert list(phase_one.node_results[str(layout)].outputs) == ["Output"]
@@ -119,6 +122,8 @@ def test_shared_table_and_layout_feed_html_and_xlsx_and_draft(tmp_path, monkeypa
         assert pd.read_excel(destination / "report.xlsx")["Value"].tolist() == ["<sample>", "two"]
         draft = BytesParser(policy=policy.default).parsebytes((destination / f"email-{email}.eml").read_bytes())
         assert draft["X-Unsent"] == "1"
+        assert [mailbox.addr_spec for mailbox in draft["To"].addresses] == ["first@example.test", "second@example.test"]
+        assert draft.get_body().get_content_type() == "text/html"
         assert "&lt;sample&gt;" in draft.get_body().get_content()
         assert [part.get_filename() for part in draft.iter_attachments()] == ["report.xlsx", "report.html"]
         for part in draft.iter_attachments():
@@ -188,8 +193,9 @@ def test_render_filename_modes_preserve_or_replace_saved_directory(tmp_path, mod
         assert pd.read_excel(location / relative_target)["Value"].tolist() == [17, 29]
 
 
-@pytest.mark.parametrize("failure", [False, True])
-def test_ordinary_email_and_events_have_separate_triggers(tmp_path, failure):
+@pytest.mark.parametrize("error_count", [0, 1, 2])
+def test_ordinary_email_and_events_have_separate_triggers(tmp_path, error_count):
+    failure = bool(error_count)
     builder = WorkflowBuilder()
     records = builder.add_text_input(["Report"], [["<p>ordinary body</p>"]])
     ordinary = builder._node("Email", """
@@ -197,19 +203,26 @@ def test_ordinary_email_and_events_have_separate_triggers(tmp_path, failure):
        <Subject>ordinary</Subject><Body>Report</Body>
     """, (200, 100))
     builder.connect(records, ordinary)
-    if failure:
-        error = builder._node("Message", """
-          <When>First</When><Type>ErrorStop</Type><MessageExpression>"expected failure"</MessageExpression>
-        """, (400, 100))
+    for index in range(error_count):
+        error_type = "Error" if error_count > 1 else "ErrorStop"
+        error = builder._node("Message", f"""
+          <When>First</When><Type>{error_type}</Type><MessageExpression>"expected failure {index + 1}"</MessageExpression>
+        """, (400, 100 + index * 40))
         builder.connect(records, error)
     document = ET.fromstring(builder.render())
+    if error_count > 1:
+        ET.SubElement(document.find("Properties"), "CancelOnError", value="False")
     events = ET.SubElement(document.find("Properties"), "Events")
     for when, enabled, title in [("AfterNoErrors", True, "success event"),
                                  ("AfterError", True, "failure event"), ("AfterRun", False, "disabled event")]:
-        event = ET.SubElement(events, "Event", EventType="Email", When=when, Enabled=str(enabled))
+        event = ET.SubElement(events, "Event", Enabled=str(enabled))
+        ET.SubElement(event, "When").text = when
+        ET.SubElement(event, "SendMail", value="True")
+        ET.SubElement(event, "email_SMTPServer").text = "relay.example.test:25"
         ET.SubElement(event, "email_From").text = "sender@example.test"
         ET.SubElement(event, "email_To").text = "recipient@example.test"
-        ET.SubElement(event, "email_Subject").text = title
+        ET.SubElement(event, "email_Subject").text = "%AppName%: %Module% - %NumErrors% Errors" if when == "AfterError" else title
+        ET.SubElement(event, "email_Body").text = "Errors: %NumErrors%\nConversion errors: %NumConvErrors%\nWarnings: %Warnings%\n%OutputLog%"
     source = tmp_path / "email-timing.yxmd"
     workflow = XmlWorkflowParser().parse_xml(ET.tostring(document, encoding="unicode"), source)
     profile = "html-draft-v1"
@@ -229,13 +242,19 @@ def test_ordinary_email_and_events_have_separate_triggers(tmp_path, failure):
         result = subprocess.run([sys.executable, "-I", str(executable), "--output-dir", str(directory)],
                                 capture_output=True, text=True, timeout=40)
         assert (result.returncode != 0) == failure, result.stderr
-    names = {"event-1.eml": "failure event"} if failure else {
+    names = {"event-1.eml": f"email-timing: email-timing - {error_count} Errors"} if failure else {
         f"email-{ordinary}.eml": "ordinary", "event-0.eml": "success event",
     }
     for directory in destinations:
         drafts = {file.name: BytesParser(policy=policy.default).parsebytes(file.read_bytes())["Subject"]
                   for file in directory.glob("*.eml")}
         assert drafts == names
+        if failure:
+            message = BytesParser(policy=policy.default).parsebytes((directory / "event-1.eml").read_bytes())
+            body = message.get_body().get_content()
+            assert f"Errors: {error_count}" in body and "Conversion errors: 0" in body and "Warnings: 0" in body
+            assert all(f"expected failure {index + 1}" in body for index in range(error_count))
+            assert "%OutputLog%" not in body
 
 def test_shared_report_fragment_crosses_macro_boundary_in_phase_one(tmp_path):
     from openpyxl import load_workbook

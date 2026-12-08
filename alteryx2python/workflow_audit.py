@@ -652,8 +652,9 @@ def _delivery_findings(tool, config, profile):
         if tool == 'PortfolioComposerRender':
             candidates = [candidate for candidate in (PROFILE, XLSX_PROFILE)
                           if not validate_delivery_config(tool, config, candidate)['defects']]
-        yield _static_finding('delivery_profile_required', detail=f'{tool} requires a delivery profile',
-                              preflight_profiles=candidates)
+        detail = ('Choose an Email delivery mode before exporting for execution'
+                  if tool == 'Email' else f'{tool} requires a delivery profile')
+        yield _static_finding('delivery_profile_required', detail=detail, preflight_profiles=candidates)
     for defect in validation['defects']:
         category = 'io_format_or_connector' if defect['code'] in {
             'unsupported_render_format', 'unsupported_email_options', 'unsupported_email_dcm',

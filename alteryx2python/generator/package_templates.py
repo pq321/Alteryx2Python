@@ -1842,7 +1842,7 @@ def render_io_utils_py(
         sections.append(
             textwrap.dedent(
                 f'''
-                def _run_event_hooks(config: dict, phase: str, warning_count: int, error: BaseException | None = None, run_meta=None) -> None:
+                def _run_event_hooks(config: dict, phase: str, captured_warnings, error: BaseException | None = None, run_meta=None) -> None:
                     hooks = config.get("events", {{}}).get("hooks", [])
                     if not hooks:
                         return
@@ -1850,6 +1850,7 @@ def render_io_utils_py(
                     input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
                     output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
                     params = {{k: str(v) for k, v in config.get("parameters", {{}}).items()}}
+                    warning_count = len(captured_warnings)
                     warned = warning_count > 0
                     active_timings = {{"before"}} if phase == "before" else (
                         {{"after", "failure", "failure_or_warnings"}} if phase == "failure" else
@@ -1885,10 +1886,14 @@ def render_io_utils_py(
                                 dest,
                                 is_html=False,
                                 host=fmt_str(hook.get("host", "")),
-                                port=fmt_str(str(hook.get("port", "25"))),
-                                security=fmt_str(hook.get("security", "plain")),
+                                port=fmt_str(str(hook.get("port", ""))),
+                                security=fmt_str(hook.get("security", "")),
                                 authentication=bool(hook.get("authentication", False)),
                                 username=fmt_str(hook.get("username", "")),
+                                workflow_name=hook.get("workflow_name", "workflow"),
+                                working_dir=runtime.get("event_working_dir") or input_dir,
+                                warnings=[item.message for item in captured_warnings],
+                                error=error,
                             )
                         else:
                             prog = fmt_str(str(hook.get("program", "")))
@@ -1913,13 +1918,13 @@ def render_io_utils_py(
                     with warnings.catch_warnings(record=True) as captured_warnings:
                         warnings.simplefilter("always", RuntimeWarning)
                         try:
-                            _run_event_hooks(config, "before", 0, None, run_meta)
+                            _run_event_hooks(config, "before", (), None, run_meta)
                             yield
                         except Exception as exc:
-                            _run_event_hooks(config, "failure", len(captured_warnings), exc, run_meta)
+                            _run_event_hooks(config, "failure", captured_warnings, exc, run_meta)
                             raise
                         else:
-                            _run_event_hooks(config, "success", len(captured_warnings), None, run_meta)
+                            _run_event_hooks(config, "success", captured_warnings, None, run_meta)
                 '''
             ).strip()
         )

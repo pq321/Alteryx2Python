@@ -416,10 +416,21 @@ def _merge_blockers(left, right):
     return merged
 
 
+def without_missing_macro_duplicates(findings):
+    """At a known missing macro call, discard the generic unsupported-tool diagnosis."""
+    def site(item):
+        return item.get("node_id"), tuple(item.get("macro_call_path") or ())
+
+    missing = {site(item) for item in findings
+               if item.get("node_id") is not None and item.get("code") == "unresolved_macro"}
+    return [item for item in findings
+            if item.get("category") != "unsupported_tool" or site(item) not in missing]
+
+
 def deduplicate_blockers(blockers):
     """Keep distinct node occurrences and merge unambiguous incomplete compiler evidence."""
     by_key = {}
-    for item in blockers:
+    for item in without_missing_macro_duplicates(list(blockers)):
         if item["category"] is None:
             continue
         key = _blocker_key(item)

@@ -143,16 +143,18 @@ def _run_workflow_lifecycle(workflow, context, initial_inputs, target_node_ids):
         return execute_nodes()
     import warnings
     log_run = start_workflow_log() if any(event.get('kind') == 'logging' for event in events) else None
+    errors_before_run = len(context.errors)
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter('always', RuntimeWarning)
         try:
-            run_events(events, 'before', context, attachments)
+            run_events(events, 'before', context, attachments, workflow_name=Path(workflow.source_file).stem)
             result = execute_nodes()
         except Exception as exc:
             for warning in emitted:
                 context.record_warning(str(warning.message))
             run_events(events, 'failure', context, attachments, log_run=log_run,
-                       workflow_name=Path(workflow.source_file).stem, error=exc)
+                       workflow_name=Path(workflow.source_file).stem, error=exc,
+                       recorded_errors=context.errors[errors_before_run:])
             raise
         for warning in emitted:
             context.record_warning(str(warning.message))

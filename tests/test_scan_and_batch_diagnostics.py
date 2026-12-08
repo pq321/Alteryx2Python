@@ -210,3 +210,37 @@ def test_batch_writes_parent_package_before_nested_package(tmp_path, monkeypatch
     assert writes == ["Desk", "Detail"]
     assert (packages / "Desk/cli.py").is_file()
     assert (packages / "Desk/Detail/cli.py").is_file()
+
+def test_scan_lists_missing_macro_only_at_its_own_call_site(tmp_path, monkeypatch):
+    from alteryx2python.generator.source_linker import UnsupportedLowering
+
+    def add_tools(builder, source):
+        _macro(builder, "Required.yxmc")
+        node = builder.next_tool_id
+        builder.next_tool_id += 1
+        builder.nodes_xml.append(
+            f'<Node ToolID="{node}"><GuiSettings Plugin="Synthetic.NoImplementation"/>'
+            '<Properties><Configuration/></Properties></Node>'
+        )
+        return source
+
+    saved = tmp_path / "macro.yxmd"
+    saved.write_text(_workflow(add_tools), encoding="utf-8")
+
+    def generic_compiler_error(*args, **kwargs):
+        error = UnsupportedLowering("Unsupported tool: Macro_Required")
+        error.issues = [{"node_id": "2", "tool_type": "Macro_Required"}]
+        raise error
+
+    monkeypatch.setattr(ModularPackageGenerator, "generate", generic_compiler_error)
+    results = tmp_path / "reports"
+    assert main(["scan-portfolio", str(saved), "--output-dir", str(results)]) == 0
+    row, = json.loads((results / "local-details.json").read_bytes())["rows"]
+    for key in ("findings", "blockers"):
+        assert {(item["node_id"], item["category"]) for item in row[key]} == {
+            ("2", "missing_macro"), ("3", "unsupported_tool"),
+        }
+    assert row["missing_macros"] == ["Required.yxmc"]
+    details = (results / "blocker-details.md").read_text(encoding="utf-8")
+    assert "Unsupported tool: Macro_Required" not in details
+    assert "Missing macro" in details or "Unresolved macro: Required.yxmc" in details

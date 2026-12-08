@@ -897,6 +897,7 @@ def extract_config(
                     "id": str(ev["id"]),
                     "when": str(ev["when"]),
                     "kind": "email_smtp" if delivery_profile == delivery_tools.SMTP_PROFILE else "email_draft",
+                    "workflow_name": Path(source_wf.source_file).stem if source_wf.source_file else "workflow",
                     "sender": template_event_str(ev["sender"]),
                     "recipient": template_event_str(ev["recipient"]),
                     "subject": template_event_str(ev["subject"]),

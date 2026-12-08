@@ -1252,7 +1252,11 @@ class ReadablePythonGenerator:
             calls.extend(['    for emit in deferred_messages:', '        emit()'])
         if continue_after_command_error or continue_after_message_error or continue_after_append_error:
             pipeline += '    workflow_errors = []\n'
-            calls.extend(['    if workflow_errors:', '        raise workflow_errors[0]'])
+            calls.extend([
+                '    if workflow_errors:',
+                '        workflow_errors[0]._alteryx_run_errors = tuple(map(str, workflow_errors))',
+                '        raise workflow_errors[0]',
+            ])
         if has_email or _macro_stack:
             from alteryx2python.tools.delivery import flush_email_deliveries
 
@@ -1290,7 +1294,7 @@ class ReadablePythonGenerator:
                     start = match.end()
                 pieces.append(repr(resolve_variable_tokens(value[start:], event_constants)))
                 return ' + '.join(pieces)
-            def event_calls(timings, success=False):
+            def event_calls(timings, success=False, error='None'):
                 result = []
                 for event in raw_events:
                     timing = event['when']
@@ -1341,7 +1345,12 @@ class ReadablePythonGenerator:
                         attachments = '[' + ', '.join(attachments) + ']'
                         destination = f'output_dir / {"event-" + event["id"] + ".eml"!r}' if delivery_profile == PROFILE else 'None'
                         options = ', '.join(event_value(event[key]) for key in ('host', 'port', 'security'))
-                        call = f'{function}({arguments}, {attachments}, {destination}, {options}, {event["authentication"]!r}, {event_value(event["username"])})'
+                        call = (
+                            f'{function}({arguments}, {attachments}, {destination}, {options}, '
+                            f'{event["authentication"]!r}, {event_value(event["username"])}, '
+                            f'workflow_name={Path(original.source_file).stem!r}, working_dir=event_working_dir or input_dir, '
+                            f'warnings=[item.message for item in workflow_warnings], error={error})'
+                        )
                     else:
                         command = self.linker.function(run_checked_command)
                         program = event_value(event['program'])
@@ -1358,8 +1367,8 @@ class ReadablePythonGenerator:
             pipeline += '            warnings.simplefilter("always", RuntimeWarning)\n'
             pipeline += textwrap.indent('\n'.join(event_calls({'before'})), '            ') + '\n'
             pipeline += textwrap.indent('\n'.join(calls), '        ') + '\n'
-            pipeline += '    except Exception as workflow_error:\n' if has_log else '    except Exception:\n'
-            pipeline += textwrap.indent('\n'.join(event_calls({'failure', 'after', 'failure_or_warnings'}) + ['raise']), '        ') + '\n'
+            pipeline += '    except Exception as workflow_error:\n'
+            pipeline += textwrap.indent('\n'.join(event_calls({'failure', 'after', 'failure_or_warnings'}, error='workflow_error') + ['raise']), '        ') + '\n'
             pipeline += '    else:\n'
             pipeline += textwrap.indent('\n'.join(event_calls({'success', 'after'}, success=True) + ['pass']), '        ') + '\n'
         else:

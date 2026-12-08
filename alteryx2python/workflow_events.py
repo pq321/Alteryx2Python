@@ -98,13 +98,13 @@ def workflow_events(source_xml):
         if when is None:
             raise NotImplementedError(f'Unknown enabled workflow event timing: {raw_when}')
         if mail:
-            security = value('email_Encryption', default='None')
+            security = value('email_Encryption')
             result.append({'id': str(index), 'when': when, 'kind': 'email',
                            'sender': value('email_From'), 'recipient': value('email_To'),
                            'subject': value('email_Subject'), 'body': value('email_Body'),
                            'attachments': [item.get('value', item.text or '') for item in event.findall('email_Attachments/attachment')],
                            'host': value('email_SMTPServer', 'email_SMTP'),
-                           'port': value('email_Port', default='25'), 'security': security,
+                           'port': value('email_Port'), 'security': security,
                            'authentication': value('email_Authentication', default='False').lower() in {'true', '1'},
                            'username': value('email_Username'), 'dcm': event.find('Connection') is not None})
             continue
@@ -131,7 +131,8 @@ def bind_logging_events(events, ids):
     ]
 
 
-def run_events(events, phase, context, attachment_paths=None, *, log_run=None, workflow_name=None, error=None):
+def run_events(events, phase, context, attachment_paths=None, *, log_run=None, workflow_name=None, error=None,
+               recorded_errors=()):
     from pathlib import Path
     from alteryx2python.tools.delivery import flush_email_deliveries, run_checked_command
     runtime = context.runtime_config or {}
@@ -175,7 +176,9 @@ def run_events(events, phase, context, attachment_paths=None, *, log_run=None, w
                 attachments.append(output_dir / produced if produced else base / item)
             deliver_event_email(event['sender'], event['recipient'], event['subject'], event['body'],
                 attachments, destination,
-                event['host'], event['port'], event['security'], event['authentication'], event['username'])
+                event['host'], event['port'], event['security'], event['authentication'], event['username'],
+                workflow_name=workflow_name or "workflow", working_dir=runtime.get('event_working_dir') or base,
+                warnings=context.warnings, error=error, recorded_errors=recorded_errors)
             context.record_diagnostic({'kind': 'workflow_event', 'event_id': event['id'],
                 'when': event['when'], 'status': 'success', 'sent': profile == SMTP_PROFILE,
                 'draft_file': str(destination) if destination else None})
