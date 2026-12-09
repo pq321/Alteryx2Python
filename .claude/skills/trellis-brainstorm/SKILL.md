@@ -25,7 +25,7 @@ Use this skill during Phase 1 planning to turn the user's request into clear req
 
 ## Preconditions
 
-Use this skill only after task-creation consent has been given and the user is ready to enter Trellis planning.
+Use this skill to explore requirements for work that uses the Trellis workflow.
 
 If no task exists yet, create one:
 

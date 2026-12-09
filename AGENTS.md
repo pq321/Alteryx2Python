@@ -1,23 +1,12 @@
-<!-- TRELLIS:START -->
-# Trellis Instructions
+# Alteryx2Python Development Guide
 
-These instructions are for AI assistants working in this project.
+Work directly on routine fixes, tests, and documentation. Read the relevant project contracts before editing and run checks that cover the change.
 
-This project is managed by Trellis. The working knowledge you need lives under `.trellis/`:
+- [Native Alteryx parity and coverage claims](.trellis/spec/backend/parity-evidence.md)
+- [Readable Python, generated packages, and Phase 2 delivery](.trellis/spec/backend/readable-python.md)
+- [Web Editor and native export](.trellis/spec/backend/web-editor.md)
+- [Phase 2 auditing and logs](.trellis/spec/backend/logging-guidelines.md)
+- [Backend guidelines index](.trellis/spec/backend/index.md)
+- [Adding support for an Alteryx tool or configuration](docs/adding_tool_support.md)
 
-- `.trellis/workflow.md` — development phases, when to create tasks, skill routing
-- `.trellis/spec/` — package- and layer-scoped coding guidelines (read before writing code in a given layer)
-- `.trellis/workspace/` — per-developer journals and session traces
-- `.trellis/tasks/` — active and archived tasks (PRDs, research, jsonl context)
-
-If a Trellis command is available on your platform (e.g. `/trellis:finish-work`, `/trellis:continue`), prefer it over manual steps. Not every platform exposes every command.
-
-If you're using Codex or another agent-capable tool, additional project-scoped helpers may live in:
-- `.agents/skills/` — reusable Trellis skills
-- `.codex/agents/` — optional custom subagents
-
-Managed by Trellis. Edits outside this block are preserved; edits inside may be overwritten by a future `trellis update`.
-
-<!-- TRELLIS:END -->
-
-For an unsupported tool or configuration, follow [Adding Alteryx tool support](docs/adding_tool_support.md).
+Use the [Trellis workflow](.trellis/workflow.md) when explicitly requested or when a complex cross-session effort needs a persistent plan and acceptance record. Existing plans and evidence live in [.trellis/tasks/](.trellis/tasks/). Task archiving and session journals are optional.
