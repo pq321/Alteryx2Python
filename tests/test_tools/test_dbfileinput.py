@@ -53,6 +53,29 @@ def test_dbfileinput_applies_record_limit_and_import_line(workflow_context):
     ]
 
 
+@pytest.mark.parametrize(("filename", "options", "width"), [
+    ("lookup.csv", {"FieldLen": {"text": "4"}}, 4),
+    ("lookup*.csv", {}, 254),
+])
+def test_dbfileinput_preserves_csv_text_and_applies_field_width(workflow_context, tmp_path, filename, options, width):
+    lookup = tmp_path / "lookup.csv"
+    lookup.write_text("Key,Literal,Description\n0007,NA," + "x" * 260 + "\n0042,,short\n", encoding="utf-8")
+
+    output = dbfileinput_tool({}, {
+        "file": str(tmp_path / filename),
+        "file_attributes": {"FileFormat": "0"},
+        "format_specific_options": options,
+    }, workflow_context)["Output"]
+
+    assert output["Key"].tolist() == ["0007", "0042"]
+    assert output["Literal"].iloc[0] == "NA"
+    assert pd.isna(output["Literal"].iloc[1])
+    assert output["Description"].tolist() == ["x" * width, "short"[:width]]
+    assert output.attrs["alteryx_schema"] == [
+        {"name": name, "type": "V_WString", "size": width} for name in output.columns
+    ]
+
+
 def test_dbfileinput_resolves_alteryx_suffix_and_base_dir(workflow_context, tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()

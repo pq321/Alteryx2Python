@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -37,6 +38,27 @@ def _prepare_target_case(tmp_path):
         "status": "outputs_ready", "output_files": [str(output)],
     }])
     return case, output
+
+
+def test_engine_command_receipt_is_accepted_by_target_delivery(tmp_path, monkeypatch):
+    case, output = _prepare_target_case(tmp_path)
+    native = case / "native"
+    manifest = verify_manifest(native)
+    engine = tmp_path / "engine.exe"
+    engine.write_bytes(b"fixture executable")
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, b"done", b""))
+
+    run = runner.execute_native(native, engine)
+
+    assert run["status"] == "success"
+    assert {key: run[key] for key in ("source_sha256", "instrumented_sha256", "answers")} == {
+        key: manifest[key] for key in ("source_sha256", "instrumented_sha256", "answers")
+    }
+    assert run["engine_sha256"] == runner.file_hash(engine)
+    evidence, sinks, _, _ = target_delivery._load_native_sinks(case, manifest)
+    assert evidence == run
+    assert list(sinks.values()) == [runner.file_hash(output)]
 
 
 def _designer_outputs(case, manifest):

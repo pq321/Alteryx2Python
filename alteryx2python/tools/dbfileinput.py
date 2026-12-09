@@ -122,8 +122,10 @@ def csv_input_options(config):
 
 
 def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.DataFrame:
-    options = {"dtype": str} if text_fields else {}
-    return read_csv_input(
+    field_length = _option(config, "FieldLen").strip()
+    reader = read_csv_text_table if text_fields or field_length else read_csv_input
+    options = {"field_length": int(field_length or 254)} if reader is read_csv_text_table else {}
+    return reader(
         path,
         delimiter=_delimiter(config),
         skiprows=max(_import_line(config) - 1, 0),

@@ -618,14 +618,14 @@ def run_checked_command(program, arguments, working_dir, input_frame, input_file
                         timeout=30, *, write_source_options=None, isolate_write_source=False, skip_delays=False,
                         flatten_write_source=False):
     """Execute allowed external programs and handle recognized pure delays in Python."""
-    flat_write = write_source_options and write_source_options[0] == "flat_text"
-    if flat_write and not allowed_programs:
-        raise PermissionError(f'Command is not explicitly allowed: {program}')
     candidate = Path(working_dir) / program
     if not Path(program).is_absolute() and candidate.is_file():
         program = str(candidate.resolve())
     seconds = command_delay_seconds(program, arguments) if not output_file else None
     if seconds is None:
+        flat_write = write_source_options and write_source_options[0] == "flat_text"
+        if flat_write and not allowed_programs:
+            raise PermissionError(f'Command is not explicitly allowed: {program}')
         executable = shutil.which(program) or program
         resolved = Path(executable).resolve()
         if allowed_programs is not None:

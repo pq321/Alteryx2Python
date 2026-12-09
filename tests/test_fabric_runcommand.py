@@ -78,14 +78,14 @@ def test_command_with_read_results_uses_subprocess(tmp_path, monkeypatch):
     assert result["Code"].tolist() == ["external"]
 
 
-def _compile_command(tmp_path, program, arguments, *, write_source="", read_results=""):
+def _compile_command(tmp_path, program, arguments, *, write_source="", write_source_format="0", read_results=""):
     builder = WorkflowBuilder()
     source = builder.add_text_input(["Code"], [["sample"]])
     command = builder._node(
         "RunCommand",
         f"<ProgramName>{escape(program)}</ProgramName><Arguments>{escape(arguments)}</Arguments>"
         "<WorkingDir>configured-working-directory</WorkingDir>"
-        f'<OutputConfiguration><Configuration><File FileFormat="0">{escape(write_source)}</File>'
+        f'<OutputConfiguration><Configuration><File FileFormat="{write_source_format}">{escape(write_source)}</File>'
         "</Configuration></OutputConfiguration>"
         f'<InputConfiguration><Configuration><File FileFormat="0">{escape(read_results)}</File>'
         "</Configuration></InputConfiguration>",
@@ -136,12 +136,18 @@ def fabric_run(tmp_path, monkeypatch):
             sys.modules.pop(name)
 
 
-@pytest.mark.parametrize(("program", "arguments"), [
-    (r"C:\Windows\System32\cmd.exe", "/c timeout /t 40 /nobreak"),
-    ("/usr/bin/sleep", "40"),
+@pytest.mark.parametrize(("program", "arguments", "write_source_format", "seconds"), [
+    (r"C:\Windows\System32\cmd.exe", "/c timeout /t 40 /nobreak", "0", 40),
+    ("/usr/bin/sleep", "40", "0", 40),
+    ("cmd", "/c timeout /t 20 /nobreak", "21", 20),
 ])
-def test_compiled_fabric_delay_writes_only_to_scratch(tmp_path, monkeypatch, fabric_run, program, arguments):
-    package = _compile_command(tmp_path, program, arguments, write_source=r"C:\temp\trigger.csv")
+def test_compiled_fabric_delay_writes_only_to_scratch(
+    tmp_path, monkeypatch, fabric_run, program, arguments, write_source_format, seconds,
+):
+    flat_text = write_source_format == "21"
+    filename = "trigger.txt" if flat_text else "trigger.csv"
+    package = _compile_command(tmp_path, program, arguments, write_source=rf"C:\temp\{filename}",
+                               write_source_format=write_source_format)
     ast.parse((package / "runner.py").read_text(encoding="utf-8"))
     run, shortcut, output = fabric_run
     waits = []
@@ -149,20 +155,25 @@ def test_compiled_fabric_delay_writes_only_to_scratch(tmp_path, monkeypatch, fab
     original_open = Path.open
 
     def record_write(path, mode="r", *args, **kwargs):
-        if "w" in mode and path.name == "trigger.csv":
+        if "w" in mode and path.name == filename:
             source_paths.append(path)
         return original_open(path, mode, *args, **kwargs)
 
-    def sleep(seconds):
-        waits.append(seconds)
-        assert pd.read_csv(source_paths[-1])["Code"].tolist() == ["sample"]
+    def sleep(duration):
+        waits.append(duration)
+        assert source_paths[-1].read_bytes().splitlines() == expected_lines
 
+    def unexpected_subprocess(*args, **kwargs):
+        pytest.fail("Pure delay spawned an external process")
+
+    expected_lines = [b"sample"] if flat_text else [b"Code", b"sample"]
     monkeypatch.delenv("SystemRoot", raising=False)
     monkeypatch.setattr(Path, "open", record_write)
     monkeypatch.setattr(delivery.time, "sleep", sleep)
+    monkeypatch.setattr(delivery.subprocess, "run", unexpected_subprocess)
     run(package, allowed_commands=[])
     run(package, allowed_commands=[], skip_delay_commands=True)
-    assert waits == [40]
+    assert waits == [seconds]
     assert len(source_paths) == 2
     assert len({path.parent for path in source_paths}) == 2
     assert all(path.parent.name.startswith("a2p-cmd-") and not path.parent.exists() for path in source_paths)
@@ -171,9 +182,9 @@ def test_compiled_fabric_delay_writes_only_to_scratch(tmp_path, monkeypatch, fab
 
     replay = tmp_path / "replay"
     run(package, command_working_dir=str(replay), allowed_commands=[])
-    assert waits == [40]
-    assert source_paths[-1] == replay / "trigger.csv"
-    assert pd.read_csv(replay / "trigger.csv")["Code"].tolist() == ["sample"]
+    assert waits == [seconds]
+    assert source_paths[-1] == replay / filename
+    assert source_paths[-1].read_bytes().splitlines() == expected_lines
 
 
 def test_compiled_fabric_forwards_external_command_timeout(tmp_path, fabric_run):

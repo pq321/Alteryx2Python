@@ -102,6 +102,8 @@ def _clean_platform_paths(config: dict[str, Any], platform: str) -> list[str]:
     for entry in outputs.values():
         if path := entry.get("path"):
             entry["path"] = _flat_filename(path) or entry.get("filename", "")
+        if seed := entry.get("initial_workbook"):
+            entry["initial_workbook"] = _flat_filename(seed)
     for key, entry in operations.items():
         if key.startswith("dynamic_input_") and (template := entry.get("template")):
             entry["template"] = _flat_filename(template, preserve_selector=True)
@@ -200,6 +202,16 @@ def _write_required_inputs(
             item["sheet_names"].append(sheet_name)
         item["input_keys"].append(key)
 
+    for key, entry in config.get("outputs", {}).items():
+        if not (filename := entry.get("initial_workbook")):
+            continue
+        item = required.setdefault(filename, {
+            "filename": filename, "formats": [], "sheet_names": [], "wildcard": False, "input_keys": [],
+        })
+        if "excel" not in item["formats"]:
+            item["formats"].append("excel")
+        item.setdefault("output_keys", []).append(key)
+
     uploads = []
     for item in required.values():
         details = [*item["formats"]]
@@ -207,7 +219,10 @@ def _write_required_inputs(
             details.append("Excel sheets " + ", ".join(f"`{name}`" for name in item["sheet_names"]))
         if item["wildcard"]:
             details.append("wildcard pattern, upload matching files")
-        details.append("inputs " + ", ".join(f"`{key}`" for key in item["input_keys"]))
+        if item["input_keys"]:
+            details.append("inputs " + ", ".join(f"`{key}`" for key in item["input_keys"]))
+        if item.get("output_keys"):
+            details.append("workbook template for outputs " + ", ".join(f"`{key}`" for key in item["output_keys"]))
         uploads.append(f"- `{item['filename']}` ({', '.join(details)})")
 
     operations = []

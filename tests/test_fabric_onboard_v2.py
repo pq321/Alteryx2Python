@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 import pandas as pd
 import pytest
+from openpyxl import Workbook, load_workbook
 
 from alteryx2python.cli import main
 from alteryx2python.generator.package_compiler import ModularPackageGenerator
@@ -56,8 +57,11 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
         },
         "outputs": {
             "stage": {"path": "C:/Users/Test/Downloads/handoff.csv", "format": "csv"},
-            "result": {"path": r"\\Ubsprod\share\report.xlsx", "format": "excel", "parameter": "out"},
+            "result": {"path": r"\\Ubsprod\share\report.xlsx", "format": "excel", "parameter": "out",
+                       "initial_workbook": r"C:\work\templates\report_seed.xlsx"},
             "email": {"path": "", "format": "email_smtp"},
+            "shared_seed": {"path": "reports/shared.xlsx", "format": "excel",
+                            "initial_workbook": "inputs/7/trades.xlsx"},
         },
         "operations": {
             "dynamic_input_1": {"template": r"C:\Users\Test\Downloads\template.xlsx|||Main$", "parameter": "template"},
@@ -103,7 +107,9 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
         "selected": {"path": "unused_default.csv", "format": "csv", "parameter": "selection"},
         "handoff": {"path": "handoff.csv", "format": "csv", "generated_from_output": "stage"},
     }
-    assert [entry["path"] for entry in mounted["outputs"].values()] == ["handoff.csv", "report.xlsx", ""]
+    assert [entry["path"] for entry in mounted["outputs"].values()] == ["handoff.csv", "report.xlsx", "", "shared.xlsx"]
+    assert mounted["outputs"]["result"]["initial_workbook"] == "report_seed.xlsx"
+    assert mounted["outputs"]["shared_seed"]["initial_workbook"] == "trades.xlsx"
     assert mounted["parameters"] == {
         **config["parameters"], "book": "trades.xlsx|||Main$", "out": "report.xlsx|||Report$",
         "template": "template.xlsx|||Main$", "selection": "chosen.csv",
@@ -116,15 +122,18 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
     assert (bundle / report["package"] / "references/paths.csv").read_bytes() == reference.read_bytes()
     with ZipFile(bundle / report["wheel"]) as wheel:
         assert wheel.read(f"{report['import_name']}/references/paths.csv") == reference.read_bytes()
+        assert json.loads(wheel.read(f"{report['import_name']}/config.fabric.yaml")) == mounted
 
     assert report["input_dir"] == "input"
     assert list((bundle / report["input_dir"]).iterdir()) == []
     assert report["required_inputs"] == [
         {"filename": "trades.xlsx", "formats": ["excel"], "sheet_names": ["Main", "Other"], "wildcard": False,
-         "input_keys": ["workbook", "same_workbook", "same_windows_workbook"]},
+         "input_keys": ["workbook", "same_workbook", "same_windows_workbook"], "output_keys": ["shared_seed"]},
         {"filename": "daily_?.csv", "formats": ["csv"], "sheet_names": [], "wildcard": True, "input_keys": ["daily"]},
         {"filename": "chosen.csv", "formats": ["csv"], "sheet_names": [], "wildcard": False,
          "input_keys": ["selected"]},
+        {"filename": "report_seed.xlsx", "formats": ["excel"], "sheet_names": [], "wildcard": False,
+         "input_keys": [], "output_keys": ["result"]},
     ]
     assert report["required_inputs_doc"] == "REQUIRED_INPUTS.md"
     doc = (bundle / report["required_inputs_doc"]).read_text(encoding="utf-8")
@@ -133,6 +142,7 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
     assert "wildcard pattern" in uploads and "`Main`, `Other`" in uploads
     assert "handoff.csv" not in uploads
     assert "`chosen.csv`" in uploads and "unused_default.csv" not in uploads
+    assert "`report_seed.xlsx` (excel, workbook template for outputs `result`)" in uploads
     assert "`handoff.csv` for `handoff` is generated at runtime by `stage`. Do not upload." in handoffs
     for label in ("DynamicInput", "Directory", "BlobInput", f"{report['package']}/references/paths.csv"):
         assert label in doc
@@ -153,6 +163,47 @@ def generated_imports(monkeypatch, tmp_path):
     for name in set(sys.modules) - initial:
         if name.startswith(("ayx_v2_", "v2_mounted")):
             sys.modules.pop(name)
+
+
+def test_fabric_wheel_reads_workbook_template_from_mounted_input(tmp_path, monkeypatch, generated_imports):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["sample"]])
+    sink = builder._node(
+        "DbFileOutput", '<File FileFormat="25">result.xlsx|||Results</File>'
+        "<FormatSpecificOptions><OutputOption>Overwrite</OutputOption></FormatSpecificOptions>",
+        (200, 100),
+    )
+    builder.connect(source, sink)
+    package = _compile(tmp_path, builder, "seeded_export")
+    config = _read_json(package / "config.yaml")
+    next(iter(config["outputs"].values()))["initial_workbook"] = r"C:\old\templates\seed.xlsx"
+    _write_config(package, config)
+
+    mount = tmp_path / "Files"
+    inputs = mount / "input"
+    inputs.mkdir(parents=True)
+    seed = Workbook()
+    seed.active.title = "Template"
+    seed.active["A1"] = "keep this sheet"
+    seed.save(inputs / "seed.xlsx")
+    seed.close()
+
+    bundle = tmp_path / "deployment"
+    report = onboard_package(package, bundle, platform="fabric", package_name="ayx_v2_seeded_export",
+                             files_root=str(mount), input_subdir="input", output_subdir="output")
+    installed = tmp_path / "installed"
+    with ZipFile(bundle / report["wheel"]) as wheel:
+        wheel.extractall(installed)
+    monkeypatch.syspath_prepend(str(installed))
+    config = _read_json(installed / report["import_name"] / "config.fabric.yaml")
+    importlib.import_module(report["import_name"]).run_pipeline(config)
+
+    output = load_workbook(mount / "output" / "result.xlsx")
+    try:
+        assert output["Template"]["A1"].value == "keep this sheet"
+        assert list(output["Results"].values) == [("Code",), ("sample",)]
+    finally:
+        output.close()
 
 
 @pytest.mark.parametrize("batch", [False, True])

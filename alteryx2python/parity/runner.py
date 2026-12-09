@@ -1196,6 +1196,9 @@ def execute_native(directory: Path, engine: Path, timeout: float = 120) -> dict:
     result.update(
         {
             "command": command,
+            "source_sha256": manifest["source_sha256"],
+            "instrumented_sha256": manifest["instrumented_sha256"],
+            "answers": manifest.get("answers"),
             "engine_sha256": file_hash(engine) if engine.is_file() else None,
             "console_sha256": hashlib.sha256(raw).hexdigest(),
             "output_sha256": {
