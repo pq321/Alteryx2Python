@@ -43,7 +43,7 @@ from .workflow_audit import (
 )
 
 
-ANALYSIS_CONTRACT_VERSION = 3
+ANALYSIS_CONTRACT_VERSION = 4
 WORKFLOWS = {".yxmd", ".yxwz"}
 PACKAGES = {".yxzp", ".zip"}
 SOURCES = WORKFLOWS | PACKAGES
@@ -538,6 +538,18 @@ def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cach
         return {**_error(source, "audit_failed", error, members, stage="inventory"), "patterns": patterns}
 
     _project_macro_patterns(patterns, audit["inventory"])
+    projection = project_workflow_audit(workflow, audit, data)
+    wave = projection["wave"]
+    return {"source": str(source), "members": list(members), "kind": "workflow",
+            "tools": sorted({node.tool_type for node in workflow.nodes}),
+            "native_evidence": "not_evaluated", "file_paths": audit["file_paths"],
+            "patterns": patterns, **projection,
+            "_identity": (path.name.casefold(), hashlib.sha256(data).hexdigest(), dependencies, wave)
+            if dependencies is not None else None}
+
+
+def project_workflow_audit(workflow, audit, saved_xml):
+    """Project compiler and inventory diagnostics into the same scan report contract."""
     runtime_checks = [item for item in audit["inventory"] if item["active"] and item.get("verification") == "runtime_required"]
     findings = [{**item, "origin": "inventory"} for item in audit["inventory"]
                 if item["active"] and item.get("verification") != "runtime_required"]
@@ -567,19 +579,15 @@ def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cach
     if primary is not None:
         primary["primary"] = True
     wave = 3 if primary is not None else 2 if any(item.get("impact") != "observation" for item in findings) else 1
-    attach_blocker_xml([*findings, *saved_findings], data, source=workflow.source_file)
+    attach_blocker_xml([*findings, *saved_findings], saved_xml, source=workflow.source_file)
     blockers = deduplicate_blockers(candidates)
     findings = [item for item in findings if item["code"] != "unresolved_macro"]
     findings.extend(item for item in blockers if item["code"] == "unresolved_macro")
-    return {"source": str(source), "members": list(members), "wave": wave, "kind": "workflow",
-            "tools": sorted({node.tool_type for node in workflow.nodes}), "findings": findings,
+    return {"wave": wave, "findings": findings,
             "saved_findings": saved_findings, "compilation": {key: value for key, value in phase_two.items()
                                                             if key != "issues"},
-            "inventory_status": inventory_status, "native_evidence": "not_evaluated",
-            "file_paths": audit["file_paths"], "runtime_checks": runtime_checks,
-            "patterns": patterns, "blockers": blockers, "missing_macros": missing_macro_references(findings),
-            "_identity": (path.name.casefold(), hashlib.sha256(data).hexdigest(), dependencies, wave)
-            if dependencies is not None else None}
+            "inventory_status": inventory_status, "runtime_checks": runtime_checks,
+            "blockers": blockers, "missing_macros": missing_macro_references(findings)}
 
 
 def _scan_package(path, source, members, work_dir, budget, macro_roots, delivery_profile):

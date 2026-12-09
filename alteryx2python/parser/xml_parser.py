@@ -303,7 +303,7 @@ def _element_to_dict(element: ElementTree.Element) -> dict[str, object]:
     if element.attrib:
         data["attributes"] = dict(element.attrib)
     text = element.text or ""
-    if element.tag != "c":
+    if element.tag not in {"c", "productionModeScript", "Y_ValueField", "X_ValueField", "LabelField", "RoleField"}:
         text = text.strip()
     if text:
         data["text"] = text
@@ -580,14 +580,16 @@ def _iter_nodes(node_element: ElementTree.Element, container_id: str | None = No
             yield from _iter_nodes(child_node, container_id=parent_tool_id)
 
 
-def _metadata_only_node(node, gui, engine, properties, configuration):
+def _metadata_only_node(node, gui, properties, configuration):
     def empty(element):
         return element is None or (not len(element) and not any(element.attrib.values())
                                    and not (element.text or "").strip())
 
     return (
         set(node.attrib) == {"ToolID"}
-        and empty(engine) and empty(configuration)
+        and all(empty(engine) for engine in (
+            *node.findall("./EngineSettings"), *node.findall("./Properties/EngineSettings")))
+        and empty(configuration)
         and (gui is None or (not any(gui.attrib.values())
                              and all(child.tag == "Position" for child in gui)))
         and (properties is None or all(child.tag in {"Configuration", "Annotation", "MetaInfo", "EngineSettings"}
@@ -649,6 +651,7 @@ class XmlWorkflowParser(BaseWorkflowParser):
         declared_references = _declared_tool_references(root)
 
         for root_node in _find_root_nodes(root):
+            container_types = {}
             for node_element, container_id in _iter_nodes(root_node):
                 node_id = node_element.attrib.get("ToolID", "")
                 gui_settings = node_element.find("GuiSettings")
@@ -668,6 +671,10 @@ class XmlWorkflowParser(BaseWorkflowParser):
 
                 configuration = node_element.find("./Properties/Configuration")
                 raw_config = _element_to_dict(configuration) if configuration is not None else {}
+                if tool_type == "Filter" and configuration is not None:
+                    expression = configuration.find("Expression")
+                    if expression is not None:
+                        raw_config["Expression"]["text"] = expression.text or ""
                 annotation = node_element.find("./Properties/Annotation")
                 annotation_config = _element_to_dict(annotation) if annotation is not None else {}
                 if tool_type in INTERFACE_CONFIG_TOOL_TYPES.union({"Action", "Error"}) and annotation_config:
@@ -675,6 +682,9 @@ class XmlWorkflowParser(BaseWorkflowParser):
                 config_tool_type = _normalize_config_only_tool_type(raw_config)
                 if config_tool_type is not None and tool_type == "UNKNOWN":
                     tool_type = config_tool_type
+                parent_is_inert = container_id is None or container_types.get(container_id) == "ToolContainer"
+                if tool_type == "ToolContainer" and parent_is_inert:
+                    container_types[node_id] = tool_type
                 if container_id is not None:
                     raw_config["container_id"] = container_id
 
@@ -698,9 +708,9 @@ class XmlWorkflowParser(BaseWorkflowParser):
                     "raw_gui_settings": _element_to_dict(gui_settings) if gui_settings is not None else {},
                     "meta_info": schema_by_connection,
                 }
-                if (tool_type == "UNKNOWN" and container_id is None and node_id not in declared_references
+                if (tool_type == "UNKNOWN" and parent_is_inert and node_id not in declared_references
                         and node_id not in incoming_edge_ids and node_id not in outgoing_edge_ids
-                        and _metadata_only_node(node_element, gui_settings, engine_settings,
+                        and _metadata_only_node(node_element, gui_settings,
                                                 node_element.find("Properties"), configuration)):
                     metadata["saved_metadata_placeholder"] = True
                 catalog_entry = catalog_entry_for_plugin(plugin_name)

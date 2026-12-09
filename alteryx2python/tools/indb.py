@@ -22,6 +22,7 @@ from alteryx2python.tools.formula import formula_tool
 from alteryx2python.tools.join import join_tool
 from alteryx2python.tools.sample import sample_tool
 from alteryx2python.tools.select import select_tool
+from alteryx2python.tools.sort import sort_binary_frame
 from alteryx2python.tools.summarize import summarize_tool
 from alteryx2python.tools.transpose import transpose_tool
 from alteryx2python.tools.union import union_tool
@@ -178,6 +179,38 @@ def _identity(inputs, config, context):
     return {"Output": _frame(inputs).copy()}
 
 
+def stream_out_options(config):
+    """Validate only Stream Out settings; stale sort fields do not enable sorting."""
+    from alteryx2python.file_capabilities import option_has_content
+
+    normalized = config if "stream_out_sort" in config else _parse_stream_out(config).normalized_config
+    for label, option in normalized.get("stream_out_sql", {}).items():
+        if option_has_content(option):
+            raise NotImplementedError(f"LockInStreamOut active {label} requires a database execution adapter")
+    enabled = str(normalized.get("stream_out_sort") or "").strip().casefold()
+    if enabled in {"", "false", "0"}:
+        return [], []
+    if enabled not in {"true", "1"}:
+        raise ValueError("LockInStreamOut has an invalid sort flag")
+    keys = normalized.get("stream_out_keys") or []
+    if not keys or normalized.get("stream_out_implicit_order"):
+        raise NotImplementedError("LockInStreamOut enabled sorting requires explicit ordered fields and directions")
+    fields, ascending = [], []
+    for name, order in keys:
+        direction = str(order or "").casefold()
+        if (not isinstance(name, str) or not name.strip() or name == "[None]"
+                or name.casefold() in {field.casefold() for field in fields}
+                or direction not in {"ascending", "descending"}):
+            raise ValueError("LockInStreamOut has an invalid or duplicate sort field or direction")
+        fields.append(name)
+        ascending.append(direction == "ascending")
+    return fields, ascending
+
+
+def stream_out_frame(frame, fields, ascending):
+    return sort_binary_frame(frame, fields, ascending) if fields else frame.copy()
+
+
 def _record(context, tool_type, inputs, outputs, config):
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
@@ -242,7 +275,9 @@ class _InDBTool(BaseTool):
                 result = _DELEGATES[self.tool_type](inputs, normalized, context)
         elif self.tool_type in {"LockInInput", "LockInDynamicInput"}:
             result = _input(inputs, config, context)
-        elif self.tool_type in {"LockInStreamIn", "LockInStreamOut"}:
+        elif self.tool_type == "LockInStreamOut":
+            result = {"Output": stream_out_frame(_frame(inputs), *stream_out_options(config))}
+        elif self.tool_type == "LockInStreamIn":
             result = _identity(inputs, config, context)
         elif self.tool_type in {"LockInOutput", "LockInDynamicOutput"}:
             result = _output(inputs, config, context)
@@ -354,7 +389,52 @@ def _parse_common(raw: dict[str, Any]) -> ToolParserResult:
     return ToolParserResult(out)
 
 
+def _parse_stream_out(raw):
+    from alteryx2python.file_capabilities import option_has_content
+
+    config = raw.get("Configuration", raw)
+    if not isinstance(config, dict):
+        config = {}
+    normalized = _parse_common(raw).normalized_config
+    info = config.get("SortInfo")
+    info = info if isinstance(info, dict) else {}
+    flag = config.get("Sort", info.get("Sort"))
+    if flag is None:
+        flag = next((config[name] for name in ("SortRecords", "SortEnabled", "SortOutput", "SortBeforeStreaming")
+                     if name in config), info if "value" in attributes(info) else None)
+    nested = flag.get("SortInfo") if isinstance(flag, dict) else None
+    sort = (flag if isinstance(flag, dict) and "Field" in flag else
+            nested or (info if "Field" in info else None) or config.get("SortFields"))
+    keys = []
+    if isinstance(sort, dict):
+        for item in as_list(sort.get("Field")):
+            field = attributes(item)
+            keys.append((field.get("field", field.get("name")), field.get("order", field.get("direction"))))
+    sql_keys = {"presql": "PreSQL", "postsql": "PostSQL", "prestatement": "PreSQL", "poststatement": "PostSQL",
+                "presqlstatement": "PreSQL", "postsqlstatement": "PostSQL"}
+    statements = {}
+    pending = [config]
+    while pending:
+        item = pending.pop()
+        for key, option in item.items():
+            if sql_key := sql_keys.get(key.casefold()):
+                if (str(attributes(option).get("enabled", "true")).casefold() not in {"false", "0"}
+                        and option_has_content(option)):
+                    statements[sql_key] = option
+            else:
+                pending.extend(child for child in as_list(option) if isinstance(child, dict))
+    normalized.update(
+        stream_out_sort=attributes(flag).get("value", text(flag)),
+        stream_out_keys=keys,
+        stream_out_sql=statements,
+        stream_out_implicit_order=any(option_has_content(config.get(key))
+                                      for key in ("OrderBy", "SortExpression", "SortQuery")),
+    )
+    return ToolParserResult(normalized)
+
+
 PARSERS = {name: _parse_common for name in _ANCHORS}
+PARSERS["LockInStreamOut"] = _parse_stream_out
 
 # Integration consumes callables.  Keep classes available for callers that
 # need introspection, while exposing the required (inputs, config, context)

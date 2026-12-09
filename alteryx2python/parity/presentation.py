@@ -38,6 +38,8 @@ def add_parser(subparsers, handler):
     steps = demo.add_subparsers(dest="step", required=True)
     inspect = steps.add_parser("inspect", help="Choose or inspect a workflow and start a presentation case")
     inspect.add_argument("workflow", nargs="?")
+    inspect.add_argument("--answers", type=Path, help="App answers JSON for answer-specialized preflight")
+    inspect.add_argument("--macro-root", type=Path, action="append", default=[], help="Additional macro search directory")
     inspect.add_argument("--output-dir", type=Path, metavar="PATH",
                          help="Parent directory for this inspection and its migration case")
     inspect.add_argument("--archive", action="store_true",
@@ -191,7 +193,8 @@ def run(args, inspect_workflow, format_inspect):
         with TemporaryDirectory(prefix=".inspect-", dir=inspection_parent) as staging:
             staged = Path(staging) / "reports"
             report, status = inspect_workflow(argparse.Namespace(
-                workflow=workflow, summary=True, compact=False, output_dir=staged, answers=None,
+                workflow=workflow, summary=True, compact=False, output_dir=staged,
+                answers=getattr(args, "answers", None), macro_root=getattr(args, "macro_root", ()),
             ))
             if getattr(args, "archive", False):
                 base = inspection
@@ -216,7 +219,7 @@ def run(args, inspect_workflow, format_inspect):
                 "probe_mode": "outputs_only",
                 "case": None,
             })
-            for key in ("inspect_report", "audit_report"):
+            for key in ("inspect_report", "audit_report", "blocker_details_report"):
                 staged_report = Path(report[key])
                 published = inspection / staged_report.name
                 staged_report.replace(published)

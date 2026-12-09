@@ -7,6 +7,7 @@ import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path, PureWindowsPath
+import re
 from xml.etree import ElementTree as ET
 
 
@@ -133,6 +134,72 @@ def _package_macro_candidates(name, owner):
     return indexes[owner].get(name.casefold(), ())
 
 
+def _parent_independent_bindings(root):
+    file_names = {"file", "filename", "inputfile", "outputfile", "filepath",
+                  "attachment", "attachmentfile", "attachmentpath", "outputfilename", "inputfilename",
+                  "inputpath", "outputpath", "sourcefile", "destinationfile", "templatefile",
+                  "programname", "cmdprogramname"}
+    directory_names = {"workingdir", "workingdirectory", "cmdworkingdir", "directory", "folder", "path", "basedir"}
+    path_names = file_names | directory_names
+    working_dirs = {"workingdir", "workingdirectory", "cmdworkingdir"}
+
+    def key(name):
+        return name.casefold().replace("_", "").replace("-", "")
+
+    def absolute(value, *, selector=False):
+        if selector:
+            value = value.split("|||", 1)[0]
+        value = value.strip()
+        return (not re.search(r'[%$*?{}\[\]]', value)
+                and (PureWindowsPath(value).is_absolute() or Path(value).is_absolute()))
+
+    def has_working_dir(element):
+        return any(key(child.tag) in working_dirs and (
+            (child.text or "").strip() or any(value.strip() for value in child.attrib.values())
+        ) for child in element.iter()) or any(
+            key(attribute) in working_dirs and value.strip()
+            for child in element.iter() for attribute, value in child.attrib.items()
+        )
+
+    pending = [(root, "")]
+    while pending:
+        element, inherited = pending.pop()
+        tag = key(element.tag)
+        named_binding = key(element.get("name", "")) if tag == "value" else ""
+        kind = tag if tag in path_names else named_binding if named_binding in path_names else inherited
+        if tag in {"multifile", "dynamicfilename"} and element.get("value", element.text or "").strip().casefold() not in {
+                "", "false", "0"}:
+            return False
+        if tag in {"node", "event"}:
+            plugin = element.find("GuiSettings")
+            if ((plugin is not None and "runcommand" in plugin.get("Plugin", "").casefold())
+                    or any(key(child.tag) == "cmdprogramname" for child in element)):
+                if not has_working_dir(element):
+                    return False
+        if kind and (value := (element.text or "").strip()) and not absolute(value, selector=kind in file_names):
+            return False
+        for attribute, value in element.attrib.items():
+            name = key(attribute)
+            if name == "name" and named_binding in path_names:
+                continue
+            if kind and name in {"dynamic", "field", "isfield", "usedatafield", "expression", "binding", "parameter"} and value:
+                if value.casefold() not in {"false", "0"}:
+                    return False
+            if kind and name in {"value", "name"}:
+                name = kind
+            if name in path_names and value and not absolute(value, selector=name in file_names):
+                return False
+        pending.extend((child, kind if key(child.tag) in {"value", "settings", "attachment"} else "")
+                       for child in element)
+    # A dynamic filename or a workflow action can replace an otherwise absolute
+    # binding after the definition has been loaded.
+    if any(key(item.tag) in {"dynamicinput", "dynamicoutput", "actions", "dynamicfilename"}
+           and (len(item) or (item.text or "").strip() or item.attrib)
+           for item in root.iter()):
+        return False
+    return True
+
+
 def _package_definition_key(path, owner, tree=()):
     """Compare copies inside their owner without collapsing distinct relative bindings."""
     if path in tree or not path.is_relative_to(owner):
@@ -145,7 +212,7 @@ def _package_definition_key(path, owner, tree=()):
         if not raw:
             continue
         relative = Path(raw.replace("\\", "/"))
-        if PureWindowsPath(raw).drive or relative.is_absolute():
+        if PureWindowsPath(raw).anchor or relative.is_absolute() or re.search(r'[%$*?{}\[\]]', raw):
             return None
         candidates = ((base / relative).resolve() for base in (path.parent, owner))
         child = next((candidate for candidate in candidates if candidate.is_relative_to(owner)
@@ -153,8 +220,7 @@ def _package_definition_key(path, owner, tree=()):
         if child is None or (identity := _package_definition_key(child, owner, (*tree, path))) is None:
             return None
         dependencies.append(identity)
-    if any((element.text or "").strip() for tag in ("File", "FileName", "OutputFile", "Attachment")
-           for element in root.iter(tag)):
+    if not _parent_independent_bindings(root):
         dependencies.append(str(path.parent))
     return hashlib.sha256(data).hexdigest(), tuple(dependencies)
 

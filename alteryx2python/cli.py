@@ -102,6 +102,8 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     inspect_mode.add_argument("--summary", action="store_true", help="Print a preflight summary and save inspect.json and audit.json")
     inspect_parser.add_argument("--output-dir", type=Path, help="New report directory for --summary (default: reports/demo-inspect/inspect-*)")
     inspect_parser.add_argument("--answers", type=Path, help="App answers JSON for the --summary preflight")
+    inspect_parser.add_argument("--macro-root", type=Path, action="append", default=[],
+                                help="Additional macro search directory for --summary (repeatable)")
     inspect_parser.add_argument("--log")
     inspect_parser.set_defaults(func=_inspect_command)
 
@@ -380,20 +382,25 @@ def _demo_command(args):
 
 
 def _inspect_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
-    if not args.summary and (args.output_dir is not None or args.answers is not None):
-        raise ValueError("--output-dir and --answers require --summary")
+    macro_roots = getattr(args, "macro_root", ())
+    if not args.summary and (args.output_dir is not None or args.answers is not None or macro_roots):
+        raise ValueError("--output-dir, --answers, and --macro-root require --summary")
     if args.workflow is None and not args.summary:
         raise ValueError("Provide a workflow path or use --summary to select a file")
     path = Path(args.workflow) if args.workflow is not None else _pick_inspection_workflow()
     if path is None:
         return {"command": "inspect", "status": "cancelled"}, 0
-    workflow = XmlWorkflowParser().parse(path.resolve() if args.summary else path)
+    parser = XmlWorkflowParser()
+    if args.summary:
+        path = path.resolve()
+        saved_xml = path.read_bytes()
+        workflow = parser.parse_xml(saved_xml, path)
+        return _inspect_summary_report(workflow, _inspection_report(workflow), args.output_dir, args.answers,
+                                       macro_roots, saved_xml=saved_xml)
+    workflow = parser.parse(path)
     if args.compact:
         return _compact_report(workflow), 0
-    report = _inspection_report(workflow)
-    if args.summary:
-        return _inspect_summary_report(workflow, report, args.output_dir, args.answers)
-    return report, 0
+    return _inspection_report(workflow), 0
 
 
 def _inspection_report(workflow: Any) -> dict[str, Any]:
@@ -485,11 +492,14 @@ def _pick_inspection_workflow() -> Path | None:
     return Path(selected) if selected else None
 
 
-def _inspect_summary_report(workflow, inspection, output_dir, answers_file):
+def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macro_roots=(), *, saved_xml):
     from dataclasses import asdict
     from tempfile import mkdtemp
 
+    from alteryx2python.diagnostics import blocker_details_markdown, blocker_summary, deduplicate_blockers
+    from alteryx2python.generator.macro_sources import explicit_macro_roots, portfolio_macro_roots
     from alteryx2python.parity.runner import write_json
+    from alteryx2python.portfolio import project_workflow_audit
     from alteryx2python.runtime.app_config import list_questions
     from alteryx2python.workflow_audit import audit_workflow
 
@@ -500,9 +510,24 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file):
         inspection["question_error"] = str(exc)
     inspection["questions"] = questions
     answers = _read_answers(answers_file) if answers_file is not None else None
-    audit = audit_workflow(
-        workflow, answers=answers, parameter_mode="specialized", staged_input_preflight=True,
-    )
+    roots = tuple(root.resolve(strict=True) for root in macro_roots)
+    if any(not root.is_dir() for root in roots):
+        raise ValueError("Every --macro-root must be a directory")
+    parameter_mode = "dynamic" if answers_file is None else "specialized"
+    perspective = "dynamic" if parameter_mode == "dynamic" else "answer-specialized"
+    with explicit_macro_roots(roots), portfolio_macro_roots((Path(workflow.source_file).parent, *roots)):
+        audit = audit_workflow(workflow, answers=answers, parameter_mode=parameter_mode,
+                               staged_input_preflight=True, delivery_scan=True)
+    projection = project_workflow_audit(workflow, audit, saved_xml)
+    blockers = [issue for issue in projection["blockers"] if issue["category"] != "delivery_policy"]
+    policies = deduplicate_blockers([issue for issue in projection["findings"]
+                                    if issue.get("category") == "delivery_policy"])
+    notices = [issue for issue in [*projection["findings"], *projection["saved_findings"]]
+               if not issue.get("category")]
+    status = "needs_review" if blockers or "question_error" in inspection or audit["phase_two"]["status"] == "deferred" else "completed"
+    inspection.update(analysis_mode=perspective, macro_roots=[str(root) for root in roots])
+    audit.update(status=status, analysis_mode=perspective, blockers=blockers, delivery_policy=policies,
+                 runtime_checks=projection["runtime_checks"], notices=notices)
     if output_dir is None:
         report_root = Path("reports/demo-inspect").resolve()
         report_root.mkdir(parents=True, exist_ok=True)
@@ -512,10 +537,14 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file):
         output_dir.mkdir(parents=True, exist_ok=False)
     inspect_path = output_dir / "inspect.json"
     audit_path = output_dir / "audit.json"
+    details_path = output_dir / "blocker-details.md"
     write_json(inspect_path, inspection)
     write_json(audit_path, audit)
-
-    status = "needs_review" if "question_error" in inspection else audit["status"]
+    details = blocker_details_markdown(blocker_summary([
+        {"source": workflow.source_file, "members": [], "blockers": blockers},
+    ]))
+    details_path.write_text("\n".join(["# Conversion blockers", "", f"Analysis: {perspective}.", "", *details]) + "\n",
+                            encoding="utf-8")
     return {
         "command": "inspect",
         "status": status,
@@ -528,10 +557,15 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file):
         "input_paths": inspection["input_paths"],
         "dynamic_inputs": inspection["dynamic_inputs"],
         "warnings": inspection["warnings"],
-        "active_issues": [issue for issue in audit["inventory"] if issue["active"]],
+        "analysis_mode": perspective,
+        "blockers": blockers,
+        "delivery_policy": policies,
+        "runtime_checks": projection["runtime_checks"],
+        "notices": notices,
         "phase_two": audit["phase_two"],
         "inspect_report": str(inspect_path),
         "audit_report": str(audit_path),
+        "blocker_details_report": str(details_path),
     }, 0 if status == "completed" else 2
 
 
@@ -547,7 +581,7 @@ def _format_inspect_summary(report: dict[str, Any]) -> str:
     lines = [
         f'Workflow: {Path(workflow["source_file"]).name}',
         f'Graph: {workflow["node_count"]} nodes, {workflow["edge_count"]} connections, {report["tool_type_count"]} tool types',
-        f'Preflight: {report["status"]} | Phase 2 compile: {phase_two["status"]} | Native parity: unverified',
+        f'Preflight: {report["status"]} ({report["analysis_mode"]}) | Phase 2 compile: {phase_two["status"]} | Native parity: unverified',
         f'App answers: {Path(report["answers_file"]).name if report["answers_file"] else "saved workflow defaults"}'
         if questions else "App questions: none detected",
     ]
@@ -568,7 +602,8 @@ def _format_inspect_summary(report: dict[str, Any]) -> str:
     if phase_two.get("staged_input_nodes"):
         ids = ", ".join(phase_two["staged_input_nodes"])
         lines.append(f"Phase 2 preflight assumes Step 2 stages Input Data nodes {ids}.")
-    for label, issues in (("Active issues", report["active_issues"]), ("Phase 2 blockers", phase_two.get("issues", []))):
+    for label, issues in (("Conversion blockers", report["blockers"]), ("Runtime checks", report["runtime_checks"]),
+                          ("Delivery policy", report["delivery_policy"]), ("Non-blocking notices", report["notices"])):
         lines.append(f"{label}: {len(issues)}")
         for issue in issues[:3]:
             location = issue.get("node_id")
@@ -576,8 +611,10 @@ def _format_inspect_summary(report: dict[str, Any]) -> str:
             if not issue.get("reason") and not issue.get("message") and issue.get("field"):
                 reason = f'{reason} ({issue["field"]})'
             reason = " ".join(reason.split())
-            lines.append(f'  {f"Node {location}: " if location else ""}{reason[:160]}')
-    lines.extend((f'Inspect report: {report["inspect_report"]}', f'Audit report: {report["audit_report"]}'))
+            site = " ".join(filter(None, (f"Node {location}" if location else "", issue.get("tool_type"))))
+            lines.append(f'  {f"{site}: " if site else ""}{reason[:160]}')
+    lines.extend((f'Inspect report: {report["inspect_report"]}', f'Audit report: {report["audit_report"]}',
+                  f'Blocker details: {report["blocker_details_report"]}'))
     return "\n".join(lines)
 
 
@@ -736,7 +773,7 @@ def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], i
             cache_dir=args.cache_dir, max_xml_bytes=args.max_xml_mb * 1024**2, delivery_profile=args.delivery_profile,
         )
     except CheckpointCompatibilityError as error:
-        print(str(error), file=sys.stderr)
+        print(f"{error}. Use --rescan or a new output directory to rebuild the analysis.", file=sys.stderr)
         raise
     except FileExistsError as error:
         if error.args == (args.output_dir.resolve(),):

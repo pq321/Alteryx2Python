@@ -981,6 +981,7 @@ def render_io_utils_py(
     needs_excel_out: bool = False,
     needs_render_html: bool = False,
     needs_render_xlsx: bool = False,
+    needs_render_pdf: bool = False,
     needs_email: bool = False,
     needs_commands: bool = False,
     needs_events: bool = False,
@@ -1031,7 +1032,7 @@ def render_io_utils_py(
                 out_df = _restore_reference_types(df, entry)
         ''').strip()
 
-    sections: list[str] = ['"""Configuration loading and native table I/O utilities."""\n\n' + "\n".join(sorted(set(imports)))]
+    sections: list[str] = ['"""Configuration loading and native table I/O utilities."""']
     sections.extend(reference_linker.definitions.values())
 
     sections.append(
@@ -1229,7 +1230,7 @@ def render_io_utils_py(
         str(event.get("kind", "")).startswith("email") for event in spec.events
     ) else None
     native_delivery = io_linker.function(deliver_native_email) if needs_email else None
-    render = io_linker.function(render_report) if needs_render_html or needs_render_xlsx else None
+    render = io_linker.function(render_report) if needs_render_html or needs_render_xlsx or needs_render_pdf else None
     bound_render = io_linker.function(render_options) if render and any(
         "render_settings" in entry for entry in spec.outputs.values()
     ) else None
@@ -1279,7 +1280,8 @@ def render_io_utils_py(
         partitions = io_linker.function(multi_file_partitions)
         validate_paths = io_linker.function(validate_multi_file_paths)
     if io_linker.definitions:
-        sections.append(io_linker.render().removeprefix("from __future__ import annotations\n").strip())
+        imports.extend(io_linker.future_imports())
+        sections.append(io_linker.render(include_future=False).strip())
     sections.append(f"_split_table_reference = {split_reference}")
     if dynamic_in or dynamic_out:
         sections.append(f"apply_table_binding = {table_binding}")
@@ -1635,7 +1637,7 @@ def render_io_utils_py(
         writer_code += "\n\n" + textwrap.indent(
             textwrap.dedent(
                 f"""
-                if fmt in {{"render_html", "render_xlsx"}}:
+                if fmt in {{"render_html", "render_xlsx", "render_pdf"}}:
                     __RENDER_BINDING__
                     runtime = config.get("runtime", {{}})
                     workflow_base = Path(runtime.get("input_dir") or PACKAGE_DIR) if runtime.get("use_workflow_output_paths") else None
@@ -1929,6 +1931,8 @@ def render_io_utils_py(
             ).strip()
         )
 
+    ordered_imports = sorted(set(imports), key=lambda line: (not line.startswith("from __future__ import "), line))
+    sections[0] += "\n\n" + "\n".join(ordered_imports)
     rendered = "\n\n\n".join(sections) + "\n"
     if yxdb_reader:
         rendered = rendered.replace("_read_yxdb(path", f"{yxdb_reader}(path")

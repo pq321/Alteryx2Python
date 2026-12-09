@@ -310,20 +310,26 @@ def validate_delivery_config(node, cfg, delivery_profile):
             delivery.smtp_security(cfg.get("encryption"))
         except ValueError as exc:
             defects.append({"code": "invalid_smtp_encryption", "detail": str(exc)})
-        port = str(cfg.get("smtp_port") or "")
-        if port and (not port.isascii() or not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535):
-            defects.append({"code": "invalid_smtp_port", "detail": "SMTP port must be between 1 and 65535"})
+        try:
+            delivery.smtp_endpoint(cfg.get("smtp_server"), cfg.get("smtp_port"))
+        except ValueError as exc:
+            code = "invalid_smtp_port" if str(exc).startswith("SMTP port must") else "invalid_smtp_endpoint"
+            defects.append({"code": code, "detail": str(exc)})
         for key in ("smtp_username_env", "smtp_password_env"):
             if key in cfg and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", str(cfg[key])):
                 defects.append({"code": "invalid_smtp_binding", "detail": f"Invalid environment binding: {key}"})
     return {"requires_profile": required, "defects": defects}
 
 
-def validate_event_email(event, profile):
-    return validate_delivery_config("Email", {
+def event_email_config(event):
+    return {
         "from": event["sender"], "to": event["recipient"], "smtp_port": event["port"],
-        "encryption": event["security"], "dcm": event["dcm"],
-    }, profile)
+        "smtp_server": event.get("host", ""), "encryption": event["security"], "dcm": event["dcm"],
+    }
+
+
+def validate_event_email(event, profile):
+    return validate_delivery_config("Email", event_email_config(event), profile)
 
 
 def extract_config(
@@ -796,8 +802,7 @@ def extract_config(
             if any(binding["node_id"] == node.node_id and binding["kind"] == "file"
                    for binding in workflow.metadata.get("action_bindings", ())):
                 entry["render_settings"] = {name: value for name, value in cfg.items()
-                    if name in {"render_format", "temp_file_type", "batch_mode", "data_field", "group_field",
-                                "filename_modifier", "show_header", "show_footer", "header_field", "footer_field"}
+                    if name in delivery_tools.RENDER_BINDING_SETTINGS
                     and value is not None}
                 entry["render_default"] = delivery_profile or ""
             spec.outputs[key] = entry

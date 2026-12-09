@@ -49,10 +49,10 @@ def test_stripping_tracing_preserves_empty_class_syntax():
 
     from alteryx2python.generator.source_linker import RemoveTracing
 
-    tree = ast.parse("class Marker:\n    context.record_node(name)\n")
-    transformed = RemoveTracing().visit(tree)
+    tree = ast.parse("def adapter(context):\n    class Marker:\n        context.record_node(name)\n").body[0]
+    transformed = RemoveTracing().apply(tree)
     assert isinstance(transformed.body[0].body[0], ast.Pass)
-    compile(ast.fix_missing_locations(transformed), "<generated>", "exec")
+    compile(ast.fix_missing_locations(ast.Module(body=[transformed], type_ignores=[])), "<generated>", "exec")
 
 
 def test_amp_excel_copy_preserves_sheet_selection_and_cell_values(tmp_path, monkeypatch):

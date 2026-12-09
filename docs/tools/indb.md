@@ -3,9 +3,14 @@
 `alteryx2python.tools.indb` provides local implementations for the installed
 In-DB catalog (`LockIn*`). Transformations use the same pandas semantics as the
 canonical tools and preserve the original `LockIn...` tool type in execution
-traces. `LockInInput`/`LockInOutput` (and stream/dynamic variants) require an
+traces. `LockInInput`/`LockInOutput` (and their dynamic variants) require an
 explicit local sqlite database (`connection`/`database`) and table or query;
 remote connection strings and implicit credentials are rejected.
+
+`LockInStreamOut` passes rows through in incoming order when sorting is absent
+or disabled, even if saved sort keys remain. When enabled, it requires explicit
+fields and directions and applies a stable local sort. Database-specific
+collation and active pre/post SQL are not translated.
 
 For a saved `LockInInput` File descriptor such as `File:example.indbc`, supply
 an operator-approved mapping through the `A2P_INDB_CONNECTIONS` environment

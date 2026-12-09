@@ -308,14 +308,15 @@ def f(x):
 '''))
     ast.parse(ast.unparse(ast.fix_missing_locations(simplified)))
 
-    untraced = RemoveTracing().visit(ast.parse('''
+    untraced = RemoveTracing().apply(ast.parse('''
 def g(context, x):
     try:
         return int(x)
     except ValueError:
         context.record_node('1', {})
     return x
-'''))
+''').body[0])
+    assert isinstance(untraced.body[0].handlers[0].body[0], ast.Pass)
     ast.parse(ast.unparse(ast.fix_missing_locations(untraced)))
 
     lines, anchors = lower_python_script(

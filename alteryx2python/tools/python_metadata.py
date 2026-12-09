@@ -28,6 +28,12 @@ def dataframe_metadata(frame):
     return result
 
 
+def python_tool_dataframe_metadata(frame):
+    if not isinstance(frame, pd.DataFrame):
+        raise TypeError('Python Tool readMetadata requires a DataFrame or a statically known input connection name')
+    return dataframe_metadata(frame)
+
+
 def write_dataframe_metadata(frame, columns):
     if not isinstance(frame, pd.DataFrame):
         raise TypeError('Python Tool write requires a dataframe')

@@ -98,6 +98,9 @@ def parse_report_layout_config(raw_config: dict[str, Any]) -> ToolParserResult:
 
 
 def parse_report_render_config(raw_config: dict[str, Any]) -> ToolParserResult:
+    styles = child(raw_config, "DefaultStyles")
+    text_style = next((attributes(style) for style in as_list(child(styles, "Style") or None)
+                       if attributes(style).get("Name") == "TextStyle"), {})
     return ToolParserResult(
         normalized_config={
             "render_format": text(child(raw_config, "RenderFormat"), "") or attributes(child(raw_config, "RenderFormat")).get("value", ""),
@@ -111,7 +114,10 @@ def parse_report_render_config(raw_config: dict[str, Any]) -> ToolParserResult:
             "show_footer": _bool_attr(child(raw_config, "ShowFooter")),
             "header_field": text(child(raw_config, "HeaderField"), ""),
             "footer_field": text(child(raw_config, "FooterField"), ""),
+            "separator": text(child(raw_config, "Separator"), ""),
             "portrait_mode": _bool_attr(child(raw_config, "PortraitMode")),
+            "paper_type": attributes(child(raw_config, "PaperType")),
+            "text_style": text_style,
         }
     )
 

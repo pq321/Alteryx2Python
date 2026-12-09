@@ -98,7 +98,7 @@ def _report_fragment_tool(
 ) -> dict[str, pd.DataFrame]:
     runtime = context.runtime_config or {}
     if (runtime.get("_render_reporting") or runtime.get("delivery_profile")) and tool_type in {
-        "PortfolioComposerTable", "PortfolioComposerText", "PortfolioComposerLayout",
+        "PortfolioComposerTable", "PortfolioComposerText", "PortfolioComposerLayout", "AlteryxReportChartGui",
     }:
         from alteryx2python.tools.report_fragments import report_operation, report_text
 
