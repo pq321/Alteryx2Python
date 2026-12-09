@@ -709,6 +709,7 @@ class _SubgraphEmitter:
         self.needs_commands = False
         self.needs_render_html = False
         self.needs_render_xlsx = False
+        self.needs_render_pdf = False
         self.needs_email = False
         self.needs_file_exists = False
         self.expression_needs_file_exists = False
@@ -1550,6 +1551,16 @@ class _SubgraphEmitter:
         if kind == "LockInInput":
             return lower_action_sqlite(cfg, bindings, param_names, self.linker), imps, self._binding_params(bindings, param_names), [], False, {}
 
+        if kind == "LockInStreamOut":
+            from alteryx2python.tools.indb import stream_out_frame, stream_out_options
+
+            try:
+                fields, directions = stream_out_options(cfg)
+            except (ValueError, NotImplementedError) as exc:
+                raise UnsupportedLowering(f"{kind} #{node.node_id}: {exc}") from exc
+            function = self.linker.function(stream_out_frame)
+            return [f"return {function}({frame}, {fields!r}, {directions!r})"], imps, params_used, [], False, {}
+
         if kind == "DateTimeNow":
             from alteryx2python.tools.datetime import datetime_tool_format
             from alteryx2python.tools.datetimenow import date_time_frame
@@ -1602,7 +1613,7 @@ class _SubgraphEmitter:
                 return [f"return macro_scope.run_operation({key!r}{args})"], imps, params_used, ["macro_scope"], False, {}
             return [f"return operations[{key!r}]({call_args})"], imps, params_used, ["operations"], False, {}
 
-        if kind in {"PortfolioComposerTable", "PortfolioComposerText", "PortfolioComposerLayout"}:
+        if kind in {"PortfolioComposerTable", "PortfolioComposerText", "PortfolioComposerLayout", "AlteryxReportChartGui"}:
             from alteryx2python.tools.report_fragments import report_operation, report_text
 
             try:
@@ -1959,6 +1970,8 @@ class _SubgraphEmitter:
         src = textwrap.dedent(inspect.getsource(fn))
         tree = strip_annotations(ast.parse(src).body[0])
         tree.name, tree.decorator_list = "_stage_impl", []
+        tracing = RemoveTracing()
+        tree = tracing.apply(tree)
         tree.args = ast.arguments(
             posonlyargs=[],
             args=[ast.arg(v) for v in arg_names.values()],
@@ -1968,7 +1981,6 @@ class _SubgraphEmitter:
             vararg=None,
             kwarg=None,
         )
-        tree = RemoveTracing().visit(tree)
         if node.tool_type == "Tile":
             keys = ("method", "group_fields", "num_tiles", "sort_field", "sum_field", "field",
                     "cutoffs", "unique_fields", "dont_sort", "name_field", "equal_records_group_field")
@@ -1976,9 +1988,7 @@ class _SubgraphEmitter:
         tree = _Specialize(cfg, arg_names, {}).visit(tree)
         tree = _ReturnFrames(outputs).visit(tree)
         tree = simplify_template(tree)
-        import warnings
-
-        ns = {**fn.__globals__, **inspect.getclosurevars(fn).nonlocals, "warnings": warnings}
+        ns = {**fn.__globals__, **inspect.getclosurevars(fn).nonlocals, **tracing.globals()}
         tree = self.linker.bind_globals(tree, ns)
         tree = simplify_template(tree)
         return [ast.unparse(ast.fix_missing_locations(stmt)) for stmt in tree.body]
@@ -2213,6 +2223,8 @@ class _SubgraphEmitter:
                     self.needs_render_html = True
                 elif out_fmt == "render_xlsx":
                     self.needs_render_xlsx = True
+                elif out_fmt == "render_pdf":
+                    self.needs_render_pdf = True
                 elif out_fmt.startswith("email"):
                     self.needs_email = True
 
@@ -3180,6 +3192,7 @@ class ModularPackageGenerator:
         formats = {entry.get("format", "") for entry in config_spec.outputs.values()}
         emitter.needs_render_html = "render_html" in formats
         emitter.needs_render_xlsx = "render_xlsx" in formats
+        emitter.needs_render_pdf = "render_pdf" in formats
         emitter.needs_email = any(fmt.startswith("email_") for fmt in formats)
         pipeline_py, node_mappings = emitter.compile_pipeline()
 
@@ -3221,6 +3234,7 @@ class ModularPackageGenerator:
                 needs_excel_out=emitter.needs_excel_out,
                 needs_render_html=emitter.needs_render_html,
                 needs_render_xlsx=emitter.needs_render_xlsx,
+                needs_render_pdf=emitter.needs_render_pdf,
                 needs_email=emitter.needs_email,
                 needs_commands=emitter.needs_commands,
                 needs_events=bool(config_spec.events),

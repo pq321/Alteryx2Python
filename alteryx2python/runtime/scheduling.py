@@ -1,7 +1,7 @@
 """Ordering constraints for barriers, control containers, and shared files."""
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from graphlib import CycleError, TopologicalSorter
 from itertools import combinations, pairwise
 import ntpath
@@ -16,8 +16,9 @@ class SchedulingConflictError(ValueError):
 
     code = "inferred_scheduling_conflict"
 
-    def __init__(self, cycle, reasons):
+    def __init__(self, cycle, reasons, *, ambiguous=False):
         self.cycle = tuple(cycle)
+        self.ambiguous = ambiguous
         self.constraints = tuple(
             (before, after, tuple(sorted(reasons[before, after])))
             for before, after in pairwise(cycle)
@@ -26,7 +27,9 @@ class SchedulingConflictError(ValueError):
             f"{before} -> {after} ({', '.join(descriptions)})"
             for before, after, descriptions in self.constraints
         )
-        super().__init__(f"Inferred scheduling constraints create a cycle in the saved DAG: {details}")
+        problem = ("Competing barrier resolutions produce conflicting tool orders" if ambiguous
+                   else "Inferred scheduling constraints create a cycle in the saved DAG")
+        super().__init__(f"{problem}: {details}")
 
 
 def _dependency_cycle(pairs):
@@ -209,77 +212,180 @@ def container_members(container, by_id, children_by_parent=None):
     return members
 
 
+def _successors(pairs):
+    result = defaultdict(set)
+    for before, after in pairs:
+        result[before].add(after)
+    return result
+
+
+def _descendants(starts, successors):
+    seen, pending = set(), list(starts)
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(successors.get(current, ()))
+    return seen
+
+
+def _cyclic_components(pairs):
+    """Iterative Kosaraju decomposition (workflow depth is not bounded)."""
+    forward = _successors(pairs)
+    reverse = _successors((after, before) for before, after in pairs)
+    seen, order = set(), []
+    for start in sorted(forward.keys() | reverse.keys()):
+        pending = [(start, False)]
+        while pending:
+            node, finished = pending.pop()
+            if finished:
+                order.append(node)
+            elif node not in seen:
+                seen.add(node)
+                pending.append((node, True))
+                pending.extend((target, False) for target in forward.get(node, ()))
+    seen.clear()
+    for start in reversed(order):
+        if start in seen:
+            continue
+        component, pending = set(), [start]
+        while pending:
+            node = pending.pop()
+            if node not in seen:
+                seen.add(node)
+                component.add(node)
+                pending.extend(reverse.get(node, ()))
+        if len(component) > 1 or start in forward.get(start, ()):
+            yield component
+
+
+def _barrier_component(hard, obligations, enclosing):
+    """Find a unique DAG with a retained strict-enclosure witness per waiver."""
+    initial = frozenset(obligations)
+    pending, seen = [initial], set()
+    solution = None
+    while pending:
+        retained = pending.pop()
+        if retained in seen:
+            continue
+        seen.add(retained)
+        active = hard | {(p, t) for p, t, _ in retained}
+        forward = _successors(active)
+        reverse = _successors((t, p) for p, t in active)
+        tagged = defaultdict(set)
+        for p, t, cut in retained:
+            tagged[p, t].add(cut)
+
+        def witnessed(obligation):
+            p, t, cut = obligation
+            reachable_from_t = _descendants([t], forward)
+            if p not in reachable_from_t:
+                return False
+            reaches_p = _descendants([p], reverse)
+            return any(a in reachable_from_t and b in reaches_p and labels & enclosing[cut]
+                       for (a, b), labels in tagged.items())
+
+        # Future removals cannot restore a missing witness.
+        if not all(witnessed(item) for item in initial - retained):
+            continue
+        cycle = _dependency_cycle(active)
+        if not cycle:
+            if solution is not None:
+                # A label missing in one solution and retained in another
+                # means the real endpoints have opposite orders.
+                return None, True
+            solution = active
+            continue
+        for pair in pairwise(cycle):
+            if pair in hard:
+                continue
+            labels = {(pair[0], pair[1], cut) for cut in tagged[pair]}
+            if labels and all(enclosing[cut] for _, _, cut in labels):
+                pending.append(retained - labels)
+    return solution, False
+
+
 def scheduling_dependencies(nodes, edges):
     by_id = {node.node_id: node for node in nodes}
     saved = {(edge.source_node_id, edge.target_node_id) for edge in edges}
-    inferred = {}
-
-    def require(before, after, reason):
-        inferred.setdefault((before, after), set()).add(reason)
-
-    outgoing = {}
-    children_by_parent = {}
+    if _dependency_cycle(saved):
+        return saved
+    reasons = defaultdict(set)
+    outgoing = defaultdict(lambda: defaultdict(set))
+    children_by_parent = defaultdict(set)
+    hard = set(saved)
     for node in nodes:
-        children_by_parent.setdefault(node.config.get("container_id"), set()).add(node.node_id)
+        children_by_parent[node.config.get("container_id")].add(node.node_id)
     for edge in edges:
-        outgoing.setdefault(edge.source_node_id, []).append(edge)
+        outgoing[edge.source_node_id][edge.source_anchor].add(edge.target_node_id)
+        reasons[edge.source_node_id, edge.target_node_id].add(
+            f"saved {edge.source_anchor} -> {edge.target_anchor}")
 
+    triggers = defaultdict(list)
+    for edge in edges:
+        if edge.target_anchor == "Control":
+            triggers[edge.target_node_id].append(edge)
     for node in nodes:
-        if node.tool_type != 'ControlContainer':
+        if node.tool_type != "ControlContainer":
             continue
-        children = container_members(node, by_id, children_by_parent)
-        triggers = [edge for edge in edges if edge.target_node_id == node.node_id and edge.target_anchor == 'Control']
-        for child in children:
-            for trigger in triggers:
-                require(trigger.source_node_id, child,
-                        f"ControlContainer #{node.node_id} waits for {trigger.source_anchor}")
-            require(child, node.node_id, f"ControlContainer #{node.node_id} waits for its child")
-    dependency_targets = {}
-    for source, target in saved | inferred.keys():
-        dependency_targets.setdefault(source, []).append(target)
+        for child in container_members(node, by_id, children_by_parent):
+            for trigger in triggers[node.node_id]:
+                source, anchor = trigger.source_node_id, trigger.source_anchor
+                outgoing[source][anchor].add(child)
+                hard.add((source, child))
+                reasons[source, child].add(f"ControlContainer #{node.node_id} waits for {anchor}")
+            hard.add((child, node.node_id))
+            reasons[child, node.node_id].add(f"ControlContainer #{node.node_id} waits for its child")
+    if (cycle := _dependency_cycle(hard)):
+        raise SchedulingConflictError(_shortest_inferred_cycle(hard, hard - saved, cycle), reasons)
 
-    def descendants(start):
-        found, pending = set(), [start]
-        while pending:
-            current = pending.pop()
-            if current in found:
-                continue
-            found.add(current)
-            pending.extend(dependency_targets.get(current, []))
-        return found
-
+    successors = _successors(hard)
+    prefixes, obligations = {}, set()
     for node in nodes:
-        parallel = node.metadata.get('ordered_macro_outputs')
+        outputs = outgoing[node.node_id]
+        anchors = node.metadata.get("ordered_macro_outputs")
         if node.tool_type in BARRIER_TYPES:
-            parallel = ordered_anchors({edge.source_anchor for edge in outgoing.get(node.node_id, ())})
-        if node.tool_type == 'BlockUntilDone' or parallel:
-            anchors = list(parallel) if parallel else ['Output', 'Output2', 'Output3']
-            entries = [{edge.target_node_id for edge in outgoing.get(node.node_id, ())
-                        if edge.source_anchor == anchor} for anchor in anchors]
-            branches = [set().union(*(descendants(entry) for entry in targets)) for targets in entries]
-            earlier = set()
-            for index, (targets, branch) in enumerate(zip(entries, branches)):
-                # A shared downstream node waits for input from a later release.
-                # Only the prefix independent of unreleased outputs can finish.
-                unreleased = set().union(*branches[index:])
-                completed = earlier - unreleased
-                frontier = {
-                    prior for prior in completed
-                    if completed.isdisjoint(dependency_targets.get(prior, ()))
-                }
-                for after in targets:
-                    for before in frontier:
-                        source_anchor = next(anchors[i] for i in range(index) if before in branches[i])
-                        require(before, after,
-                                f"{node.tool_type} #{node.node_id} orders {source_anchor} before {anchors[index]}")
-                earlier.update(branch)
-    pairs = saved | inferred.keys()
-    if pairs != saved and (cycle := _dependency_cycle(pairs)) and not _dependency_cycle(saved):
-        cycle = _shortest_inferred_cycle(pairs, inferred, cycle)
-        for edge in edges:
-            pair = edge.source_node_id, edge.target_node_id
-            inferred.setdefault(pair, set()).add(f"saved {edge.source_anchor} -> {edge.target_anchor}")
-        raise SchedulingConflictError(cycle, inferred)
+            anchors = ordered_anchors(set(outputs))
+        if not anchors and node.tool_type == "BlockUntilDone":
+            anchors = ("Output", "Output2", "Output3")
+        anchors = [anchor for anchor in (anchors or ()) if anchor in outputs]
+        branches = [_descendants(outputs[anchor], successors) for anchor in anchors]
+        earlier = set()
+        for index, anchor in enumerate(anchors):
+            prefix = earlier.difference(*branches[index:])
+            cut = node.node_id, anchor
+            if prefix:
+                prefixes[cut] = prefix
+            for before in prefix:
+                source_anchor = next(anchors[i] for i in range(index) if before in branches[i])
+                for after in outputs[anchor]:
+                    obligations.add((before, after, cut))
+                    reasons[before, after].add(
+                        f"{node.tool_type} #{node.node_id} orders {source_anchor} before {anchor}")
+            earlier.update(branches[index])
+    pairs = hard | {(p, t) for p, t, _ in obligations}
+    if _dependency_cycle(pairs):
+        enclosing = {cut: {outer for outer, prefix in prefixes.items() if cut[0] in prefix}
+                     for cut in prefixes}
+        for component in _cyclic_components(pairs):
+            component_pairs = {(a, b) for a, b in pairs if a in component and b in component}
+            required = hard & component_pairs
+            local = {item for item in obligations if item[:2] in component_pairs}
+            retained, ambiguous = _barrier_component(required, local, enclosing)
+            if retained is None:
+                cycle = _shortest_inferred_cycle(component_pairs, component_pairs - required,
+                                                  _dependency_cycle(component_pairs))
+                raise SchedulingConflictError(cycle, reasons, ambiguous=ambiguous)
+            pairs.difference_update(component_pairs - retained)
+
+    # Reduce only inferred barrier edges, after witness resolution.
+    successors = _successors(pairs)
+    for before, after in sorted(pairs - hard):
+        successors[before].remove(after)
+        if after in _descendants(successors[before], successors):
+            pairs.remove((before, after))
+        else:
+            successors[before].add(after)
     pairs.update(_infer_same_file_dependencies(nodes, edges, pairs))
     return pairs
 

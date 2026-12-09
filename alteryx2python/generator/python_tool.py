@@ -78,6 +78,23 @@ class PythonToolBoundaryError(UnsupportedLowering):
             for edge in edges
         ] or None
 
+    def locate(self, script, call):
+        from alteryx2python.diagnostics import redact_diagnostic_xml
+
+        self.script_line = call.lineno
+        self.script_end_line = call.end_lineno
+        # AST column offsets are zero-based UTF-8 byte offsets.
+        self.script_col = call.col_offset
+        self.script_end_col = call.end_col_offset
+        self.script_excerpt = redact_diagnostic_xml(ast.get_source_segment(script, call) or "")[:480]
+        for start, cell in getattr(script, 'cell_starts', ()):
+            if start > call.lineno:
+                break
+            self.script_cell = cell
+            self.script_cell_line = call.lineno - start + 1
+            self.script_cell_end_line = call.end_lineno - start + 1
+        return self
+
 
 def _saved_connection_name(edge):
     from alteryx2python.runtime.executor import _edge_connection_name
@@ -118,6 +135,13 @@ def _logical_inputs(inputs, input_edges):
     return logical, conflicts
 
 
+class _NotebookSource(str):
+    def __new__(cls, value, cell_starts):
+        source = super().__new__(cls, value)
+        source.cell_starts = tuple(cell_starts)
+        return source
+
+
 def saved_python_script(config):
     script = config.get('production_mode_script', '')
     if script and str(script).strip():
@@ -128,7 +152,14 @@ def saved_python_script(config):
     try:
         notebook = json.loads(notebook) if isinstance(notebook, str) else notebook
         cells = notebook['cells']
-        return '\n'.join(''.join(cell.get('source', [])) for cell in cells if cell.get('cell_type') == 'code')
+        parts, starts, line = [], [], 1
+        for index, cell in enumerate(cells, start=1):
+            if cell.get('cell_type') == 'code':
+                value = ''.join(cell.get('source', []))
+                starts.append((line, index))
+                parts.append(value)
+                line += len(re.findall(r'\r\n?|\n', value)) + 1
+        return _NotebookSource('\n'.join(parts), starts)
     except (ValueError, KeyError, TypeError) as exc:
         raise UnsupportedLowering('Invalid saved Python Tool notebook') from exc
 
@@ -251,6 +282,10 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
         for item in ast.walk(tree) if isinstance(item, ast.ImportFrom) and item.module == 'ayx'
         for name in item.names if name.name == 'Package'
     }
+    dynamic_bindings = '*' in bindings or any(
+        isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in {'exec', 'globals', 'locals'}
+        for item in ast.walk(tree)
+    )
 
     reserved = set(bindings) | {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)}
 
@@ -282,6 +317,24 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
 
     class Boundaries(ast.NodeTransformer):
         scope_outputs = None
+
+        def visit_Module(self, node):
+            self.literals = {}
+            body = []
+            for statement in node.body:
+                # Capture the saved assignment, not a literal introduced by
+                # lowering another boundary call in its right-hand side.
+                targets = statement.targets if isinstance(statement, ast.Assign) else (
+                    [statement.target] if isinstance(statement, ast.AnnAssign) else [])
+                literal = statement.value if targets else None
+                lowered = self.visit(statement)
+                if lowered is not None:
+                    body.append(lowered)
+                if (not dynamic_bindings and isinstance(literal, ast.Constant) and isinstance(literal.value, str)
+                        and all(isinstance(target, ast.Name) for target in targets)):
+                    self.literals.update((target.id, literal) for target in targets if bindings[target.id] == 1)
+            node.body = body
+            return node
 
         def _ensure_body(self, node):
             node = self.generic_visit(node)
@@ -349,9 +402,12 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
             return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Call(func=ast.Attribute(value=value, attr='copy', ctx=ast.Load()), args=[], keywords=[]))
 
         def visit_Call(self, node):
+            # A failed call can contain other calls; collect its original span
+            # before visiting the arguments to continue the audit.
             try:
                 return self.lower_call(node)
             except PythonToolBoundaryError as error:
+                error.locate(script, node)
                 if audit_errors is None:
                     raise
                 audit_errors.append(error)
@@ -372,8 +428,13 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                 # Port diagnostics already describe this invalid write.
                 return self.generic_visit(node)
             api = f'Alteryx.{method}'
-            if method in {'read', 'readMetadata'} and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and not node.keywords:
-                name = str(node.args[0].value)
+            positional = len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred)
+            named = not node.args and len(node.keywords) == 1 and node.keywords[0].arg == 'incoming_connection_name'
+            argument = node.args[0] if positional else node.keywords[0].value if named else None
+            literal = self.literals.get(argument.id, argument) if isinstance(argument, ast.Name) else argument
+            if (method in {'read', 'readMetadata'} and isinstance(literal, ast.Constant)
+                    and isinstance(literal.value, str)):
+                name = literal.value
                 if name in conflicts:
                     raise input_conflict(name, api, node.lineno)
                 anchor = logical_inputs.get(name, name)
@@ -384,14 +445,15 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                 if method == 'readMetadata':
                     value = ast.Call(func=ast.Name(id=metadata_helper('dataframe_metadata'), ctx=ast.Load()), args=[value], keywords=[])
                 return value
-            if method == 'readMetadata' and len(node.args) == 1 and not node.keywords:
-                return ast.Call(func=ast.Name(id=metadata_helper('dataframe_metadata'), ctx=ast.Load()), args=[self.visit(node.args[0])], keywords=[])
+            if method == 'readMetadata' and positional and not isinstance(literal, ast.Constant):
+                return ast.Call(func=ast.Name(id=metadata_helper('python_tool_dataframe_metadata'), ctx=ast.Load()),
+                                args=[self.visit(argument)], keywords=[])
             if method in {'getWorkflowConstants', 'getWorkflowConstantNames'} and not node.args and not node.keywords:
                 values = dict(constants or {}) if method == 'getWorkflowConstants' else list(constants or {})
                 return ast.parse(repr(values), mode='eval').body
             if method in {'getIncomingConnectionNames', 'getIncomingAnchorNames'} and not node.args and not node.keywords:
                 if conflicts:
-                    errors = [input_conflict(name, api, node.lineno) for name in conflicts]
+                    errors = [input_conflict(name, api, node.lineno).locate(script, node) for name in conflicts]
                     if audit_errors is None:
                         raise errors[0]
                     audit_errors.extend(errors)

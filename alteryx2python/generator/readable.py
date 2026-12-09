@@ -38,7 +38,8 @@ SOURCE_TEMPLATES = frozenset({
 SPECIAL_TEMPLATES = frozenset({'Formula', 'Filter', 'BlockUntilDone', 'ToolContainer',
     'GenerateRows', 'MultiFieldFormula', 'MultiRowFormula',
     'TextBox', 'HtmlBox', 'BrowseV2', 'Message', 'RunCommand', 'Email', 'PortfolioComposerText',
-    'PortfolioComposerTable', 'PortfolioComposerLayout', 'PortfolioComposerRender',
+    'PortfolioComposerTable', 'PortfolioComposerLayout', 'PortfolioComposerRender', 'AlteryxReportChartGui',
+    'LockInStreamOut',
     'MacroBoundaryInput', 'MacroOutput', 'MacroResult', 'MacroBatchEffect', 'ControlContainer', 'JupyterCode',
     'WaitASecond', 'WaitSeconds', 'CReWWaitASecond', 'CReWEnsureFields', 'FrequencyTable'} | BARRIER_TYPES)
 
@@ -673,7 +674,16 @@ class ReadablePythonGenerator:
                     'timeout=command_timeout_seconds, skip_delays=skip_delay_commands, '
                     f'write_source_options={write_options!r}, '
                     'isolate_write_source=bool(command_working_dir))']
-        if kind in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout'}:
+        if kind == 'LockInStreamOut':
+            from alteryx2python.tools.indb import stream_out_frame, stream_out_options
+
+            try:
+                fields, directions = stream_out_options(config)
+            except (ValueError, NotImplementedError) as exc:
+                raise UnsupportedLowering(str(exc)) from exc
+            function = self.linker.function(stream_out_frame)
+            return [f'return {function}({frame}, {fields!r}, {directions!r})']
+        if kind in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout', 'AlteryxReportChartGui'}:
             from alteryx2python.tools.report_fragments import report_operation, report_text
 
             try:
@@ -695,9 +705,7 @@ class ReadablePythonGenerator:
             lines = [f'entry = {entry!r}']
             if file_parameter := config.get('_file_parameter'):
                 bind = self.linker.function(delivery.render_options)
-                settings = {name: config[name] for name in ("render_format", "temp_file_type", "batch_mode", "data_field",
-                            "group_field", "filename_modifier", "show_header", "show_footer", "header_field", "footer_field")
-                            if name in config}
+                settings = {name: value for name, value in config.items() if name in delivery.RENDER_BINDING_SETTINGS}
                 lines = [f'entry = {bind}({{**{settings!r}, "output_file": str({file_parameter})}}, {self.profile!r})']
             lines.extend([f'destination = {resolve_output}(entry["path"], output_dir, input_dir, use_workflow_output_paths)',
                      f'paths = {function}({frame}, destination, entry, '
@@ -1113,6 +1121,8 @@ class ReadablePythonGenerator:
                     source = textwrap.dedent(inspect.getsource(function))
                     tree = strip_annotations(ast.parse(source).body[0])
                     tree.name, tree.decorator_list = name, []
+                    tracing = RemoveTracing()
+                    tree = tracing.apply(tree)
                     tree.args = ast.arguments(posonlyargs=[], args=[ast.arg(value) for value in arguments.values()],
                         kwonlyargs=[ast.arg(value) for value in runtime_arguments],
                         kw_defaults=[None for value in runtime_arguments], defaults=[], vararg=None, kwarg=None)
@@ -1133,13 +1143,11 @@ class ReadablePythonGenerator:
                                 path, config.get('base_dir'), explicit_binding=bool(config.get('explicit_input_binding')),
                             )
                             overrides['file'] = ast.Constant(configured_path + separator + selector)
-                    tree = RemoveTracing().visit(tree)
                     tree = _Specialize(config, arguments, overrides).visit(tree)
                     # Return ordinary dataframes/tuples rather than runtime anchor objects.
                     tree = _ReturnFrames(outputs).visit(tree)
                     tree = simplify_template(tree)
-                    import warnings
-                    namespace = {**function.__globals__, **inspect.getclosurevars(function).nonlocals, 'warnings':warnings}
+                    namespace = {**function.__globals__, **inspect.getclosurevars(function).nonlocals, **tracing.globals()}
                     tree = self.linker.bind_globals(tree, namespace)
                     tree = simplify_template(tree)
                     self.functions.append(ast.unparse(ast.fix_missing_locations(tree)))
@@ -1214,10 +1222,12 @@ class ReadablePythonGenerator:
                 if self.reusable:
                     self.reusable.partition(node_id, calls, call_start, input_vars, node_vars)
             except (UnsupportedLowering, UnsupportedExpressionError, KeyError, ValueError) as exc:
+                from alteryx2python.diagnostics import PYTHON_CALL_EVIDENCE
+
                 if isinstance(exc, UnsupportedExpressionError) and not collect_expression_issues:
                     raise
                 issue = {'node_id': node_id, 'tool_type': node.tool_type, 'reason': str(exc)}
-                issue.update({key: value for key in ('reason_code', 'api', 'script_line', 'edges')
+                issue.update({key: value for key in PYTHON_CALL_EVIDENCE
                               if (value := getattr(exc, key, None)) is not None})
                 if parent := node.metadata.get('macro_parent'):
                     issue.update(node_id=node.source_tool_id, macro_call_path=parent.split('__'),

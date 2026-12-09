@@ -6,6 +6,7 @@ import json
 import re
 
 import pandas as pd
+from alteryx2python.tools.report_charts import chart_options, report_chart
 
 
 def report_table(frame, fields, groups, show_header):
@@ -26,7 +27,7 @@ def report_table(frame, fields, groups, show_header):
 def report_field(frame, field):
     if field in frame:
         return field
-    aliases = [name for name in ("Table", "Layout", "Report") if name in frame]
+    aliases = [name for name in ("Table", "Layout", "Report", "Chart") if name in frame]
     if field in {"Table", "Layout", "Report"} and len(aliases) == 1:
         return aliases[0]
     raise ValueError(f"Report field is missing: {field!r}")
@@ -49,8 +50,16 @@ def report_html(cell):
         if block["kind"] == "table":
             frame = pd.DataFrame(block["data"], columns=block["columns"], dtype=object)
             pieces.append(frame.to_html(index=False, border=0, header=block["header"], escape=True))
-        else:
+        elif block["kind"] == "image":
+            if block["mime"] != "image/png":
+                raise ValueError("Unsupported report image format")
+            data = html.escape(block["data_b64"], quote=True)
+            alt = html.escape(block.get("alt", ""), quote=True)
+            pieces.append(f'<img src="data:image/png;base64,{data}" alt="{alt}">')
+        elif block["kind"] in {"text", "literal"}:
             pieces.append(block["html"])
+        else:
+            raise NotImplementedError(f"Unsupported report fragment: {block['kind']}")
     body = "\n".join(pieces)
     return f"<section data-name=\"{html.escape(fragment['section_name'])}\">{body}</section>" if "section_name" in fragment else body
 
@@ -75,6 +84,10 @@ def report_text_wrapper(frame, field, block, header=True):
 def report_layout(frame, groups, fields, section_field, per_record):
     if "Layout" in groups:
         raise ValueError("Layout cannot also be a group field")
+    if not len(frame.columns):
+        raise ValueError("Report Layout requires an input schema with report fields")
+    if missing := [field for field in groups if field not in frame]:
+        raise ValueError(f"Report Layout group fields are missing: {missing!r}")
     fields = [report_field(frame, field) for field in fields]
     if per_record:
         partitions = [((), frame.iloc[index:index + 1]) for index in range(len(frame))]
@@ -106,7 +119,10 @@ def rich_text_block(source):
     if not source.startswith(r"{\rtf1") or not source.rstrip().endswith("}"):
         raise ValueError("Malformed RTF document")
     stack = []
-    state = {"b": False, "i": False, "ul": False, "size": None, "align": "left", "uc": 1, "skip": False}
+    state = {"b": False, "i": False, "ul": False, "size": None, "color": None,
+             "align": "left", "uc": 1, "skip": False, "colors": False}
+    palette = None
+    rgb = {}
     runs, paragraphs = [], []
     fallback = 0
     position = 0
@@ -123,7 +139,7 @@ def rich_text_block(source):
         if not value:
             return
         alignment = state["align"]
-        style = (state["b"], state["i"], state["ul"], state["size"])
+        style = (state["b"], state["i"], state["ul"], state["size"], state["color"])
         if runs and runs[-1][0] == style:
             runs[-1][1].append(value)
         else:
@@ -139,12 +155,16 @@ def rich_text_block(source):
         position = match.end()
         word, argument, byte, symbol, brace, literal = match.groups()
         if brace == "{":
+            if state["colors"]:
+                raise ValueError("Malformed RTF color table group")
             stack.append(state.copy())
             state["start"] = True
             continue
         if brace == "}":
             if not stack:
                 raise ValueError("Unbalanced RTF document")
+            if state["colors"] and (rgb or not palette):
+                raise ValueError("Incomplete RTF color table")
             state = stack.pop()
             continue
         if not stack:
@@ -152,12 +172,31 @@ def rich_text_block(source):
                 continue
             raise ValueError("RTF content outside its top-level group")
         at_start = state.pop("start", False)
-        if at_start and word in {"fonttbl", "colortbl", "generator"}:
+        if at_start and word in {"fonttbl", "generator"}:
             state["skip"] = True
         if state["skip"]:
             continue
         number = int(argument) if argument is not None else None
-        if word in {"b", "i", "ul"}:
+        if at_start and word == "colortbl":
+            if palette is not None:
+                raise ValueError("Multiple RTF color tables")
+            palette = []
+            state["colors"] = True
+        elif state["colors"]:
+            if word in {"red", "green", "blue"} and number is not None and 0 <= number <= 255 and word not in rgb:
+                rgb[word] = number
+            elif literal is not None and not literal.replace(";", "").strip():
+                for _ in range(literal.count(";")):
+                    palette.append("#" + "".join(f"{rgb.get(channel, 0):02x}"
+                                                for channel in ("red", "green", "blue")) if rgb else None)
+                    rgb.clear()
+            else:
+                raise ValueError("Invalid RTF color table entry")
+        elif word == "cf":
+            if number is None or number < 0 or (number and (palette is None or number >= len(palette))):
+                raise ValueError("Invalid RTF foreground color index")
+            state["color"] = palette[number] if palette else None
+        elif word in {"b", "i", "ul"}:
             state[word] = number != 0
         elif word == "ulnone":
             state["ul"] = False
@@ -166,7 +205,7 @@ def rich_text_block(source):
         elif word == "pard":
             state["align"] = "left"
         elif word == "plain":
-            state.update(b=False, i=False, ul=False, size=None)
+            state.update(b=False, i=False, ul=False, size=None, color=None)
         elif word == "uc" and number is not None and 0 <= number <= 8:
             state["uc"] = number
         elif word == "u" and number is not None and -32768 <= number <= 65535:
@@ -194,10 +233,11 @@ def rich_text_block(source):
         raise ValueError("Unbalanced or malformed RTF document")
     if runs or not paragraphs:
         finish_paragraph()
-    plain, styled = [], []
+    plain, styled, structured = [], [], []
     for alignment, paragraph in paragraphs:
         text_runs = []
         html_runs = []
+        structured_runs = []
         for styles, pieces in paragraph:
             try:
                 text = "".join(pieces).encode("utf-16", "surrogatepass").decode("utf-16")
@@ -208,16 +248,23 @@ def rich_text_block(source):
             for enabled, tag in zip(styles, ("strong", "em", "u")):
                 if enabled:
                     rendered = f"<{tag}>{rendered}</{tag}>"
-            if styles[3] is not None:
-                rendered = f'<span style="font-size:{styles[3]:g}pt">{rendered}</span>'
+            bold, italic, underline, size, color = styles
+            structured_runs.append(dict(text=text, bold=bold, italic=italic, underline=underline,
+                                        size_pt=size, color=color))
+            css = ([f"font-size:{size:g}pt"] if size is not None else []) + ([f"color:{color}"] if color else [])
+            if css:
+                rendered = f'<span style="{";".join(css)}">{rendered}</span>'
             html_runs.append(rendered)
         plain.append("".join(text_runs))
         styled.append(f'<p style="text-align:{alignment}">{"".join(html_runs)}</p>')
-    return {"kind": "text", "text": "\n".join(plain), "html": "\n".join(styled)}
+        structured.append({"align": alignment, "runs": structured_runs})
+    return {"kind": "text", "text": "\n".join(plain), "html": "\n".join(styled), "paragraphs": structured}
 
 
 def report_operation(kind, config):
     """Validate saved report configuration and return its explicit lowering."""
+    if kind == "AlteryxReportChartGui":
+        return report_chart, (chart_options(config),)
     if kind == "PortfolioComposerTable":
         if config.get("table_mode", "Basic") != "Basic" or config.get("show_bar_graph"):
             raise NotImplementedError("Only a Basic reporting table is supported")
@@ -245,7 +292,7 @@ def report_operation(kind, config):
         separator = str(config.get("separator", "")).lower()
         section = config.get("section_name_for_group") or None
         breaking = orientation == "breaking" or separator == "breaking"
-        if (mode not in {"PerRecord", "PerGroup", "AllRecords", "All"} or (mode == "PerGroup" and not groups)
+        if (mode not in {"PerRecord", "PerGroup", "PerRun", "AllRecords", "All"} or (mode == "PerGroup" and not groups)
                 or orientation not in {"", "v", "vertical", "breaking"}
                 or separator not in {"", "continuous", "breaking"} or config.get("section_name_for_all_records")):
             raise NotImplementedError("Only vertical report layout per record, group or all rows is supported")

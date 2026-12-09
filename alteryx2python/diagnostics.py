@@ -98,7 +98,7 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         return "delivery_policy"
     if (tool_type in {"Email", "PortfolioComposerRender"}
             or any(term in message for term in ("email configuration", "email event", "portfoliocomposerrender",
-                                                "render configuration"))):
+                                                "render configuration", "legacy chart"))):
         # Preserve the classification for legacy, unlocated diagnostic strings.
         if stage == "lower" and tool_type is None and error.__traceback__ is None:
             return "delivery_policy"
@@ -131,7 +131,7 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
         "question", "structural parameter", "file parameters", "parameterized excel",
     )):
         return "app_action_or_question"
-    if tool_type in {"DbFileInput", "DbFileOutput", "DynamicInput"}:
+    if tool_type in {"DbFileInput", "DbFileOutput", "DynamicInput", "LockInStreamOut"} or "lockinstreamout" in message:
         return "io_format_or_connector"
     if any(term in message for term in (
         "fileformat", "file format", "suffix", "xlsx", "excel", "sheet", "odbc", "oledb",
@@ -150,6 +150,11 @@ def _blocker_category(error, message, stage, tool_type, *, recursive):
     )):
         return "unsupported_tool"
     return "unsupported_tool" if isinstance(error, (UnsupportedLowering, NotImplementedError)) else "internal_compiler_error"
+
+
+_SCRIPT_POSITION_KEYS = ("script_line", "script_col", "script_end_line", "script_end_col",
+                         "script_cell", "script_cell_line", "script_cell_end_line")
+PYTHON_CALL_EVIDENCE = ("reason_code", "api", *_SCRIPT_POSITION_KEYS, "script_excerpt", "edges")
 
 
 def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
@@ -261,7 +266,7 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         "macro_chain": chain,
         "location": location,
     }
-    for key in ("reason_code", "api", "script_line", "edges"):
+    for key in (*PYTHON_CALL_EVIDENCE, "expression"):
         if (value := issue.get(key, getattr(error, key, None))) is not None:
             blocker[key] = value
     if code in {"ambiguous_macro", "inferred_scheduling_conflict"}:
@@ -273,6 +278,10 @@ def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
         blocker.update(event_origin, node_id=None, tool_type="Email" if event_origin["event_kind"] == "email" else None)
     elif node is not None:
         blocker["source_kind"] = "canvas_tool"
+        if tool_type == "Filter" and blocker["category"] == "expression_or_formula":
+            config = node.config.get("normalized", node.config)
+            if isinstance(config.get("expression"), str):
+                blocker.setdefault("expression", redact_diagnostic_xml(config["expression"]))
         if node.metadata.get("macro_source"):
             blocker["source"] = node.metadata["macro_source"]
         elif workflow is not None and not chain:
@@ -384,9 +393,7 @@ def _blocker_site(blocker):
     reference = blocker.get("xml_ref")
     chain = tuple(PureWindowsPath(path).name.casefold() for path in blocker.get("macro_chain") or ())
     node = tuple(reference) if reference else blocker.get("node_id")
-    call = (blocker.get("api"), blocker.get("script_line")) if blocker.get("reason_code") in {
-        "conflicting_input_name", "missing_input_anchor",
-    } else None
+    call = (blocker.get("api"), *(blocker.get(key) for key in _SCRIPT_POSITION_KEYS)) if blocker.get("script_line") is not None else None
     return chain, tuple(blocker.get("macro_call_path") or ()), node, call
 
 
@@ -496,11 +503,15 @@ _XML_DOUBLE_QUOTE = r"(?:&quot;|&#0*34;|&#x0*22;)"
 _XML_SINGLE_QUOTE = r"(?:&apos;|&#0*39;|&#x0*27;)"
 _QUOTED_VALUE = (
     rf"""{_XML_DOUBLE_QUOTE}[^\r\n]*?{_XML_DOUBLE_QUOTE}|"""
-    rf"""{_XML_SINGLE_QUOTE}[^\r\n]*?{_XML_SINGLE_QUOTE}|"[^"\r\n]*"|'[^'\r\n]*'"""
+    rf"""{_XML_SINGLE_QUOTE}[^\r\n]*?{_XML_SINGLE_QUOTE}|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"""
 )
 _SECRET_ASSIGNMENT = re.compile(
-    r"""(?P<prefix>(?:^|[\s?;&]|&amp;)(?:--)?(?P<key>[\w-]+)(?:=|:[ \t]+))"""
-    rf"""(?:{_QUOTED_VALUE}|\{{[^{{}}]*\}}|[^;\s&#<>"']+)""", re.M,
+    r"""(?P<prefix>(?:^|[\s?;&(,]|&amp;)(?:--)?(?P<key>[\w-]+)[ \t]*(?:=(?!=)[ \t]*|:[ \t]+))"""
+    rf"""(?:{_QUOTED_VALUE}|\[REDACTED\]|\{{[^{{}}]*\}}|[^;\s&#<>"']+)""", re.M,
+)
+_PYTHON_SECRET_MAPPING = re.compile(
+    r"""(?P<prefix>(?P<quote>['"])(?P<key>[\w-]+)(?P=quote)[ \t]*:[ \t]*)"""
+    rf"""(?:{_QUOTED_VALUE})""",
 )
 _SECRET_FLAG = re.compile(
     r"""(?P<prefix>(?:^|\s)--(?P<key>[a-z][\w-]*)[ \t]+)"""
@@ -566,6 +577,7 @@ def _redact_inline_credentials(text, *, attribute=False):
             text = redacted.replace('"', "&quot;")
     text = _SECRET_HEADER.sub(lambda match: match["prefix"] + _REDACTED, text)
     text = _URL_USERINFO.sub(lambda match: match["protocol"] + _REDACTED + "@", text)
+    text = _PYTHON_SECRET_MAPPING.sub(assignment, text)
     return _SECRET_FLAG.sub(assignment, _SECRET_ASSIGNMENT.sub(assignment, text))
 
 
@@ -740,7 +752,8 @@ def blocker_summary(entries):
                     'definition_source': blocker.get('source'),
                     **{key: blocker.get(key) for key in ('node_id', 'tool_type', 'message', 'xml_snippet',
                         'source_kind', 'event_id', 'event_kind', 'when', 'enabled', 'macro_chain', 'macro_call_path',
-                        'reason_code', 'api', 'script_line', 'edges', 'cycle', 'constraints', 'candidates')},
+                        'reason_code', 'api', *_SCRIPT_POSITION_KEYS, 'script_excerpt', 'expression',
+                        'edges', 'cycle', 'constraints', 'candidates')},
                 })
 
     def ranked(groups):
@@ -809,10 +822,14 @@ def blocker_details_markdown(summary):
                 evidence_keys.append('definition_source')
             evidence_keys.extend(key for key in (
                 'source_kind', 'event_id', 'event_kind', 'when', 'enabled', 'macro_chain', 'macro_call_path',
-                'reason_code', 'api', 'script_line', 'edges', 'cycle', 'constraints', 'candidates',
+                'reason_code', 'api', *_SCRIPT_POSITION_KEYS, 'edges', 'cycle', 'constraints', 'candidates',
             ) if item.get(key) is not None and item[key] != [])
-            lines.extend(f'- {key} `{item[key] or "—"}`' for key in evidence_keys)
+            lines.extend(f'- {key} `{item[key] if item[key] is not None else "—"}`' for key in evidence_keys)
             lines.extend(['', *fenced(item['message'])])
+            if item.get('script_excerpt'):
+                lines.extend(fenced(item['script_excerpt'], 'python'))
+            if item.get('expression') is not None:
+                lines.extend(fenced(item['expression']))
             if item['xml_snippet']:
                 lines.extend(fenced(item['xml_snippet'], 'xml'))
     return lines

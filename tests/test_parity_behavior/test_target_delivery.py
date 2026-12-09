@@ -532,13 +532,21 @@ def test_inspect_summary_includes_configuration_field_for_unverified_path():
         "input_paths": [],
         "dynamic_inputs": [],
         "warnings": [],
-        "active_issues": [{
+        "analysis_mode": "dynamic",
+        "blockers": [],
+        "runtime_checks": [],
+        "delivery_policy": [],
+        "notices": [{
             "node_id": "1",
+            "tool_type": "DynamicInput",
             "code": "unverified_configuration_path",
             "field": "Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ForceSqlWcharSupport",
         }],
         "phase_two": {"status": "compiled"},
         "inspect_report": "inspect.json",
         "audit_report": "audit.json",
+        "blocker_details_report": "blocker-details.md",
     })
-    assert "Node 1: unverified_configuration_path (Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ForceSqlWcharSupport)" in summary
+    assert "Conversion blockers: 0" in summary
+    assert "Non-blocking notices: 1" in summary
+    assert "Node 1 DynamicInput: unverified_configuration_path (Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ForceSqlWcharSupport)" in summary

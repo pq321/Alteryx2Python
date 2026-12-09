@@ -232,24 +232,104 @@ class _Rename(_Lexical):
         return node
 
 
-class RemoveTracing(_SuitePreservingTransformer):
+class RemoveTracing(_Lexical, _SuitePreservingTransformer):
+    def apply(self, tree):
+        self.warnings_name = 'warnings'
+        if not isinstance(tree, (ast.FunctionDef, ast.AsyncFunctionDef)) or not any(
+                arg.arg == 'context' for arg in tree.args.args):
+            return tree
+        names = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name)
+                 and isinstance(item.ctx, (ast.Store, ast.Del))}
+        names.update(item.arg for item in ast.walk(tree) if isinstance(item, ast.arg))
+        names.update(item.asname or item.name.split('.')[0] for item in ast.walk(tree) if isinstance(item, ast.alias))
+        while self.warnings_name in names:
+            self.warnings_name += '_'
+        self.parents = {}
+        self.adapter = None
+        return super().apply(tree)
+
+    def globals(self):
+        return {self.warnings_name: warnings}
+
+    def child_scope(self, name, line):
+        child = super().child_scope(name, line)
+        self.parents[child.get_id()] = self.scope
+        if self.adapter is None and self.scope.get_type() == 'module':
+            self.adapter = child
+        return child
+
+    def _adapter_context(self, node):
+        if not isinstance(node, ast.Name) or node.id != 'context':
+            return False
+        if any('context' in bindings for bindings in self.comprehension_bindings):
+            return False
+        scope = self.scope
+        while scope is not self.adapter:
+            try:
+                if not scope.lookup('context').is_free():
+                    return False
+            except KeyError:
+                return False
+            scope = self.parents.get(scope.get_id())
+            if scope is None:
+                return False
+            if scope.get_type() == 'class':
+                scope = self.parents[scope.get_id()]
+        return scope is not None
+
+    def visit_FunctionDef(self, node):
+        node = super().visit_FunctionDef(node)
+        node.body = [item for item in node.body if item is not None] or [ast.Pass()]
+        return node
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        node = super().visit_ClassDef(node)
+        node.body = [item for item in node.body if item is not None] or [ast.Pass()]
+        return node
+
     def visit_Expr(self, node):
         if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute):
             owner = node.value.func.value
-            if isinstance(owner, ast.Name) and owner.id == 'context':
+            if self._adapter_context(owner):
                 if node.value.func.attr == 'record_node':
                     return None
-                if node.value.func.attr == 'record_warning':
-                    return ast.Expr(ast.Call(ast.Attribute(ast.Name('warnings', ast.Load()), 'warn', ast.Load()),
-                        args=[self.visit(node.value.args[0]), ast.Name('RuntimeWarning', ast.Load())], keywords=[]))
-            if isinstance(owner, ast.Attribute) and isinstance(owner.value, ast.Name) and owner.value.id == 'context' and owner.attr == 'traces' and node.value.func.attr == 'pop':
+            if (isinstance(owner, ast.Attribute) and self._adapter_context(owner.value)
+                    and owner.attr == 'traces' and node.value.func.attr == 'pop'):
                 return None
         return self.generic_visit(node)
 
+    def visit_Call(self, node):
+        if (isinstance(node.func, ast.Attribute) and self._adapter_context(node.func.value)
+                and node.func.attr == 'record_warning'):
+            value = None
+            if len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
+                value = node.args[0]
+            elif not node.args and len(node.keywords) == 1 and node.keywords[0].arg == 'message':
+                value = node.keywords[0].value
+            if value is not None:
+                target = ast.Attribute(ast.Name(self.warnings_name, ast.Load()), 'warn', ast.Load())
+                return ast.copy_location(ast.Call(target, [self.visit(value), ast.Name('RuntimeWarning', ast.Load())], []), node)
+        return self.generic_visit(node)
+
     def visit_Attribute(self, node):
-        if isinstance(node.value, ast.Name) and node.value.id == 'context':
+        if self._adapter_context(node.value):
+            if node.attr == 'record_warning' and isinstance(node.ctx, ast.Load):
+                return ast.copy_location(ast.parse(
+                    f'lambda _msg: {self.warnings_name}.warn(_msg, RuntimeWarning)', mode='eval').body, node)
             raise UnsupportedLowering(f'Observable runtime dependency: context.{node.attr}')
         return self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, (ast.Store, ast.Del)) and self._adapter_context(node):
+            raise UnsupportedLowering("Cannot rebind an adapter's runtime context")
+        return node
+
+    def visit_Nonlocal(self, node):
+        if 'context' in node.names and self._adapter_context(ast.Name('context', ast.Load())):
+            raise UnsupportedLowering("Cannot rebind an adapter's runtime context")
+        return node
 
 
 class _RemoveContextArguments(_Lexical):
@@ -372,8 +452,8 @@ class SourceLinker:
                 def visit_Name(self, node):
                     return ast.copy_location(ast.parse(repr(bindings['config']), mode='eval').body, node) if node.id == 'config' and isinstance(node.ctx, ast.Load) else node
             tree = InlineConfig().visit(tree)
-        if isinstance(tree, ast.FunctionDef) and any(arg.arg == "context" for arg in tree.args.args):
-            tree = RemoveTracing().visit(tree)
+        tracing = RemoveTracing()
+        tree = tracing.apply(tree)
         if isinstance(tree, ast.FunctionDef):
             tree.args.args = [arg for arg in tree.args.args if arg.arg != 'context']
             if bindings:
@@ -388,7 +468,7 @@ class SourceLinker:
         if not isinstance(tree, ast.ClassDef):
             tree = specialize(tree)
         tree.name = name
-        namespace = {**vars(inspect.getmodule(function)), 'warnings': warnings}
+        namespace = {**vars(inspect.getmodule(function)), **tracing.globals()}
         if inspect.isfunction(function):
             namespace.update(inspect.getclosurevars(function).nonlocals)
         tree = self.bind_globals(tree, namespace)
@@ -542,5 +622,10 @@ class SourceLinker:
                 raise UnsupportedLowering(f'Late runtime import: {node.module}')
         return _Rename(renames).apply(tree)
 
-    def render(self):
-        return '\n'.join(sorted(self.imports)) + '\n\n' + '\n\n'.join(self.definitions.values())
+    def future_imports(self):
+        return sorted(item for item in self.imports if item.startswith('from __future__ import '))
+
+    def render(self, *, include_future=True):
+        future = self.future_imports()
+        ordinary = sorted(self.imports.difference(future))
+        return '\n'.join([*(future if include_future else []), *ordinary]) + '\n\n' + '\n\n'.join(self.definitions.values())

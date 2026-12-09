@@ -2,11 +2,30 @@ from __future__ import annotations
 
 from typing import Any
 
-from alteryx2python.parser.tool_parsers.common import ToolParserResult, attributes, child, text
+from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list, attributes, child, text
 
 
 def parse_alteryx_report_chart_config(raw_config: dict[str, Any]) -> ToolParserResult:
     general_styles = attributes(child(raw_config, "GeneralStyles"))
+    series_list = child(raw_config, "SeriesList")
+    count = attributes(series_list).get("numSeries")
+    numbered = sorted((int(name[6:]), name) for name in series_list
+                      if name.startswith("Series") and name[6:].isdigit())
+    series = []
+    for index, name in numbered:
+        definition = child(series_list, name)
+        style = child(raw_config, f"StylesSeries{index}")
+        series.append({
+            "index": index, "y": text(child(definition, "Y_ValueField")),
+            "x": text(child(definition, "X_ValueField")),
+            "label": text(child(definition, "LabelField")),
+            "role": text(child(definition, "RoleField")),
+            "type": text(child(definition, "ChartType")) or attributes(definition).get("ChartType", ""),
+            "value_role": attributes(child(definition, "Y_ValueField")).get("yValueName", ""),
+            "fields": sorted(key for key in definition if key not in {"attributes", "text"}),
+            "styles": attributes(style),
+            "formulas": attributes(child(style, "SeriesFormulas")).get("NumFormulas", "0"),
+        })
     return ToolParserResult(
         normalized_config={
             "chart_type": text(child(raw_config, "ChartType"), ""),
@@ -14,6 +33,19 @@ def parse_alteryx_report_chart_config(raw_config: dict[str, Any]) -> ToolParserR
             "chart_title": str(general_styles.get("ChartTitle", "")),
             "chart_width": str(general_styles.get("ChartSizeW", "")),
             "chart_height": str(general_styles.get("ChartSizeH", "")),
+            "series_count": count,
+            "series": series,
+            "general_styles": general_styles,
+            "chart_styles": attributes(child(raw_config, "Styles")),
+            "chart_type_styles": attributes(child(raw_config, "ChartTypeStyles")),
+            "title_styles": attributes(child(raw_config, "TitleStyles")),
+            "x_axis": attributes(child(raw_config, "XAxis")),
+            "y_axis": attributes(child(raw_config, "YAxis")),
+            "watermark_styles": attributes(child(raw_config, "WatermarkStyles")),
+            "allow_multiple": attributes(child(raw_config, "AllowMultiple")).get("value", ""),
+            "combination_chart": attributes(child(raw_config, "CombinationChart")).get("value", ""),
+            "grouping_fields": [attributes(field).get("name", "") for field in
+                                as_list(child(child(raw_config, "GroupingFields"), "Field") or None)],
         }
     )
 

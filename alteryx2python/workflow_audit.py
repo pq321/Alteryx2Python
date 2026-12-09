@@ -93,6 +93,7 @@ def review_message(metadata):
 
 
 def _event_checks(source_xml, *, validate_delivery=False, delivery_profile=None):
+    from alteryx2python.generator.config_extractor import event_email_config
     from alteryx2python.workflow_events import workflow_events
 
     events = ET.fromstring(source_xml).find('./Properties/Events') if source_xml else None
@@ -130,9 +131,7 @@ def _event_checks(source_xml, *, validate_delivery=False, delivery_profile=None)
                 origin.update(event_kind=event_kind, when=event['when'])
                 yield {**origin, 'code': 'event_not_run'}
                 if validate_delivery and event.get('kind') == 'email':
-                    config = {'from': event['sender'], 'to': event['recipient'], 'smtp_port': event['port'],
-                              'encryption': event['security'], 'dcm': event['dcm']}
-                    for finding in _delivery_findings('Email', config, delivery_profile):
+                    for finding in _delivery_findings('Email', event_email_config(event), delivery_profile):
                         yield {**finding, **origin, 'tool_type': 'Email'}
 
 
@@ -669,7 +668,7 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
     tool = node.tool_type
     if tool in {'Email', 'PortfolioComposerRender'}:
         yield from _delivery_findings(tool, config, delivery_profile)
-    if tool in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout'}:
+    if tool in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout', 'AlteryxReportChartGui'}:
         from alteryx2python.tools.report_fragments import report_operation
 
         try:
@@ -694,6 +693,14 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
                 yield _static_finding('indb_mapping_required', field='Configuration/Connection',
                                       detail='Execution requires an approved A2P_INDB_CONNECTIONS mapping',
                                       reason_code='indb_mapping_required')
+    if tool == 'LockInStreamOut':
+        from alteryx2python.tools.indb import stream_out_options
+
+        try:
+            stream_out_options(config)
+        except (ValueError, NotImplementedError) as exc:
+            yield _static_finding('indb_connection', detail=str(exc), field='Configuration',
+                                  reason_code='invalid_indb_stream_out', category='io_format_or_connector')
     if tool == 'JupyterCode':
         yield from _python_tool_issues(workflow, node, config)
     if delivery_scan:
@@ -713,7 +720,7 @@ def _node_findings(workflow, node, config, engine, contracts, *, delivery_scan, 
         yield _static_finding('unsupported_filter_operator', detail=f'Unsupported Filter operator: {operator}',
                               field='Configuration/Simple/Operator', mode='Simple')
     if contracts and tool not in {'Email', 'PortfolioComposerRender', 'PortfolioComposerTable',
-                                  'PortfolioComposerText', 'PortfolioComposerLayout'}:
+                                  'PortfolioComposerText', 'PortfolioComposerLayout', 'AlteryxReportChartGui'}:
         for issue in node_contract_issues(node, engine, contracts):
             if delivery_scan and tool in {'BlobInput', 'BlobOutput'} and (issue.get('field') or '').endswith('/ModifyMethod'):
                 continue  # The execution normalizer accepts native aliases.
@@ -841,9 +848,12 @@ def _inventory(workflow, engine, contracts, call_path=(), parents=(), inactive=F
         try:
             diagnostic_only = diagnostic_message_only(node, config, by_id, workflow.edges, exposed=messages_exposed)
             for field, expression in _expressions(node, config):
-                if isinstance(expression, str) and expression.strip():
+                if isinstance(expression, str) and (expression.strip() or (
+                        node.tool_type == 'Filter' and not config.get('unsupported_operator')
+                        and config.get('mode') != 'Simple')):
                     for issue in _formula_issues(expression, engine, contracts):
                         yield {**location, **issue, 'field': field,
+                               **({'expression': expression} if node.tool_type == 'Filter' else {}),
                                'impact': 'diagnostic' if diagnostic_only else 'execution',
                                **({'category': None} if diagnostic_only and delivery_scan else {})}
         except Exception as error:

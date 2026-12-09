@@ -15,7 +15,8 @@ from alteryx2python.tools.sort import sort_binary_frame
 
 NATIVE_METHODS = {
     "Sum": "sum", "Avg": "avg", "XRow": "percent_row", "XCol": "percent_column",
-    "Count": "countnonnull", "First": "first", "Last": "last", "Concat": "concat",
+    "Count": "countnonnull", "CountWithNulls": "countwithnulls",
+    "First": "first", "Last": "last", "Concat": "concat",
     "TotCol": "total_column", "TotRow": "total_row",
 }
 
@@ -38,6 +39,8 @@ def _cross_aggregate(values, method, separator=','):
         return len(values)
     if method == 'countnonnull':
         return float(sum(not pd.isna(value) for value in values))
+    if method == 'countwithnulls':
+        return float(len(values))
     if method in {'concat', 'concatenate'}:
         return separator.join(str(value) for value in values if value is not None and not pd.isna(value))
     numeric = pd.to_numeric(pd.Series(values), errors='coerce')

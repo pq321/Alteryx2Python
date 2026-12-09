@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import mimetypes
@@ -23,21 +24,26 @@ from alteryx2python.tools.dbfileoutput import (
     ensure_output_directory, write_delimited_frame, write_xlsx, xlsx_output_options,
 )
 from alteryx2python.tools.report_fragments import report_field, report_fragment, report_html
+from alteryx2python.tools.report_pdf import pdf_document, pdf_page_options
 
 
 PROFILE = 'html-draft-v1'
 SMTP_PROFILE = 'html-smtp-v1'
 XLSX_PROFILE = 'xlsx-table-v1'
+RENDER_BINDING_SETTINGS = {
+    "render_format", "temp_file_type", "batch_mode", "data_field", "group_field", "filename_modifier",
+    "show_header", "show_footer", "header_field", "footer_field", "separator",
+    "paper_type", "portrait_mode", "text_style",
+}
 
 
-
-def render_options(config, profile=None):
+def render_options(settings, profile=None):
     """Resolve the saved node's renderer before considering legacy defaults."""
-    raw = str(config.get("output_file") or "").strip()
+    raw = str(settings.get("output_file") or "").strip()
     suffix = PureWindowsPath(raw).suffix.lower().lstrip(".")
-    declared = str(config.get("render_format") or "").strip().lower().lstrip(".")
-    temporary = str(config.get("temp_file_type") or "").strip().lower().lstrip(".")
-    file_types = {"htm": "html", "html": "html", "xlsx": "xlsx"}
+    declared = str(settings.get("render_format") or "").strip().lower().lstrip(".")
+    temporary = str(settings.get("temp_file_type") or "").strip().lower().lstrip(".")
+    file_types = {"htm": "html", "html": "html", "xlsx": "xlsx", "pdf": "pdf"}
     fallback = {PROFILE: "html", SMTP_PROFILE: "html", XLSX_PROFILE: "xlsx"}.get(profile)
     effective = declared or (suffix if raw else temporary) or fallback
     if not effective:
@@ -53,21 +59,24 @@ def render_options(config, profile=None):
         raw = f"report.{fmt}"
     elif not suffix:
         raw += f".{fmt}"
-    group = config.get("group_field") if config.get("batch_mode") else None
-    modifier = config.get("filename_modifier") if group else None
-    if config.get("batch_mode") and (not group or modifier not in {"Prepend", "Append", "ReplaceFile", "ReplacePath"}):
+    group = settings.get("group_field") if settings.get("batch_mode") else None
+    modifier = settings.get("filename_modifier") if group else None
+    if settings.get("batch_mode") and (not group or modifier not in {"Prepend", "Append", "ReplaceFile", "ReplacePath"}):
         raise ValueError("Batched Render requires a group field and Prepend, Append, ReplaceFile or ReplacePath")
-    header = config.get("header_field") if config.get("show_header") else ""
-    footer = config.get("footer_field") if config.get("show_footer") else ""
-    if config.get("show_header") and not header or config.get("show_footer") and not footer:
+    header = settings.get("header_field") if settings.get("show_header") else ""
+    footer = settings.get("footer_field") if settings.get("show_footer") else ""
+    if settings.get("show_header") and not header or settings.get("show_footer") and not footer:
         raise ValueError("Render page header or footer requires a report field")
-    if fmt == "xlsx" and (header or footer):
-        raise NotImplementedError("XLSX Render page headers and footers require a verified template")
+    if fmt in {"xlsx", "pdf"} and (header or footer):
+        raise NotImplementedError(f"{fmt.upper()} Render page headers and footers require a verified template")
+    if fmt == "pdf" and str(settings.get("separator") or "").casefold() not in {"", "continuous"}:
+        raise NotImplementedError("PDF Render does not support report section breaks")
     return {
         "path": raw, "filename": PureWindowsPath(raw).name, "format": f"render_{fmt}",
-        "data_field": config.get("data_field") or "Report",
+        "data_field": settings.get("data_field") or "Report",
         "group_field": group or "", "modifier": modifier or "",
         "header_field": header or "", "footer_field": footer or "",
+        **({"pdf_page": pdf_page_options(settings)} if fmt == "pdf" else {}),
     }
 
 
@@ -112,13 +121,13 @@ def _render_targets(frame, destination, entry, workflow_base):
                 path = destination.with_name(destination.stem + name + destination.suffix)
             elif modifier == "Prepend":
                 path = destination.with_name(name + destination.name)
-        allowed = {".xlsx"} if entry["format"] == "render_xlsx" else {".html", ".htm"}
+        fmt = entry["format"].removeprefix("render_")
+        allowed = {".html", ".htm"} if fmt == "html" else {f".{fmt}"}
         if path.suffix.lower() not in allowed:
             raise ValueError(f"Render filename extension conflicts with format: {path.name!r}")
         identity = str(path.resolve()).casefold()
         if identity in targets:
-            name = "XLSX" if entry["format"] == "render_xlsx" else "HTML"
-            raise ValueError(f"Duplicate {name} Render target: {path}")
+            raise ValueError(f"Duplicate {fmt.upper()} Render target: {path}")
         targets[identity] = (path, rows, label)
     return list(targets.values())
 
@@ -165,6 +174,13 @@ def render_report(frame, destination, entry, *, workflow_base=None):
                     for name, (table, header) in sheets.items():
                         table.to_excel(writer, sheet_name=name, index=False, header=header)
                 paths[path] = label
+    elif entry["format"] == "render_pdf":
+        plans = [(path, pdf_document([report_fragment(cell) for cell in rows[field]], entry["pdf_page"]), label)
+                 for path, rows, label in targets]
+        for path, document, label in plans:
+            ensure_output_directory(path.parent)
+            path.write_bytes(document)
+            paths[path] = label
     else:
         documents = []
         for path, rows, label in targets:
@@ -274,6 +290,37 @@ def send_email(frame, sender, recipient, subject, body_field, attachments):
     return deliver_native_email(frame, spec, SMTP_PROFILE, Path("."), Path("."))
 
 
+def smtp_endpoint(host="", port="", *, default_port=None):
+    """Validate a saved or effective endpoint without resolving DNS or opening a socket."""
+    host = str(host or "").strip()
+    configured = "" if port is None else str(port).strip()
+    embedded = ""
+    if host.startswith("["):
+        match = re.fullmatch(r"\[([^\[\]]+)\](?::([^:]*))?", host)
+        if not match or match[2] == "":
+            raise ValueError("Invalid bracketed SMTP IPv6 endpoint")
+        host, embedded = match[1], match[2] or ""
+        if ":" not in host:
+            raise ValueError("A bracketed SMTP hostname must be an IPv6 address")
+    elif host.count(":") == 1:
+        host, _, embedded = host.partition(":")
+        if not host or not embedded:
+            raise ValueError("SMTP host:port requires a hostname and port")
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            raise ValueError("Invalid SMTP IPv6 address") from None
+    elif any(char.isspace() or char in "/\\@[]?#" for char in host):
+        raise ValueError("Invalid SMTP hostname")
+    for value in (configured, embedded):
+        if value and (not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535):
+            raise ValueError("SMTP port must be between 1 and 65535")
+    if configured and embedded and int(configured) != int(embedded):
+        raise ValueError("SMTP hostname port and configured SMTP port differ")
+    return host, int(configured or embedded) if configured or embedded else default_port
+
+
 def smtp_send(message, host="", port="", security="", authentication=None, username="", *,
               username_env="SMTP_USERNAME", password_env="SMTP_PASSWORD", bcc="", explicit_settings=False):
     from email.utils import getaddresses
@@ -284,21 +331,12 @@ def smtp_send(message, host="", port="", security="", authentication=None, usern
     server = (host if explicit_settings else "") or os.environ.get("SMTP_HOST") or host
     secure = (security if explicit_settings else "") or os.environ.get("SMTP_SECURITY") or security or "starttls"
     security = smtp_security(secure)
-    if not server or not security:
+    if not security:
         raise ValueError("SMTP_HOST and a supported SMTP_SECURITY are required")
     configured_port = (port if explicit_settings else "") or os.environ.get("SMTP_PORT") or port
-    server = server.strip()
-    endpoint, sep, embedded_port = server.rpartition(":")
-    if sep and embedded_port.isascii() and embedded_port.isdecimal() and (
-        ":" not in endpoint or endpoint.startswith("[") and endpoint.endswith("]")
-    ):
-        if configured_port and int(configured_port) != int(embedded_port):
-            raise ValueError("SMTP hostname port and configured SMTP port differ")
-        server = endpoint.removeprefix("[").removesuffix("]")
-        configured_port = embedded_port
-    port = int(configured_port or {"ssl": "465", "starttls": "587", "plain": "25"}[security])
-    if not 1 <= port <= 65535:
-        raise ValueError("SMTP_PORT must be between 1 and 65535")
+    server, port = smtp_endpoint(server, configured_port, default_port={"ssl": 465, "starttls": 587, "plain": 25}[security])
+    if not server:
+        raise ValueError("SMTP_HOST and a supported SMTP_SECURITY are required")
     username = (os.environ.get(username_env) or username) if authentication is not False else None
     password = os.environ.get(password_env) if authentication is not False else None
     if bool(username) != bool(password) or (authentication is True and not username):
