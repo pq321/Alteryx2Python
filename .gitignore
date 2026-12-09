@@ -15,6 +15,14 @@ reports/
 *.log
 .cc-connect/
 .omx/
+/.trellis/
+/.claude/
+/.agents/skills/trellis-*/
+/.codex/agents/trellis-*.toml
+/.codex/config.toml
+/.codex/hooks.json
+/.codex/hooks/inject-workflow-state.py
+/.codex/hooks/session-start.py
 python-runtime.local.json
 webapp/node_modules/
 webapp/.uploads/

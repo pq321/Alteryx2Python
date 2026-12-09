@@ -67,5 +67,5 @@ Designer uses the declaration when evaluating the Action expression.
   external system or private fixture.
 
 See the [Designer delivery demo](designer_delivery_demo.md) for the full
-evidence chain and the [compiler contract](../.trellis/spec/backend/readable-python.md)
+evidence chain and the [compiler contract](development/readable-python.md)
 for standalone generation and verification requirements.

@@ -249,7 +249,7 @@ $$\text{Result}(D, C_{\text{variant}}) \neq \text{Result}(D, C_{\text{base}})$$
 您可以直接将以下指令发给 GPT 启动执行：
 
 ```text
-请先完整阅读仓库中的设计规范 `docs/full_configuration_coverage_design.md` 以及 `.trellis/spec/backend/` 下的编码契约，严格按照该设计规范从 WP-0 开始依序推进 WP-0 → WP-5，直至 95 个工具的全部纳入范围配置在主控账本 `docs/coverage/tool_configuration_matrix.csv` 中达成 100% VERIFIED。
+请先完整阅读仓库中的设计规范 `docs/full_configuration_coverage_design.md` 以及 `docs/development/` 下的编码契约，严格按照该设计规范从 WP-0 开始依序推进 WP-0 → WP-5，直至 95 个工具的全部纳入范围配置在主控账本 `docs/coverage/tool_configuration_matrix.csv` 中达成 100% VERIFIED。
 
 执行硬性要求：
 1. 严禁编写一次性脚本或堆叠 reports/*-v2..v11 临时目录：所有配置提取器、9 套对抗数据集工厂、多分支画布打包器、本地 SMTP/HTTP/Command 测试沙盒、Config-Flip 敏感度检查器与 CSV 账本引擎，必须按设计文档第 3 节实现为 `alteryx2python/parity/` 下有单测覆盖的可复用模块与统一 CLI 子命令。
