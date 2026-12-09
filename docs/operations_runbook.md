@@ -362,6 +362,7 @@ Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which w
 - Automatically migrates detected `After Run` command events (e.g. `AlteryxLogTest.bat`) to local JSONL logging without prompting.
 - For `.yxwz` Analytic Apps: prompts once for App answers and saves them to `profile.json` so subsequent runs reuse them automatically.
 - Stages input snapshots, handles `DynamicInput` preflight (including `.yxwz` answers and `ToolContainer`s), launches/reuses Alteryx Designer, runs the instrumented copy, and records `case\designer-run.json` and `case\native\`.
+- Compiles an unverified package in `case\phase-two-candidate\` for early Python review. The candidate can exist even if input staging or the Designer run fails.
 - Default timeout is **600 seconds** (10 minutes); pass `--timeout 900` (up to `3600`) for large 300k+ row Excel workbooks.
 - Useful flags:
   - `--reprompt` — re-enter Analytic App answers or logging event selection instead of reusing `profile.json`.
@@ -385,7 +386,8 @@ Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which w
   - **`coarse_match`**: Identical logical data with only floating-point precision roundoff (`1e-6` abs / `1e-9` rel) and/or AMP unordered row-order differences (multiset-equal rows).
   - **`mismatch`**: Real value, schema, or row-count differences (detailed per-sheet and per-column diagnostics in `comparison-summary.md`).
   - **`incomplete`**: Blocked before or during execution (exact `blocker_details` printed to terminal, `acceptance.json`, and `comparison-summary.md`).
-- Writes `case\compare\acceptance.json` and `case\compare\comparison-summary.md`.
+- Writes `acceptance.json` and `comparison-summary.md` under `case\compare\` by default. The comparison builds the packages in `o0\package\` and `o2\package\` under that directory. Once built, the `-O2` path appears in `acceptance.json` at `targets.o2.package`. With `compare --archive`, `case\presentation-result.json` points to the timestamped comparison receipt.
+- If the case has a candidate and the comparison has only reports, open `comparison-summary.md` for the blocker details. A blocked Designer result or missing native sink evidence stops comparison before package compilation. Resolve the reported blocker before rerunning Step 3. If Designer failed after writing files, rerun Step 2 with `--archive` to capture fresh evidence first.
 - Useful flags:
   - `--case "C:\path\to\...\case"` — compare a specific case folder instead of `latest.json`.
   - `--outcome success` — manually attest Designer outcome when running Designer manually rather than via UI automation.
@@ -499,19 +501,28 @@ python -I -X utf8 "C:\path\to\o2\package" `
 
 ### 8.1 Step 1 — Generate the Fabric Deployment Bundle Locally
 
-**For a single verified package (e.g., from `demo compare` or `readable`):**
+For a case verified through Steps 1–3, run Step 4 against that case and use the `-O2` package path shown in `delivery-summary.md`. The default path is `<case>\compare\o2\package`. Review any `coarse_match` differences before deployment. If the case has only `phase-two-candidate`, check the blocker details in the Step 3 comparison report.
 
 ```powershell
-python -m alteryx2python onboard `
-  "C:\Users\<user>\Downloads\Alteryx2Python\demo-inspect\<workflow-slug>\case\compare\o2\package" `
-  --platform fabric `
-  --output-dir "C:\Users\<user>\Downloads\Alteryx2Python\demo-inspect\<workflow-slug>\fabric-<workflow-slug>"
+.\scripts\presentation.ps1 deliver --case "C:\path\to\case-YYYYMMDD-HHMMSS" --paths-only
 ```
+
+Set the package path to the folder listed in the summary:
+
+```powershell
+$package = "C:\path\to\case-YYYYMMDD-HHMMSS\compare\o2\package"
+python -m alteryx2python onboard `
+  $package `
+  --platform fabric `
+  --output-dir "C:\path\to\fabric_deploy"
+```
+
+For direct conversion via `readable --format package`, use the folder specified by `readable --output`. Verification against Designer is a separate step.
 
 Optional flags pre-fill Workspace and Lakehouse metadata, storage mode, and notebook subdirectories:
 
 ```powershell
-python -m alteryx2python onboard "C:\path\to\o2\package" `
+python -m alteryx2python onboard $package `
   --platform fabric `
   --output-dir "C:\path\to\fabric_deploy" `
   --workspace "Group_Operations_DEV" `

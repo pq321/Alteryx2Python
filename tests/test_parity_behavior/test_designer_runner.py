@@ -111,6 +111,104 @@ $prepared = Get-PreparedCase @{ run_dir = $case }
 
 
 @pytest.mark.skipif(sys.platform != "win32" or shutil.which("pwsh") is None, reason="Windows PowerShell 7 is required")
+@pytest.mark.parametrize(("scenario", "status"), [
+    ("flat_text", "outputs_ready"),
+    ("stale", "output_timeout"),
+    ("locked", "output_timeout"),
+    ("empty_workbook", "output_timeout"),
+    ("empty_probe", "output_timeout"),
+    ("empty_read_results", "output_timeout"),
+    ("shared_read_results", "output_timeout"),
+    ("delimited", "output_timeout"),
+    ("busy", "designer_not_idle"),
+])
+def test_designer_requires_fresh_settled_artifacts(tmp_path, scenario, status):
+    from alteryx2python.parity.runner import file_hash
+
+    workflow = tmp_path / "instrumented.yxmd"
+    file_format = "0" if scenario == "delimited" else "21"
+    workflow.write_text(
+        '<AlteryxDocument><Nodes><Node ToolID="170"><Properties><Configuration>'
+        '<OutputConfiguration><Configuration>'
+        f'<File FileFormat="{file_format}">test.txt</File>'
+        '</Configuration></OutputConfiguration></Configuration></Properties></Node></Nodes></AlteryxDocument>',
+        encoding="utf-8",
+    )
+    manifest = {
+        "instrumented_file": workflow.name, "instrumented_sha256": file_hash(workflow),
+        "macro_dependencies_sha256": {}, "probes": [{"file": "probe.yxdb"}],
+        "sink_files": {"12": "report.xlsx"},
+        "command_bindings": {"170": {"input_file": "node-170/test.txt", "output_file": "results.csv"}},
+    }
+    if scenario == "shared_read_results":
+        manifest["command_bindings"]["171"] = {"output_file": "node-170/test.txt"}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    script = tmp_path / "watch.ps1"
+    script.write_text(
+        r"""
+$ErrorActionPreference = 'Stop'
+$runner, $folder, $scenario = $args
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($runner, [ref]$tokens, [ref]$errors)
+if ($errors) { throw ($errors | Out-String) }
+$names = @('Get-PreparedCase', 'Get-ReadyArtifact', 'Run-Case', 'Get-RenderWorkbooks', 'Test-RenderFolders')
+foreach ($definition in $ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names
+}, $false)) {
+    Invoke-Expression $definition.Extent.Text
+}
+Add-Type @'
+using System;
+public static class DesignerMouse {
+    public static bool Ready = true;
+    public static bool TryShortcut(IntPtr handle, int pid, int key) { return true; }
+    public static bool IsRunReady(IntPtr handle) { return Ready; }
+    public static void Save(IntPtr handle, string path) {}
+}
+'@
+[DesignerMouse]::Ready = $scenario -ne 'busy'
+$TimeoutSeconds = 5
+$script:sessionId = 42
+$script:sessionHandle = [IntPtr]123
+function Connect-DesignerSession {}
+function Open-WorkflowInSession($Workflow) {}
+function Get-SessionWindow { @{ MainWindowTitle = 'Designer - instrumented.yxmd' } }
+function Find-DesignerRunButton {}
+function Close-ManagedWorkflow($Name) {}
+function Start-Sleep {}
+function Wait-For([scriptblock]$Condition, [int]$Seconds) {
+    for ($sample = 0; $sample -lt 3; $sample++) {
+        if (& $Condition) { return $true }
+    }
+}
+function Set-DesignerStage($Stage, $Seconds) {
+    if ($Stage -notlike '* outputs') { return }
+    $command = Join-Path $folder 'commands/node-170/test.txt'
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $command)) | Out-Null
+    [IO.File]::WriteAllText($command, '')
+    if ($scenario -eq 'stale') { [IO.File]::SetLastWriteTimeUtc($command, [DateTime]::UtcNow.AddMinutes(-2)) }
+    if ($scenario -eq 'locked') { $script:lock = [IO.File]::Open($command, 'Open', 'Write', 'None') }
+    [IO.File]::WriteAllText((Join-Path $folder 'report.xlsx'), $(if ($scenario -ne 'empty_workbook') { 'workbook' }))
+    [IO.File]::WriteAllText((Join-Path $folder 'probe.yxdb'), $(if ($scenario -ne 'empty_probe') { 'probe' }))
+    [IO.File]::WriteAllText((Join-Path $folder 'commands/results.csv'), $(if ($scenario -ne 'empty_read_results') { 'rows' }))
+}
+try {
+    $case = Get-PreparedCase @{ run_dir = $folder }
+    Run-Case $case | ConvertTo-Json -Depth 6
+} finally {
+    if ($script:lock) { $script:lock.Dispose() }
+}
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(["pwsh", "-NoProfile", "-File", str(script), str(RUNNER), str(tmp_path), scenario],
+                            capture_output=True, text=True, check=True, timeout=20)
+    assert json.loads(result.stdout)["status"] == status
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("pwsh") is None, reason="Windows PowerShell 7 is required")
 @pytest.mark.parametrize("timeout_kind", ["stage", "case"])
 def test_designer_watchdog_reports_blocked_stage_and_stops_worker(tmp_path, timeout_kind):
     worker = tmp_path / "blocked worker.ps1"

@@ -908,14 +908,28 @@ function Get-PreparedCase($Entry) {
     if ($manifest.sink_files) {
         $artifacts += @($manifest.sink_files.Values | Sort-Object -Unique | ForEach-Object { Join-Path $folder $_ })
     }
+    $emptyArtifacts = @{}
     if ($manifest.command_bindings) {
-        foreach ($entry in $manifest.command_bindings.Values) {
+        [xml]$workflow = Get-Content -LiteralPath $path -Raw
+        $flatTextNodes = @($workflow.SelectNodes(
+            "//Node[Properties/Configuration/OutputConfiguration/Configuration/File/@FileFormat='21']"
+        ) | ForEach-Object { $_.GetAttribute('ToolID') })
+        $nonEmptyArtifacts = @($artifacts)
+        foreach ($binding in $manifest.command_bindings.GetEnumerator()) {
+            $entry = $binding.Value
             foreach ($key in @('input_file', 'output_file')) {
                 if ($entry[$key]) {
-                    $artifacts += Join-Path (Join-Path $folder 'commands') ($entry[$key] -split '\|\|\|', 2)[0]
+                    $artifact = Join-Path (Join-Path $folder 'commands') ($entry[$key] -split '\|\|\|', 2)[0]
+                    $artifacts += $artifact
+                    if ($key -eq 'input_file' -and $binding.Key -in $flatTextNodes) {
+                        $emptyArtifacts[$artifact] = $true
+                    } else {
+                        $nonEmptyArtifacts += $artifact
+                    }
                 }
             }
         }
+        foreach ($artifact in $nonEmptyArtifacts) { $emptyArtifacts.Remove($artifact) }
         $artifacts = @($artifacts | Sort-Object -Unique)
     }
     $seeds = @{}
@@ -986,7 +1000,8 @@ function Get-PreparedCase($Entry) {
         }
     }
     @{
-        path = $path; artifacts = $artifacts; renderFolders = $renderFolders; app = $app; seeds = $seeds
+        path = $path; artifacts = $artifacts; emptyArtifacts = $emptyArtifacts
+        renderFolders = $renderFolders; app = $app; seeds = $seeds
         numeric = $numeric; answers = $answers; questionCount = $questionCount; folder = $folder
         remainingDefaults = $remainingDefaults
         useDefaults = [bool]($app -and $UseAppDefaults -and -not $manifest.answers)
@@ -1707,6 +1722,14 @@ function Save-RunBrowseCache($Case, [datetime]$Started, [string]$WorkflowHash, $
     }
 }
 
+function Get-ReadyArtifact($Case, [string]$Path, [datetime]$Since) {
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($item -isnot [IO.FileInfo] -or $item.LastWriteTimeUtc -lt $Since) { return }
+    if ($item.Length -gt 0 -or ($Case.emptyArtifacts -and $Case.emptyArtifacts.ContainsKey($Path))) {
+        return $item
+    }
+}
+
 function Run-Case($Case) {
     if ($Case.app -and -not $Case.numeric -and -not $ManualAppInputs -and
         -not $Case.remainingDefaults -and -not $Case.useDefaults -and
@@ -1745,23 +1768,21 @@ function Run-Case($Case) {
         Click-DesignerToolbarButton $button
     }
     Set-DesignerStage "wait for $name outputs" $TimeoutSeconds
+    $freshSince = $before.AddSeconds(-1)
     $complete = Wait-For {
         if ($CaptureBrowseCache) { Add-BrowseWorkers $cacheOwners }
-        $missing = @($Case.artifacts | Where-Object {
-            $item = Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue
-            -not $item -or $item.Length -le 0 -or $item.LastWriteTimeUtc -lt $before.AddSeconds(-1)
-        })
+        $missing = @($Case.artifacts | Where-Object { -not (Get-ReadyArtifact $Case $_ $freshSince) })
         if ($missing.Count -eq 0 -and (Test-RenderFolders $Case)) { $true }
     } $TimeoutSeconds
     if ($complete -and $Case.artifacts.Count) {
         Start-Sleep -Milliseconds 750
         # Wait until large output files (e.g. 300k-row workbooks) finish flushing and release write locks.
         $stableSizes = @{}
-        [void](Wait-For {
+        $complete = Wait-For {
             $allSettled = $true
             foreach ($artifact in $Case.artifacts) {
-                $item = Get-Item -LiteralPath $artifact -ErrorAction SilentlyContinue
-                if (-not $item -or $item.Length -le 0) { $allSettled = $false; break }
+                $item = Get-ReadyArtifact $Case $artifact $freshSince
+                if (-not $item) { $allSettled = $false; break }
                 $prev = $stableSizes[$artifact]
                 $stableSizes[$artifact] = $item.Length
                 if ($null -eq $prev -or $prev -ne $item.Length) { $allSettled = $false; continue }
@@ -1773,7 +1794,7 @@ function Run-Case($Case) {
                 }
             }
             if ($allSettled) { $true }
-        } ([Math]::Min(60, $TimeoutSeconds)))
+        } ([Math]::Min(60, $TimeoutSeconds))
     }
     $finishTimeout = [Math]::Min(45, $TimeoutSeconds)
     Set-DesignerStage "wait for $name to finish" ($finishTimeout + 10)
