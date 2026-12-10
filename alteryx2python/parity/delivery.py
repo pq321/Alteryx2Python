@@ -129,11 +129,8 @@ def _case_runtime(manifest):
         str(Path(entry["source"]).resolve()): snapshot
         for snapshot, entry in manifest.get("input_origins", {}).items()
     }
-    blob_paths = {str(consumer["node_id"]): snapshot
-                  for snapshot, entry in manifest.get("input_origins", {}).items()
-                  for consumer in entry["consumers"] if consumer.get("tool") == "Blob Input"}
     return {
-        "blob_input_paths": blob_paths,
+        "original_input_dir": str(Path(manifest.get("original_source") or manifest["source"]).parent),
         "command_node_paths": {} if manifest.get("command_bindings") else manifest.get("tool_commands", {}),
         "command_bindings": manifest.get("command_bindings") or {
             node: {"program_name": path} for node, path in manifest.get("tool_commands", {}).items()
@@ -305,17 +302,15 @@ def _delivery_case_config(artifact: PackageArtifact, workflow, manifest: dict, r
     for node_id, key in artifact.config_spec.output_key_by_node.items():
         if seed := seeds.get(owners.get(node_id, node_id)):
             overrides.setdefault("outputs", {})[key] = {"initial_workbook": str(seed)}
-    for node_id, path in runtime.get("blob_input_paths", {}).items():
-        key = f"blob_input_{node_id}"
-        if key in artifact.config_spec.operations:
-            options = list(artifact.config_spec.operations[key]["options"])
-            options[0] = path
-            overrides.setdefault("operations", {})[key] = {"options": options}
     for node_id, binding in runtime.get("command_bindings", {}).items():
         key = f"command_{node_id}"
         if key in artifact.config_spec.operations:
             overrides.setdefault("operations", {})[key] = binding
     aliases = runtime["input_path_aliases"]
+    if aliases:
+        for key in artifact.config_spec.operations:
+            if key.startswith("blob_input_"):
+                overrides.setdefault("operations", {})[key] = {"path_aliases": aliases}
     for node_id, dynamic in manifest.get("dynamic_inputs", {}).items():
         key = f"dynamic_input_{node_id}"
         if key in artifact.config_spec.operations:

@@ -114,7 +114,7 @@ def add_blob_output_receipt(root, parent, formula_id, new_id, field, filename):
         ET.SubElement(edge, "Destination", ToolID=str(target), Connection="Input")
 
 
-def blob_path_formula(file_name, field, method, *, folder, output=False, snapshots=None):
+def blob_path_formula(file_name, field, method, *, folder, output=False, snapshots=None, completed_paths=None):
     def literal(value):
         return formula_text(str(value).replace("\\", "\\\\"))
 
@@ -165,8 +165,15 @@ def blob_path_formula(file_name, field, method, *, folder, output=False, snapsho
     if snapshots:
         branches = [f"{value} == {literal(key)} THEN {literal(snapshot.as_posix())}"
                     for key, snapshot in snapshots.items()]
-        return "IF " + " ELSEIF ".join(branches) + f" ELSE {fallback} ENDIF"
-    return fallback
+        external = "IF " + " ELSEIF ".join(branches) + f" ELSE {fallback} ENDIF"
+    else:
+        external = fallback
+    if completed_paths:
+        normalized = f'LowerCase(Replace(({fallback}), CharFromInt(92), "/"))'
+        branches = [f"{normalized} == {literal(key)} THEN {literal(target.as_posix())}"
+                    for key, target in completed_paths.items()]
+        return "IF " + " ELSEIF ".join(branches) + f" ELSE {external} ENDIF"
+    return external
 
 
 def report_projection_nodes(workflow, skipped):

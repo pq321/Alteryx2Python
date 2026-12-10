@@ -13,6 +13,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+from alteryx2python.tools.table_files import casefold_entries
 
 
 def _resolve_directory(config: dict[str, Any]) -> Path:
@@ -78,9 +79,11 @@ def _windows_entries(directory, pattern):
 
 
 def _portable_entries(directory, pattern):
-    for path in sorted(directory.glob("*" if pattern == "*.*" else pattern)):
+    for path in casefold_entries(directory, "*" if pattern == "*.*" else pattern):
         metadata = path.stat()
         attributes = stat.FILE_ATTRIBUTE_DIRECTORY if path.is_dir() else 0
+        if path.is_symlink():
+            attributes |= stat.FILE_ATTRIBUTE_REPARSE_POINT
         yield path.name, "", attributes, metadata.st_size, (
             getattr(metadata, "st_birthtime", None), metadata.st_atime, metadata.st_mtime,
         )

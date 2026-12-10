@@ -17,7 +17,7 @@ from alteryx2python.tools.dbfileinput import (
     csv_input_options, flat_input_options, input_file_options, read_excel_selection,
 )
 from alteryx2python.tools.flat_ascii import read_flat_ascii
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename, mounted_input_path
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename, completed_file, mounted_input_path
 from alteryx2python.yxdb_file import read_yxdb_frame
 
 
@@ -88,7 +88,8 @@ def dynamic_source_reference(value, template, action, *, fallback_to_input_dir: 
 def read_file_list(
     frame, field, template, read_options, input_dir, behaviour="error", on_warning=None, *,
     action="Path", path_aliases=None, schema_reference=None, filename_mode="none",
-    fallback_to_input_dir: bool = False, amp_yxdb_reader=None,
+    fallback_to_input_dir: bool = False, input_map=None, amp_yxdb_reader=None,
+    runtime=None, logical_base=None, logical_template=None,
 ):
     read_options = dict(read_options)
     excel_driver = read_options.pop("excel_driver", None)
@@ -104,20 +105,20 @@ def read_file_list(
     if field not in frame:
         raise KeyError(f"Dynamic Input path field is missing: {field!r}")
     frames = []
-    def read_one(reference, options):
+    def read_one(reference, options, *, frozen_schema=False, logical_reference=None):
         if not isinstance(reference, str) or not reference.strip():
             raise ValueError(f"Dynamic Input path in {field!r} must be nonempty text")
         original = reference
         if migrate_biff97:
             reference = xlsx_replacement_reference(reference)
         filename, marker, sheet = split_table_reference(reference, excel_driver)
-        if fallback_to_input_dir:
-            source = Path(input_dir) / filename.replace("\\", "/")
-            source = mounted_input_path(filename, source, input_dir)
-        else:
-            source = Path(input_dir) / filename
-        path = source
-        if path_aliases:
+        source = Path(input_dir) / filename.replace("\\", "/")
+        logical_filename = split_table_reference(logical_reference, excel_driver)[0] if logical_reference else filename
+        written = None if frozen_schema else completed_file(logical_filename, runtime, logical_base)
+        if fallback_to_input_dir and not written and not frozen_schema:
+            source = mounted_input_path(filename, source, input_dir, input_map)
+        path = Path(written) if written else source
+        if not written and not frozen_schema and path_aliases:
             path = Path(path_aliases.get(str(path.resolve()), path))
         if migrate_biff97 and reference != original and not path.exists():
             raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {original})")
@@ -160,7 +161,10 @@ def read_file_list(
     try:
         # A header-only Excel parse can drop trailing blank headers whose columns contain data.
         schema_options = read_options if workbook else {**read_options, "nrows": 0}
-        schema_frame = read_one(schema_reference or template, schema_options) if references else None
+        schema_frame = read_one(
+            schema_reference or template, schema_options,
+            frozen_schema=bool(schema_reference), logical_reference=logical_template,
+        ) if references else None
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         # A portable workflow can still use a complete source path when its saved template is unavailable.
         schema_frame = None
@@ -169,11 +173,16 @@ def read_file_list(
     for reference in references:
         try:
             actual_reference = None
+            logical_reference = None
             if reference is not None:
                 actual_reference = dynamic_source_reference(
                     reference, template, action, fallback_to_input_dir=fallback_to_input_dir,
                 )
-            data = read_one(actual_reference, read_options)
+                if logical_template is not None:
+                    logical_reference = dynamic_source_reference(
+                        reference, logical_template, action, fallback_to_input_dir=True,
+                    )
+            data = read_one(actual_reference, read_options, logical_reference=logical_reference)
             if expected_shape is not None and shape(data) != expected_shape:
                 subject = "YXDB field definitions" if yxdb else "column names"
                 raise ValueError(f"{subject} differ from the Dynamic Input schema")
@@ -198,7 +207,8 @@ def read_file_list(
             output.attrs["alteryx_schema"] = schema_frame.attrs["alteryx_schema"]
         return output
     try:
-        return read_one(schema_reference or template, schema_options if yxdb else read_options).iloc[:0]
+        return read_one(schema_reference or template, schema_options if yxdb else read_options,
+                        frozen_schema=bool(schema_reference), logical_reference=logical_template).iloc[:0]
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         if first_failure is not None:
             message, error = first_failure
@@ -225,7 +235,8 @@ def dynamicinput_tool(
     schema_reference = runtime.get("dynamic_input_templates", {}).get(str(config.get("node_id")))
     output = read_file_list(input_frame, field, template, options, base, behaviour, context.record_warning,
                             action=config["read_list_type"], path_aliases=runtime.get("input_path_aliases"),
-                            schema_reference=schema_reference, amp_yxdb_reader=read_amp_yxdb_if_present)
+                            schema_reference=schema_reference, amp_yxdb_reader=read_amp_yxdb_if_present,
+                            runtime=runtime, logical_base=config.get("base_dir"))
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

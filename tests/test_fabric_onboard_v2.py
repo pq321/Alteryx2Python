@@ -99,25 +99,27 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
     assert _read_json(package / "config.yaml") == config
     assert _read_json(bundle / report["package"] / "config.fabric.yaml") == mounted
     assert _read_json(bundle / "deployment.json") == report
-    assert mounted["inputs"] == {
-        "workbook": {"path": "trades.xlsx", "format": "excel", "sheet_name": "Main", "parameter": "book"},
-        "same_workbook": {"path": "trades.xlsx", "format": "excel", "sheet_name": "Other"},
-        "same_windows_workbook": {"path": "trades.xlsx", "format": "excel", "sheet_name": "Main"},
-        "daily": {"path": "daily_?.csv", "format": "csv"},
-        "selected": {"path": "unused_default.csv", "format": "csv", "parameter": "selection"},
-        "handoff": {"path": "handoff.csv", "format": "csv", "generated_from_output": "stage"},
-    }
+    mount_map = mounted["profile"]["input_map"]
+    windows_mounted = mount_map["files"]["c:/users/test/downloads/trades.xlsx"]
+    unc_mounted = mount_map["files"]["//ubsprod/share/trades.xlsx"]
+    assert windows_mounted != unc_mounted
+    assert mounted["inputs"]["same_windows_workbook"]["path"] == windows_mounted
+    assert mounted["inputs"]["same_workbook"]["path"] == unc_mounted
+    assert mounted["inputs"]["selected"]["path"] == "unused_default.csv"
     assert [entry["path"] for entry in mounted["outputs"].values()] == ["handoff.csv", "report.xlsx", "", "shared.xlsx"]
     assert mounted["outputs"]["result"]["initial_workbook"] == "report_seed.xlsx"
-    assert mounted["outputs"]["shared_seed"]["initial_workbook"] == "trades.xlsx"
+    seed_mounted = mounted["outputs"]["shared_seed"]["initial_workbook"]
+    assert len({seed_mounted, windows_mounted, unc_mounted}) == 3
     assert mounted["parameters"] == {
-        **config["parameters"], "book": "trades.xlsx|||Main$", "out": "report.xlsx|||Report$",
-        "template": "template.xlsx|||Main$", "selection": "chosen.csv",
+        **config["parameters"], "book": windows_mounted + "|||Main$", "out": "report.xlsx|||Report$",
+        "template": mount_map["files"]["inputs/7/template.xlsx"] + "|||Main$", "selection": "chosen.csv",
     }
     operations = mounted["operations"]
     assert operations["dynamic_input_1"]["template"] == "template.xlsx|||Main$"
     assert operations["blob_input_5"]["options"][0] == "doc.bin"
-    assert [operations[f"directory_{i}"]["directory"] for i in (2, 3, 4)] == [".", ".", "nested/reports"]
+    mapped_directories = [operations[f"directory_{i}"]["directory"] for i in (2, 3, 4)]
+    assert len(set(mapped_directories)) == 3
+    assert all((bundle / "input" / folder).is_dir() for folder in mapped_directories)
     assert mounted["references"] == config["references"]
     assert (bundle / report["package"] / "references/paths.csv").read_bytes() == reference.read_bytes()
     with ZipFile(bundle / report["wheel"]) as wheel:
@@ -125,21 +127,20 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
         assert json.loads(wheel.read(f"{report['import_name']}/config.fabric.yaml")) == mounted
 
     assert report["input_dir"] == "input"
-    assert list((bundle / report["input_dir"]).iterdir()) == []
-    assert report["required_inputs"] == [
-        {"filename": "trades.xlsx", "formats": ["excel"], "sheet_names": ["Main", "Other"], "wildcard": False,
-         "input_keys": ["workbook", "same_workbook", "same_windows_workbook"], "output_keys": ["shared_seed"]},
-        {"filename": "daily_?.csv", "formats": ["csv"], "sheet_names": [], "wildcard": True, "input_keys": ["daily"]},
-        {"filename": "chosen.csv", "formats": ["csv"], "sheet_names": [], "wildcard": False,
-         "input_keys": ["selected"]},
-        {"filename": "report_seed.xlsx", "formats": ["excel"], "sheet_names": [], "wildcard": False,
-         "input_keys": [], "output_keys": ["result"]},
-    ]
+    assert all(path.is_dir() for path in (bundle / report["input_dir"]).rglob("*"))
+    required = {item["filename"]: item for item in report["required_inputs"]}
+    assert required[windows_mounted]["input_keys"] == ["workbook", "same_windows_workbook"]
+    assert required[windows_mounted]["source_paths"] == [windows_path + "|||Main$", windows_path]
+    assert required[unc_mounted]["sheet_names"] == ["Other"]
+    assert required[seed_mounted]["output_keys"] == ["shared_seed"]
+    assert required[mounted["inputs"]["daily"]["path"]]["wildcard"]
+    assert required["doc.bin"]["input_keys"] == ["blob_input_5"]
+    assert report["required_input_inventories"] == ["dynamic_input_1"]
     assert report["required_inputs_doc"] == "REQUIRED_INPUTS.md"
     doc = (bundle / report["required_inputs_doc"]).read_text(encoding="utf-8")
     uploads, handoffs = doc.split("## Runtime-generated handoffs")
-    assert uploads.count("`trades.xlsx`") == 1
-    assert "wildcard pattern" in uploads and "`Main`, `Other`" in uploads
+    assert uploads.count(f"`{windows_mounted}`") == 1
+    assert "wildcard pattern" in uploads and f"Source: `{unc_path}`" in uploads
     assert "handoff.csv" not in uploads
     assert "`chosen.csv`" in uploads and "unused_default.csv" not in uploads
     assert "`report_seed.xlsx` (excel, workbook template for outputs `result`)" in uploads
@@ -147,8 +148,7 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
     for label in ("DynamicInput", "Directory", "BlobInput", f"{report['package']}/references/paths.csv"):
         assert label in doc
     warnings = report["path_warnings"]
-    assert len(warnings) == 6
-    for label in ("directory_2", "directory_3", "formula_path", "network_path", "SalesPath", "DocumentPath"):
+    for label in ("same folder", "formula_path", "network_path", "SalesPath", "DocumentPath"):
         assert any(label in warning for warning in warnings)
     assert any("SalesPath" in warning and "2 data row(s)" in warning and "INPUT_SUBDIR / <basename>" in warning
                for warning in warnings)
@@ -176,8 +176,10 @@ def test_fabric_wheel_reads_workbook_template_from_mounted_input(tmp_path, monke
     builder.connect(source, sink)
     package = _compile(tmp_path, builder, "seeded_export")
     config = _read_json(package / "config.yaml")
-    next(iter(config["outputs"].values()))["initial_workbook"] = r"C:\old\templates\seed.xlsx"
-    _write_config(package, config)
+    case_config = tmp_path / "case.json"
+    case_config.write_text(json.dumps({"outputs": {
+        next(iter(config["outputs"])): {"initial_workbook": r"C:\old\templates\seed.xlsx"},
+    }}), encoding="utf-8")
 
     mount = tmp_path / "Files"
     inputs = mount / "input"
@@ -190,7 +192,8 @@ def test_fabric_wheel_reads_workbook_template_from_mounted_input(tmp_path, monke
 
     bundle = tmp_path / "deployment"
     report = onboard_package(package, bundle, platform="fabric", package_name="ayx_v2_seeded_export",
-                             files_root=str(mount), input_subdir="input", output_subdir="output")
+                             files_root=str(mount), input_subdir="input", output_subdir="output",
+                             case_config=case_config)
     installed = tmp_path / "installed"
     with ZipFile(bundle / report["wheel"]) as wheel:
         wheel.extractall(installed)

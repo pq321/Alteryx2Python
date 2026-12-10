@@ -130,11 +130,13 @@ def csv_field_length(config: dict) -> int:
 
 def target_read_blob_rows(
     frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
-    *, fallback_to_input_dir: bool = False,
+    *, fallback_to_input_dir: bool = False, input_map=None, path_aliases=None,
+    runtime=None, logical_base=None, logical_file_name=None,
 ):
     output = read_blob_rows(
         frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
-        fallback_to_input_dir=fallback_to_input_dir,
+        fallback_to_input_dir=fallback_to_input_dir, input_map=input_map, path_aliases=path_aliases,
+        runtime=runtime, logical_base=logical_base, logical_file_name=logical_file_name,
     )
     if native_output:
         for declaration in output.attrs["alteryx_schema"]:

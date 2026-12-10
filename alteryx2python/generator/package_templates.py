@@ -65,18 +65,9 @@ def render_io_adapters() -> dict[str, str]:
         "adapters/_mounted.py": textwrap.dedent(r'''
             """Shared bindings for mounted files and optional Delta Lake I/O."""
 
-            import re
-            from pathlib import Path, PureWindowsPath
+            from pathlib import Path
 
             from pandas import RangeIndex
-
-
-            def _mounted_filename(value):
-                raw, separator, selector = value.partition("|||")
-                path = PureWindowsPath(raw)
-                if path.is_absolute() or re.match(r"^inputs[\\/]\d+[\\/]", raw, re.IGNORECASE):
-                    return path.name + separator + selector
-                return value
 
 
             def _deltalake():
@@ -112,22 +103,11 @@ def render_io_adapters() -> dict[str, str]:
 
                 def _effective_config(self, section, key):
                     runtime = {**self.config.get("runtime", {}),
-                               "input_dir": self.input_dir, "output_dir": self.output_dir}
-                    config = {**self.config, "runtime": runtime}
-                    if section == "inputs":
-                        entries = config.get(section, {})
-                        entry = entries.get(key, {})
-                        path = entry.get("path")
-                        if path and (filename := _mounted_filename(path)) != path:
-                            local_entry = {**entry, "path": filename}
-                            local_entry.pop("external_path", None)
-                            config[section] = {**entries, key: local_entry}
-                        parameter = entry.get("parameter")
-                        parameters = config.get("parameters", {})
-                        value = parameters.get(parameter)
-                        if isinstance(value, str) and value and (filename := _mounted_filename(value)) != value:
-                            config["parameters"] = {**parameters, parameter: filename}
-                    return config
+                               "input_dir": self.input_dir, "output_dir": self.output_dir,
+                               "fallback_to_input_dir": True, "override_external_inputs": True,
+                               "use_workflow_output_paths": False,
+                               "input_map": self.config.get("profile", {}).get("input_map", {})}
+                    return {**self.config, "runtime": runtime}
 
                 def read_table(self, section, key, label):
                     if self._read_local is None:
@@ -222,15 +202,20 @@ def render_io_adapters() -> dict[str, str]:
                 )]
                 rows = []
                 pending = [directory]
-                pattern = entry.get("file_spec") or "*"
+                pattern = (entry.get("file_spec") or "*").casefold()
                 while pending:
                     parent = pending.pop()
                     subdirs = []
-                    for item in fs.ls(parent):
+                    seen = {}
+                    for item in sorted(fs.ls(parent), key=lambda item: (item.name.casefold(), item.name)):
+                        name = item.name.rstrip("/").casefold()
+                        if name in seen:
+                            raise ValueError(f"Ambiguous filename casing in {parent}: {seen[name]!r}, {item.name!r}")
+                        seen[name] = item.name
                         if item.isDir:
                             if entry.get("include_subdirs"):
                                 subdirs.append(item.path)
-                        elif fnmatchcase(item.name, "*" if pattern == "*.*" else pattern):
+                        elif fnmatchcase(name, "*" if pattern == "*.*" else pattern):
                             rows.append([item.path, parent.rstrip("/") + "/", item.name, "", None, None, None,
                                          item.size, *([None] * len(attributes))])
                     pending.extend(reversed(subdirs))
@@ -338,26 +323,39 @@ def render_runner_py(
     blocks = ["\n".join(imports)]
     if "directory" in operation_helpers:
         blocks.append(textwrap.dedent(f"""
-            def _list_directory(entry, input_dir):
-                directory = (input_dir / entry["directory"]).resolve()
+            def _list_directory(entry, input_dir, *, runtime):
+                name = entry["directory"]
+                directory = input_dir / name
+                if runtime.get("fallback_to_input_dir"):
+                    directory = {operation_helpers["mounted_input_path"]}(name, directory, input_dir, runtime.get("input_map"))
+                directory = directory.resolve()
                 return {operation_helpers['directory']}(directory, entry["file_spec"], entry["include_subdirs"])
         """).strip())
     if "dynamic" in operation_helpers:
         amp_reader = "amp_yxdb_reader=read_amp_yxdb_if_present," if dynamic_yxdb else ""
         blocks.append(textwrap.dedent(f"""
             def _read_dynamic(entry, input_dir, parameters, frame, field, *, runtime=None):
+                runtime = runtime or {{}}
                 template = parameters.get(entry.get("parameter"), entry["template"])
+                logical_template = entry.get("logical_template") if template == entry.get("mounted_template") else None
                 filename, _, _ = {operation_helpers["split_table_reference"]}(template, entry["read_options"].get("excel_driver"))
                 if (entry["action"] != "Path" or not entry["read_options"].get("excel_driver")) and Path(filename).suffix.lower() != entry["expected_suffix"]:
                     raise ValueError("Dynamic Input template must keep its configured file format")
                 input_dir = Path(entry.get("input_dir", input_dir))
+                logical_base = entry.get("logical_base")
                 aliases = entry.get("path_aliases")
                 if entry.get("require_frozen_paths"):
                     for value in frame[field].dropna().unique():
                         if isinstance(value, str) and value.strip():
                             reference = {operation_helpers['dynamic_reference']}(value, template, entry["action"])
                             filename = {operation_helpers["split_table_reference"]}(reference, entry["read_options"].get("excel_driver"))[0]
-                            if str((input_dir / filename).resolve()) not in (aliases or {{}}):
+                            source = str((input_dir / filename.replace(chr(92), "/")).resolve())
+                            logical_reference = {operation_helpers['dynamic_reference']}(
+                                value, logical_template or template, entry["action"], fallback_to_input_dir=True,
+                            )
+                            logical_filename = {operation_helpers["split_table_reference"]}(logical_reference, entry["read_options"].get("excel_driver"))[0]
+                            written = {operation_helpers["completed_file"]}(logical_filename, runtime, logical_base)
+                            if not written and source not in (aliases or {{}}):
                                 raise ValueError(f"Dynamic Input path is absent from the frozen snapshot: {{filename}}")
                 options = {{"header": None, "nrows": None, **entry["read_options"]}}
                 return {operation_helpers['dynamic']}(
@@ -365,17 +363,24 @@ def render_runner_py(
                     action=entry["action"], path_aliases=aliases,
                     schema_reference=entry.get("schema_reference"),
                     filename_mode=entry.get("filename_mode", "none"),
-                    fallback_to_input_dir=bool((runtime or {{}}).get("fallback_to_input_dir")),
+                    fallback_to_input_dir=bool(runtime.get("fallback_to_input_dir")),
+                    input_map=runtime.get("input_map"), runtime=runtime, logical_base=logical_base,
+                    logical_template=logical_template,
                     {amp_reader}
                 )
         """).strip())
     if "file_exists" in operation_helpers:
         blocks.append(textwrap.dedent(f"""
             def _file_exists(runtime, value):
+                if written := {operation_helpers["completed_file"]}(value, runtime):
+                    return {operation_helpers["file_exists"]}(written)
                 aliases = runtime.get("input_aliases")
                 if aliases and isinstance(value, str) and value:
                     original = Path(runtime["original_input_dir"]) / value
                     value = aliases.get(str(original.resolve()), value)
+                if runtime.get("fallback_to_input_dir") and isinstance(value, str) and value:
+                    input_dir = Path(runtime["input_dir"])
+                    value = {operation_helpers["mounted_input_path"]}(value, input_dir / value, input_dir, runtime.get("input_map"))
                 return {operation_helpers['file_exists']}(value)
         """).strip())
     if "blob_input" in operation_helpers:
@@ -390,11 +395,18 @@ def render_runner_py(
             """
         blocks.append(textwrap.dedent(f"""
             def _read_blob(entry, input_dir, frame, *, runtime=None, binding=None, amp=False):
+                runtime = runtime or {{}}
                 options = entry.get("options", ())
                 {bound_blob_options.strip()}
+                logical_file_name = None
+                if options and options[0] == entry.get("mounted_file_name") and "file_name" not in (binding or {{}}):
+                    logical_file_name = entry.get("logical_file_name")
                 return {operation_helpers['blob_input']}(
                     frame, input_dir, *options,
-                    fallback_to_input_dir=bool((runtime or {{}}).get("fallback_to_input_dir")),
+                    fallback_to_input_dir=bool(runtime.get("fallback_to_input_dir")),
+                    input_map=runtime.get("input_map"),
+                    path_aliases=entry.get("path_aliases", runtime.get("input_aliases")),
+                    runtime=runtime, logical_base=entry.get("logical_base"), logical_file_name=logical_file_name,
                 )
         """).strip())
     if "command" in operation_helpers:
@@ -433,7 +445,9 @@ def render_runner_py(
     trace_call = ", trace_hook=trace_hook" if debug_trace else ""
     lines = [
         f"def run_pipeline(config: RuntimeConfig, *, adapter: IOAdapter | None = None{trace_arg}):",
-        '    runtime = config.get("runtime", {})',
+        '    runtime = {**config.get("runtime", {}), "_touched_excel_outputs": set(), "_written_db_files": {}}',
+        '    runtime.setdefault("original_input_dir", config.get("workflow_base"))',
+        '    config = {**config, "runtime": runtime}',
         '    parameters = config.get("parameters", {})',
         "    audit = create_audit_logger(config)",
         "    written_outputs = {}",
@@ -482,13 +496,14 @@ def render_runner_py(
         '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
         '    if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):',
         '        runtime = {**runtime, "input_dir": adapter.input_dir, "output_dir": adapter.output_dir,',
-        '                   "fallback_to_input_dir": True}',
+        '                   "fallback_to_input_dir": True,',
+        '                   "input_map": config.get("profile", {}).get("input_map", {})}',
     ])
     if spec.operations:
         lines.extend(["", '    input_dir = Path(runtime.get("input_dir", "."))'])
         for key in spec.operations:
             if key.startswith("directory_"):
-                call = "_list_directory, entry, input_dir"
+                call = "_list_directory, entry, input_dir, runtime=runtime"
             elif key.startswith("dynamic_input_"):
                 call = "_read_dynamic, entry, input_dir, parameters, runtime=runtime"
             elif key.startswith("blob_input_"):
@@ -516,7 +531,7 @@ def render_runner_py(
                 '        if config["outputs"][key]["format"].startswith("email_"):',
                 "            snapshot = frame.copy()",
                 "            def deliver():",
-                "                path = write_output_table(snapshot, config, key, audit=audit, tool_label=label,",
+                '                path = write_output_table(snapshot, {**config, "runtime": runtime}, key, audit=audit, tool_label=label,',
                 "                                          output_paths=written_outputs)",
                 "                if path is not None:",
                 "                    written_outputs[key] = path",
@@ -756,6 +771,9 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                 df: pd.DataFrame,
                 path: Path | str | None,
                 duration_ms: float,
+                *,
+                matched: int = 1,
+                skipped: int = 0,
             ) -> None:
                 self._step_counter += 1
                 shape = _frame_shape(df)
@@ -774,6 +792,8 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                     "status": "ok",
                     "rows": shape["rows"],
                     "cols": shape["cols"],
+                    "matched": matched,
+                    "skipped": skipped,
                     "columns": shape["columns"],
                     "artifact": artifact_name,
                     "artifact_path": str(path) if path else None,
@@ -1117,6 +1137,15 @@ def render_io_utils_py(
                 if param_key and expected_suffix and not allowed_renamed_excel and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Input file parameter {param_key!r} must have {expected_suffix} extension")
                 raw = _expand_path_tokens(raw)
+                runtime = config.get("runtime", {})
+                if runtime.get("fallback_to_input_dir") and not entry.get("_produced_output"):
+                    candidate = input_dir / raw.replace(chr(92), "/")
+                    if Path(raw).is_absolute() and any(
+                        candidate.is_relative_to(Path(runtime[key])) for key in ("input_dir", "output_dir")
+                        if runtime.get(key)
+                    ):
+                        return _casefold_path(candidate)
+                    return _mounted_input_path(raw, candidate, input_dir, runtime.get("input_map"), preserve_live=False)
                 if entry.get("external_path") and not answer:
                     if config.get("runtime", {}).get("override_external_inputs"):
                         return (input_dir / PureWindowsPath(raw).name).resolve()
@@ -1139,9 +1168,7 @@ def render_io_utils_py(
                 answer = config.get("parameters", {}).get(param_key) if param_key else None
                 if entry.get("parameter_required") and not answer:
                     raise ValueError(f"Required input: {param_key}")
-                raw = str(answer or entry["path"])
-                if answer and "parameter_prefix" in entry:
-                    raw = entry["parameter_prefix"] + str(answer) + entry["parameter_suffix"]
+                raw = _output_file_reference(entry, config.get("parameters", {}))
                 if entry.get("format") == "excel":
                     raw = _split_table_reference(raw, "25")[0]
                 expected_suffix = entry.get("expected_suffix")
@@ -1178,7 +1205,17 @@ def render_io_utils_py(
     from alteryx2python.generator.native_io import effective_table_binding, read_json_table, read_xml_table
     from alteryx2python.tools.dbfileinput import read_csv_text_table, read_excel_table, read_input_files
     from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
-    from alteryx2python.tools.table_files import read_structured_file, write_structured_file
+    from alteryx2python.tools.table_files import (
+        casefold_path, mounted_input_path, output_file_reference, read_structured_file,
+        record_completed_file, write_structured_file,
+    )
+
+    mounted_path = io_linker.function(mounted_input_path)
+    folded_path = io_linker.function(casefold_path)
+    output_reference = io_linker.function(output_file_reference)
+    record_completed = io_linker.function(record_completed_file)
+    sections[-1] = sections[-1].replace("_mounted_input_path(", f"{mounted_path}(").replace(
+        "_casefold_path(", f"{folded_path}(").replace("_output_file_reference(", f"{output_reference}(")
 
     from alteryx2python.tools.bloboutput import blob_output_destination, write_blob_rows
     from alteryx2python.yxdb_writer import _amp_record, write_yxdb_table
@@ -1440,12 +1477,14 @@ def render_io_utils_py(
                 if entry.get("saved_biff97_file") and not any(char in path.name for char in "*?") and not path.exists():
                     raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {entry['saved_biff97_file']})")
                 input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
+                matched_files = [] if audit is not None else None
                 try:
                     df = __READ_FILES__(
                         path, _read_input_file, entry=entry, input_dir=input_dir,
                         name_mode=entry.get("filename_mode", "none"),
                         recursive=entry.get("search_subdirs", False),
                         directory_order=entry.get("directory_order", False),
+                        matched_files=matched_files,
                     )
                 except FileNotFoundError as exc:
                     relative = Path(entry["path"])
@@ -1460,7 +1499,8 @@ def render_io_utils_py(
                 if aliases := entry.get("column_aliases"):
                     df = _apply_column_aliases(df, aliases, key)
                 if audit is not None:
-                    audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0)
+                    audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0,
+                                    matched=len(matched_files))
                 return df
             '''
             ).strip().replace("__READ_DISPATCH__", read_dispatch)
@@ -1558,16 +1598,23 @@ def render_io_utils_py(
 
     # Output writer
     writer_code = textwrap.dedent(
-        '''
-        def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict) -> Path:
+        f'''
+        def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict, *, logical_reference=None) -> Path:
             fmt = entry.get("format", "csv")
+            runtime = config.get("runtime", {{}})
+            logical_base = entry.get("logical_base")
+            if logical_reference is None:
+                logical_reference = {output_reference}(entry, config.get("parameters", {{}}), logical=True)
+
+            def record(path):
+                {record_completed}(runtime, logical_reference, logical_base, path)
+                return path
         '''
     ).strip()
 
     if write_blob:
         writer_code += "\n\n" + textwrap.indent(textwrap.dedent(f"""
             if fmt == "blob":
-                runtime = config.get("runtime", {{}})
                 input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
                 output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
                 root, preserve_subdirs = {blob_destination}(
@@ -1581,7 +1628,8 @@ def render_io_utils_py(
                     "modify_filename_field": entry["filename_field"],
                 }})
                 paths = {write_blob}(out_df, input_dir, *options, output_root=root,
-                                     preserve_subdirs=preserve_subdirs)
+                                     preserve_subdirs=preserve_subdirs, runtime=runtime,
+                                     logical_filename=logical_reference, logical_base=logical_base)
                 return paths[-1] if paths else output_dir
         """).strip(), "    ")
 
@@ -1598,10 +1646,8 @@ def render_io_utils_py(
                     if marker:
                         sheet_name, cell_range = {output_selection}(selector)
                     has_header = bool(entry.get("has_header", True))
-                    seed = entry.get("initial_workbook")
-                    if seed:
-                        input_dir = Path(config.get("runtime", {{}}).get("input_dir") or PACKAGE_DIR)
-                        seed = input_dir / seed
+                    seed = _excel_seed(config, entry)
+                    touched = config.get("runtime", {{}}).get("_touched_excel_outputs")
                     mode = entry.get("excel_mode")
                     mapping, fields = entry.get("append_map"), entry.get("append_fields", ())
                     if "_action_output_option" in entry:
@@ -1621,8 +1667,11 @@ def render_io_utils_py(
                         native_integer_style=entry.get("native_integer_style", False),
                         append_map=mapping, append_fields=fields,
                         expected_suffix=entry.get("expected_suffix"),
+                        start_from_seed=bool(seed and (touched is None or path not in touched)),
                     )
-                    return path
+                    if touched is not None:
+                        touched.add(path)
+                    return record(path)
                 '''
             ).strip(),
             "    ",
@@ -1652,7 +1701,7 @@ def render_io_utils_py(
             '\n\n    if fmt in {"json", "parquet"}:\n'
             '        path = resolve_output_path(config, entry)\n'
             f'        {structured_writer}(path, out_df, fmt)\n'
-            '        return path'
+            '        return record(path)'
         )
     if yxdb_writer:
         writer_code += "\n\n" + textwrap.indent(textwrap.dedent(f'''
@@ -1669,7 +1718,7 @@ def render_io_utils_py(
                     out_df.attrs["alteryx_schema"] = fields
                 {yxdb_writer}(path, out_df, amp=entry["amp"], compatible=entry["compatible"],
                     save_source=entry["save_source"], text_input=entry["text_input"])
-                return path
+                return record(path)
         ''').strip(), "    ")
     if has_csv_out:
         writer_code += "\n\n" + textwrap.indent(
@@ -1685,7 +1734,7 @@ def render_io_utils_py(
                            line_ending=line_terminator, encoding=encoding,
                            quote_mode=entry.get("quote_mode", "false"), midnight_as_date=True,
                            native_rendering=True)
-                return path
+                return record(path)
                 '''
             ).strip(),
             "    ",
@@ -1709,16 +1758,28 @@ def render_io_utils_py(
                         native_integer_style=entry.get("native_integer_style", False),
                         append_map=entry.get("append_map"), append_fields=entry.get("append_fields", ()),
                         expected_suffix=entry.get("expected_suffix"),
+                        initial_workbook=_excel_seed(config, entry),
+                        touched=config.get("runtime", {{}}).get("_touched_excel_outputs"),
                     )
                 else:
                     {validate_paths}(paths)
                 for path, (name, _, rows) in zip(paths, groups, strict=True):
                     if not excel:
-                        _write_output_impl(rows, config, {{**entry, "path": name}})
+                        _write_output_impl(rows, config, {{**entry, "path": name}}, logical_reference=name)
+                    else:
+                        {record_completed}(config.get("runtime"), name, entry.get("logical_base"), path)
                     if audit is not None:
                         audit.record_io("output", key, tool_label, rows, path, (time.perf_counter() - started) * 1000.0)
                 return paths[-1] if paths else None
         ''').strip()
+    if has_excel_out:
+        writer_code = textwrap.dedent('''
+            def _excel_seed(config, entry):
+                if seed := entry.get("initial_workbook"):
+                    path, _, _ = _split_table_reference(seed, "25")
+                    return resolve_input_path(config, {"path": path})
+
+        ''').lstrip() + "\n" + writer_code
     writer_code += "\n\n\n" + textwrap.dedent(
         '''
         def write_output_table(
@@ -1735,6 +1796,9 @@ def render_io_utils_py(
         __EMAIL_DISPATCH__
             out_df = __PREPARE_OUTPUT__(df, entry.get("max_rows"), entry.get("suppress_blank_file"))
             if out_df is None:
+                if audit is not None:
+                    audit.record_io("output", key, tool_label, df.iloc[:0], None,
+                                    (time.perf_counter() - t0) * 1000.0, matched=0, skipped=1)
                 return None
         __MULTI_FILE_DISPATCH__
             written_path = _write_output_impl(out_df, config, entry)
@@ -1921,7 +1985,7 @@ def render_io_utils_py(
                         warnings.simplefilter("always", RuntimeWarning)
                         try:
                             _run_event_hooks(config, "before", (), None, run_meta)
-                            yield
+                            yield captured_warnings
                         except Exception as exc:
                             _run_event_hooks(config, "failure", captured_warnings, exc, run_meta)
                             raise

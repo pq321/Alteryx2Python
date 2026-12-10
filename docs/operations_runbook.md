@@ -549,7 +549,7 @@ fabric-<workflow-slug>/
 ├── notebooks/
 │   └── ayx_<workflow_slug>.ipynb              # Thin 4-cell Fabric Python Notebook
 ├── wheels/
-│   └── ayx_<workflow_slug>-0.1.0-py3-none-any.whl  # Pure-Python wheel (contains code + embedded references)
+│   └── ayx_<workflow_slug>-0.1.0+<build>-py3-none-any.whl
 ├── packages/
 │   └── ayx_<workflow_slug>/                   # Unpacked package mirror (alternative to wheel)
 ├── configs/
@@ -576,14 +576,24 @@ Open the Lakehouse → **Explorer** → **Files** (click the `...` menu to creat
 ```text
 Files/
 ├── packages/
-│   └── ayx_<workflow_slug>-0.1.0-py3-none-any.whl   # Required: notebook auto-discovers this wheel!
+│   └── ayx_<workflow_slug>-0.1.0+<build>-py3-none-any.whl
 └── <workflow-slug>/
     ├── config.fabric.yaml                            # Updated config with Fabric/relative paths
     ├── input/                                        # Upload workflow input CSV/XLSX/XLSM/YXDB files here
     └── output/                                       # Output files will be written here
 ```
 
-Use `REQUIRED_INPUTS.md` at the bundle root to populate the empty `input/` folder. The platform config uses flat filenames, so nodes that read the same filename share one uploaded file. Leave the checklist at the bundle root so wildcard readers skip it. TextInput CSVs ship inside the package and wheel. Review the checklist for saved Windows paths used by formulas or reference tables. DynamicInput and BlobInput can resolve unavailable saved paths by their filename under `INPUT_SUBDIR`.
+Use `REQUIRED_INPUTS.md` to populate `input/`. Keep the subdirectories listed there so same-named files from different source folders stay separate. For row-driven DynamicInput and BlobInput operations, supply the additional files selected by incoming rows. TextInput CSVs ship inside the package and wheel.
+
+Pass `--case-config path/to/case_config.json` to `onboard` to carry over explicit Excel workbook seeds and declared non-file App answers. Upload any listed seeds alongside the other inputs. The notebook defaults to the config embedded in its build. To edit it, start with the bundle's `config.fabric.yaml`, preserve its build digest, and set `CONFIG_PATH`. Restart the kernel when switching builds of the same workflow.
+
+#### Local check before upload
+
+```powershell
+python -m alteryx2python verify-fabric .\generated_package --input-dir .\source_inputs --case-config .\case_config.json --as-of "2026-12-01T09:00:00"
+```
+
+You can also pass a Fabric deployment directory containing its wheel and notebook. Use the source folder layout under `--input-dir`. Add `--answers answers.json` for declared App parameters, `--stale-output-dir previous_outputs` to check reruns, or `--json` for a machine-readable report. The verifier runs the package CLI and the wheel-backed Fabric notebook in separate Python processes, checks staged input SHA-256 hashes before and after, and compares CSV and XLSX/XLSM outputs. A mismatch or unsupported output format returns a nonzero exit code.
 
 #### 3. Import the Generated Notebook into Your Fabric Workspace
 - In your Fabric Workspace, click **Import** → **Notebook** → **From this computer**.
@@ -659,7 +669,7 @@ python -m alteryx2python onboard "C:\path\to\o2\package" `
 
 This generates:
 - `notebooks/ayx_<slug>.ipynb` and `notebooks/ayx_<slug>.py` (Databricks source format with `dbutils.widgets` integration)
-- `wheels/ayx_<slug>-0.1.0-py3-none-any.whl`
+- `wheels/ayx_<slug>-0.1.0+<build>-py3-none-any.whl`
 - `configs/config.databricks.yaml`
 - `deployment.json`
 

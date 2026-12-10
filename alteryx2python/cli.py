@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         display = lambda result: result.get("display") or f'Demo error: {result["error"]["message"]}'
     if args.command == "onboard" and not args.json:
         display = _format_onboard_summary
+    if args.command == "verify-fabric" and not args.json:
+        display = _format_fabric_verification
     if args.command in {"scan-portfolio", "batch-convert"}:
         display = lambda result: json.dumps(_portfolio_stdout(result), indent=2, sort_keys=True)
     _emit_report(report, getattr(args, "log", None), display=display)
@@ -186,8 +188,18 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     onboard.add_argument("--output-subdir", default="", help="Output subdirectory relative to the platform storage root")
     onboard.add_argument("--storage-mode", choices=["files", "volumes", "delta"])
     onboard.add_argument("--no-wheel", dest="build_wheel", action="store_false")
+    onboard.add_argument("--case-config", type=Path, help="Import verified workbook seeds and non-file App answers")
     onboard.add_argument("--json", action="store_true", help="Print the deployment report as JSON")
     onboard.set_defaults(func=_onboard_command)
+    verify_fabric = subparsers.add_parser("verify-fabric", help="Compare a standalone package with its local Fabric notebook run")
+    verify_fabric.add_argument("source", type=Path, help="Generated Python package or Fabric deployment bundle")
+    verify_fabric.add_argument("--input-dir", type=Path, required=True)
+    verify_fabric.add_argument("--case-config", type=Path)
+    verify_fabric.add_argument("--answers", type=Path, help="JSON object of declared package parameters")
+    verify_fabric.add_argument("--as-of")
+    verify_fabric.add_argument("--stale-output-dir", type=Path)
+    verify_fabric.add_argument("--json", action="store_true")
+    verify_fabric.set_defaults(func=_verify_fabric_command)
 
     generate_parser = subparsers.add_parser("generate", help="Generate a Python script for one workflow")
     generate_parser.add_argument("workflow")
@@ -1395,13 +1407,32 @@ def _onboard_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     options = {
         key: getattr(args, key)
         for key in ("platform", "workspace", "lakehouse", "files_root", "tables_root", "catalog",
-                    "schema", "volume_root", "input_subdir", "output_subdir", "storage_mode", "build_wheel")
+                    "schema", "volume_root", "input_subdir", "output_subdir", "storage_mode", "build_wheel", "case_config")
     }
     if is_generated_package(args.source):
         report = onboard_package(args.source, args.output_dir, **options)
         return {**report, "output_dir": str(args.output_dir.resolve())}, 0
     report = onboard_batch(args.source, args.output_dir, **options)
     return report, 0 if report["status"] == "completed" else 1
+
+
+def _verify_fabric_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    from alteryx2python.fabric_mock import verify_fabric_deployment
+
+    report = verify_fabric_deployment(
+        args.source, args.input_dir, case_config=args.case_config, answers=args.answers,
+        as_of=args.as_of, stale_output_dir=args.stale_output_dir,
+    )
+    return report, 0 if report["status"] == "match" else 1
+
+
+def _format_fabric_verification(report: dict[str, Any]) -> str:
+    if report.get("error"):
+        return f"Fabric verification failed. {report['error']['message']}"
+    return "\n".join([
+        f"Fabric verification {report['status']} ({len(report['compared_outputs'])} compared outputs).",
+        *(json.dumps(difference, ensure_ascii=False) for difference in report["differences"]),
+    ])
 
 
 def _format_onboard_summary(report: dict[str, Any]) -> str:

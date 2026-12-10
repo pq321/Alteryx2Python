@@ -8,15 +8,15 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.table_files import mounted_input_path
+from alteryx2python.tools.table_files import completed_file, mounted_input_path
 
 
-def resolve_blob_path(path_text: str, base_dir: str | Path, *, fallback_to_input_dir: bool = False) -> Path:
+def resolve_blob_path(path_text: str, base_dir: str | Path, *, fallback_to_input_dir: bool = False, input_map=None) -> Path:
     path = Path(path_text.replace("\\", "/"))
     absolute = path.is_absolute() or PureWindowsPath(path_text).is_absolute()
     source = path if absolute else Path(base_dir) / path
     if fallback_to_input_dir:
-        resolved = mounted_input_path(path_text, source, base_dir)
+        resolved = mounted_input_path(path_text, source, base_dir, input_map)
         return resolved if resolved == source and absolute else resolved.resolve()
     return source if absolute else source.resolve()
 
@@ -97,7 +97,8 @@ def blob_input_options(config):
 
 
 def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, split, chunk_size, native_output,
-                   *, path_aliases=None, fallback_to_input_dir: bool = False):
+                   *, path_aliases=None, fallback_to_input_dir: bool = False, input_map=None,
+                   runtime=None, logical_base=None, logical_file_name=None):
     if frame is not None and not isinstance(frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
     # Existing generated packages may supply the original short method names.
@@ -122,8 +123,20 @@ def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, spl
             path_text = blob_modified_path(file_name, value, method) if value is not None else ""
         if not path_text and stop_on_error:
             raise ValueError(f"Blob Input observed an empty path in {field!r}")
-        path = resolve_blob_path(path_text, base_dir, fallback_to_input_dir=fallback_to_input_dir) if path_text else None
-        read_path = Path((path_aliases or {}).get(str(path), path)) if path else None
+        logical_path = path_text
+        if logical_file_name is not None:
+            if not use_field or (implicit_path and value is None):
+                logical_path = logical_file_name
+            elif not implicit_path and value is not None:
+                logical_path = blob_modified_path(logical_file_name, value, method)
+        written = completed_file(logical_path, runtime, logical_base)
+        path = resolve_blob_path(path_text, base_dir, fallback_to_input_dir=fallback_to_input_dir,
+                                 input_map=input_map) if path_text and (not written or not native_output) else None
+        original = resolve_blob_path(logical_path, logical_base or base_dir) if path_aliases and logical_path else None
+        read_path = Path(written) if written else (
+            Path(path_aliases.get(str(original), path_aliases.get(str(path), path)))
+            if path and path_aliases else path
+        )
         blob = _read_blob(read_path, stop_on_error) if read_path else b""
         for chunk_index, chunk in enumerate(_chunks(blob, chunk_size) if split else [blob], 1):
             indexes.append(index)
@@ -160,7 +173,8 @@ def blobinput_tool(
         config = {**config, "file_name": path}
     options = blob_input_options(config)
     base_dir = (context.runtime_config or {}).get("input_dir") or config.get("base_dir") or "."
-    output = read_blob_rows(input_frame, base_dir, *options, path_aliases=runtime.get("input_path_aliases"))
+    output = read_blob_rows(input_frame, base_dir, *options, path_aliases=runtime.get("input_path_aliases"),
+                            runtime=runtime, logical_base=config.get("base_dir"))
     outputs = {"Output": output}
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

@@ -278,6 +278,9 @@ def test_onboarding_defaults_only_recognized_delays(tmp_path, monkeypatch, platf
     if configured_skip is not None:
         original["runtime"] = {"skip_delay_commands": configured_skip}
         config_path.write_text(json.dumps(original), encoding="utf-8")
+        toml = package / "config.toml"
+        with toml.open("a", encoding="utf-8") as stream:
+            stream.write(f"\n[runtime]\nskip_delay_commands = {json.dumps(configured_skip)}\n")
 
     deployment = tmp_path / "deployment"
     mounted = tmp_path / "mounted"

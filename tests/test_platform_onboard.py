@@ -158,14 +158,19 @@ def test_notebook_outputs_match_standalone_bytes(tmp_path, import_paths, platfor
     config_path = output_dir / report["config"]
     assert _read_json(config_path) == {
         **source_config,
-        "profile": {"adapter": adapter, "options": {
-            **platform_options, "input_subdir": "", "output_subdir": "", "write_mode": "overwrite",
-        }},
+        "build_digest": report["build_digest"],
+        "profile": {
+            "adapter": adapter,
+            "options": {**platform_options, "input_subdir": "", "output_subdir": "", "write_mode": "overwrite"},
+            "input_map": {"directories": {}, "files": {"orders.csv": "orders.csv"}},
+        },
     }
     wheel = output_dir / report["wheel"]
     with ZipFile(wheel) as archive:
         for path, content in src_files.items():
             assert (package / path).read_bytes() == content
+            if path.as_posix() == "__init__.py":
+                content += f"\n__deployment_build__ = {report['build_digest']!r}\n".encode()
             assert (output_dir / report["package"] / path).read_bytes() == content
             assert archive.read(f"{report['import_name']}/{path.as_posix()}") == content
         assert archive.read(f"{report['import_name']}/{config_path.name}") == config_path.read_bytes()
@@ -178,7 +183,6 @@ def test_notebook_outputs_match_standalone_bytes(tmp_path, import_paths, platfor
     standalone = importlib.import_module(package.name)
     as_of = "2026-12-02T09:00:00"
     source_config["runtime"] = {"input_dir": str(inputs), "output_dir": str(tmp_path / "baseline"), "as_of": as_of}
-    source_config.setdefault("parameters", {}).update(business_date="2026-12-02", as_of=as_of)
     expected = standalone.run_pipeline(source_config)
     assert list(pd.read_csv(next(iter(expected["outputs"].values())))["Code"]) == ["A", "B", "C", "D"]
 
@@ -186,7 +190,7 @@ def test_notebook_outputs_match_standalone_bytes(tmp_path, import_paths, platfor
     namespace = _execute_notebook(notebook, {
         "ADAPTER_OVERRIDE": "local_fs", "PACKAGE_SEARCH_DIR": str(wheel.parent), root_parameter: str(tmp_path),
         "INPUT_SUBDIR": "inputs", "OUTPUT_SUBDIR": "notebook-output",
-        "RUN_PARAMS_JSON": '{"business_date":"2026-12-02"}', "AS_OF": as_of,
+        "AS_OF": as_of,
     })
     assert _output_bytes(namespace["result"]) == _output_bytes(expected)
     assert namespace["summary"]["stages"] > 0
@@ -219,7 +223,7 @@ def test_databricks_source_widgets_and_folder_only_deployment(tmp_path, import_p
     widget_values = {
         "CONFIG_PATH": str(config_path), "PACKAGE_SEARCH_DIR": str(output / "packages"),
         "ADAPTER_OVERRIDE": "local_fs", "VOLUME_ROOT": str(tmp_path), "OUTPUT_SUBDIR": "source-out",
-        "CATALOG": "processing", "RUN_PARAMS_JSON": '{"team":"north"}',
+        "CATALOG": "processing",
     }
     created = {}
     exits = []
@@ -233,9 +237,12 @@ def test_databricks_source_widgets_and_folder_only_deployment(tmp_path, import_p
     options = namespace["config"]["profile"]["options"]
     assert options["catalog"] == "processing"
     assert options["default_format"] == "delta"
-    assert namespace["config"]["parameters"]["team"] == "north"
+    assert namespace["config"]["parameters"] == {}
     output_path = tmp_path / "source-out" / "result.csv"
-    assert json.loads(exits[0]) == {"stages": 0, "outputs": {next(iter(config["outputs"])): str(output_path)}}
+    receipt = json.loads(exits[0])
+    assert receipt["stages"] == 0
+    assert receipt["outputs"] == {next(iter(config["outputs"])): "result.csv"}
+    assert receipt["build_digest"] == report["build_digest"]
     assert output_path.is_file()
 
 
@@ -330,7 +337,6 @@ def test_onboarded_notebook_runs_real_platform_adapter_with_zero_divergence(
     source_config = _read_json(package / "config.yaml")
     as_of = "2026-12-02T09:00:00"
     source_config["runtime"] = {"input_dir": str(inputs), "output_dir": str(tmp_path / "baseline"), "as_of": as_of}
-    source_config.setdefault("parameters", {}).update(business_date="2026-12-02", as_of=as_of)
 
     sys.path.insert(0, str(tmp_path))
     standalone = importlib.import_module(package.name)
@@ -343,7 +349,6 @@ def test_onboarded_notebook_runs_real_platform_adapter_with_zero_divergence(
         root_parameter: str(tmp_path),
         "INPUT_SUBDIR": "inputs",
         "OUTPUT_SUBDIR": f"{platform}_output",
-        "RUN_PARAMS_JSON": '{"business_date":"2026-12-02"}',
         "AS_OF": as_of,
     })
     assert namespace["config"]["profile"]["adapter"] == adapter

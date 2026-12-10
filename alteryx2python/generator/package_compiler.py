@@ -359,6 +359,9 @@ def _extend_scoped_runner(source, *, native_email):
                 entry.update(path=path, parameter="_bound_file")
                 entry.pop("parameter_prefix", None)
                 entry.pop("parameter_suffix", None)
+                entry.pop("logical_path", None)
+                entry.pop("logical_parameter_default", None)
+                entry.pop("mounted_parameter_default", None)
                 entry.pop("generated_from_output", None)
                 entry.pop("external_path", None)
                 active["parameters"] = {**parameters, "_bound_file": path}
@@ -399,6 +402,7 @@ def _extend_scoped_runner(source, *, native_email):
                             if PureWindowsPath(path).name.casefold() != expected:
                                 continue
                             binding["_bound_file"] = str(path)
+                            binding["_produced_output"] = True
                             break
             if not binding:
                 return adapter.read_table(section, key, label)
@@ -2705,6 +2709,14 @@ class _SubgraphEmitter:
             from alteryx2python.expressions.functions import _file_exists
 
             helpers["file_exists"] = self.linker.function(_file_exists)
+        if "dynamic" in helpers or "file_exists" in helpers:
+            from alteryx2python.tools.table_files import completed_file
+
+            helpers["completed_file"] = self.linker.function(completed_file)
+        if "directory" in helpers or "file_exists" in helpers:
+            from alteryx2python.tools.table_files import mounted_input_path
+
+            helpers["mounted_input_path"] = self.linker.function(mounted_input_path)
         return helpers
 
     def _stage_name(self, node: NodeIR, cfg: dict[str, Any]) -> str:
@@ -3300,6 +3312,8 @@ class ModularPackageGenerator:
                 "variables": {},
             })
 
+        from alteryx2python.runtime.app_config import FILE_QUESTIONS
+
         file_hashes = {k: hashlib.sha256(v.encode("utf-8")).hexdigest() for k, v in sorted(files.items())}
         manifest: dict[str, Any] = {
             "format_version": 2,
@@ -3315,6 +3329,9 @@ class ModularPackageGenerator:
             "file_sha256": file_hashes,
             "delivery_profile": delivery_profile,
             "config_schema": config_spec.to_dict(),
+            "clock_parameter": config_spec.python_param_names.get("__as_of__"),
+            "file_parameters": sorted(key for key, meta in config_spec.parameter_meta.items()
+                                      if meta.get("kind") in FILE_QUESTIONS),
             "parameter_mode": "dynamic",
             "semantics": semantics,
             "optimization_level": 0 if debug_trace else 2,

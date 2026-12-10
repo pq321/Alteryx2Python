@@ -8,8 +8,10 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
+import tomllib
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from textwrap import dedent
 from typing import Any
@@ -17,6 +19,7 @@ from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from alteryx2python.tools.delivery import command_delay_seconds
+from alteryx2python.tools.table_files import logical_file_key, output_file_reference, source_path_key
 
 
 PLATFORMS = ("fabric", "databricks")
@@ -91,31 +94,192 @@ def _operation_delay(entry: dict[str, Any]) -> int | float | None:
     return command_delay_seconds(entry.get("program_name", ""), entry.get("arguments", ""))
 
 
+def _source_config(package: Path) -> dict[str, Any]:
+    config = _json_object(package / "config.yaml")
+    toml = package / "config.toml"
+    if toml.is_file():
+        standalone = tomllib.loads(toml.read_text(encoding="utf-8-sig"))
+        differences = sorted(
+            key for key in (config.keys() | standalone.keys()) - {"profile"}
+            if config.get(key, {}) != standalone.get(key, {})
+        )
+        if differences:
+            raise ValueError(f"config.toml and config.yaml disagree in: {', '.join(differences)}")
+    return config
+
+
+def _file_parameter_keys(config: dict[str, Any], manifest: dict[str, Any]) -> set[str]:
+    return set(manifest.get("file_parameters", ())) | {
+        entry["parameter"] for section in ("inputs", "outputs", "operations")
+        for entry in config.get(section, {}).values() if entry.get("parameter")
+    }
+
+
+def _apply_case_config(config: dict[str, Any], case_config: Path, manifest: dict[str, Any]) -> None:
+    replay = _json_object(case_config)
+    parameters = config.get("parameters", {})
+    file_parameters = _file_parameter_keys(config, manifest)
+    for key, value in replay.get("parameters", {}).items():
+        if key in parameters and key not in file_parameters:
+            parameters[key] = value
+    for key, entry in replay.get("outputs", {}).items():
+        output = config.get("outputs", {}).get(key, {})
+        if output.get("format") == "excel" and isinstance(seed := entry.get("initial_workbook"), str) and seed:
+            raw, sep, selector = seed.partition("|||")
+            if not (Path(raw).is_absolute() or PureWindowsPath(raw).is_absolute()):
+                raw = str((case_config.resolve().parent / raw.replace(chr(92), "/")).resolve())
+            output["initial_workbook"] = raw + sep + selector
+
+
+def _blob_has_inventory(entry: dict[str, Any]) -> bool:
+    options = entry.get("options") or []
+    blob = entry.get("blob_config", {})
+    return bool(any(options[1:2]) or blob.get("modify_filename_field") or blob.get("modify_field"))
+
+
+def _mount_inputs(config: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
+    parameters = config.get("parameters", {})
+    bindings = []
+    inventory = []
+
+    def bind(container, field, key, kind, *, sheet=None, recursive=False, directory=False, pattern=None):
+        if not (value := container.get(field) if isinstance(container, dict) else container[field]):
+            return
+        raw, sep, selector = value.partition("|||")
+        path = posixpath.normpath(raw.replace(chr(92), "/"))
+        parent = path if directory else (posixpath.dirname(path) or ".")
+        bindings.append((container, field, key, kind, value, path, parent, sep, selector,
+                         sheet, recursive, directory, pattern))
+
+    for key, entry in config.get("inputs", {}).items():
+        if entry.get("generated_from_output"):
+            entry["path"] = _flat_filename(entry["path"])
+            continue
+        param = entry.get("parameter")
+        target, field = (parameters, param) if parameters.get(param) else (entry, "path")
+        bind(target, field, key, entry.get("format"), sheet=entry.get("sheet_name"),
+             recursive=entry.get("search_subdirs", False))
+        if target is parameters:
+            entry["path"] = _flat_filename(entry["path"])
+        entry.pop("external_path", None)
+    for key, entry in config.get("outputs", {}).items():
+        bind(entry, "initial_workbook", key, "workbook seed")
+    for key, entry in config.get("operations", {}).items():
+        if key.startswith("directory_"):
+            bind(entry, "directory", key, "Directory", directory=True, pattern=entry.get("file_spec", "*"),
+                 recursive=entry.get("include_subdirs", False))
+        elif key.startswith("dynamic_input_"):
+            param = entry.get("parameter")
+            target, field = (parameters, param) if parameters.get(param) else (entry, "template")
+            bind(target, field, key, "DynamicInput template")
+            if target is parameters:
+                entry["template"] = _flat_filename(entry["template"], preserve_selector=True)
+            inventory.append(key)
+        elif key.startswith("blob_input_"):
+            options = entry.get("options") or []
+            if options:
+                bind(options, 0, key, "BlobInput")
+            blob = entry.get("blob_config", {})
+            bind(blob, "file_name", key, "BlobInput")
+            if _blob_has_inventory(entry):
+                inventory.append(key)
+
+    parents = {binding[6].casefold() for binding in bindings}
+    names: dict[str, set[str]] = {}
+    grouped = set()
+    recursive_roots = set()
+    for _, _, key, kind, _, path, parent, _, _, _, recursive, directory, _ in bindings:
+        identity = parent.casefold()
+        name = posixpath.basename(path)
+        if not directory:
+            names.setdefault(name.casefold(), set()).add(identity)
+        if len(parents) > 1 and (directory or any(c in name for c in "*?") or key in inventory):
+            grouped.add(identity)
+        if recursive:
+            recursive_roots.add(identity)
+    for owners in names.values():
+        if len(owners) > 1:
+            grouped.update(owners)
+
+    directories: dict[str, str] = {}
+    for parent in sorted(grouped, key=lambda path: (path.count("/"), path)):
+        label = re.sub(r"[^a-z0-9_-]+", "-", posixpath.basename(parent)).strip("-") or "source"
+        folder = f"{label}-{hashlib.sha256(parent.encode()).hexdigest()[:12]}"
+        while folder.casefold() in names:
+            folder += "-dir"
+        directories[parent] = folder
+    # A recursive scan must still see configured files inside its source tree.
+    for parent in sorted(parents, key=lambda path: (path.count("/"), path)):
+        ancestors = [root for root in recursive_roots if root in directories and parent.startswith(root.rstrip("/") + "/")]
+        if ancestors:
+            root = min(ancestors, key=len)
+            directories[parent] = f"{directories[root]}/{posixpath.relpath(parent, root)}"
+
+    required: dict[str, dict[str, Any]] = {}
+    files: dict[str, str] = {}
+    for target, field, key, kind, source, path, parent, sep, selector, sheet, recursive, directory, pattern in bindings:
+        folder = directories.get(parent.casefold(), ".")
+        mounted = folder if directory else posixpath.join(folder, posixpath.basename(path)).removeprefix("./")
+        if not directory:
+            mounted = files.setdefault(source_path_key(path), mounted)
+        target[field] = mounted + sep + selector
+        if target[field] != source and kind in {"BlobInput", "DynamicInput template"}:
+            operation = config["operations"][key]
+            name = "file_name" if kind == "BlobInput" else "template"
+            operation[f"logical_{name}"] = source
+            operation[f"mounted_{name}"] = target[field]
+        filename = posixpath.join(mounted, pattern).removeprefix("./") if directory else mounted
+        item = required.setdefault(filename.casefold(), {
+            "filename": filename, "formats": [], "sheet_names": [], "input_keys": [],
+            "wildcard": directory or any(c in filename for c in "*?"), "source_paths": [],
+        })
+        if kind == "workbook seed":
+            item.setdefault("output_keys", []).append(key)
+            kind = "excel"
+        elif key not in item["input_keys"]:
+            item["input_keys"].append(key)
+        if kind and kind not in item["formats"]:
+            item["formats"].append(kind)
+        if sheet is not None and sheet not in item["sheet_names"]:
+            item["sheet_names"].append(sheet)
+        if source not in item["source_paths"]:
+            item["source_paths"].append(source)
+        if recursive:
+            item["recursive"] = True
+    config["profile"]["input_map"] = {"files": files, "directories": directories}
+    return list(required.values()), set(directories.values())
+
+
 def _clean_platform_paths(config: dict[str, Any], platform: str) -> list[str]:
     warnings = []
     inputs = config.get("inputs", {})
     outputs = config.get("outputs", {})
     operations = config.get("operations", {})
-    for entry in inputs.values():
-        entry["path"] = _flat_filename(entry["path"])
-        entry.pop("external_path", None)
-    for entry in outputs.values():
+    destinations = {}
+    parameters = config.get("parameters", {})
+    for key, entry in outputs.items():
         if path := entry.get("path"):
-            entry["path"] = _flat_filename(path) or entry.get("filename", "")
-        if seed := entry.get("initial_workbook"):
-            entry["initial_workbook"] = _flat_filename(seed)
+            answer = parameters.get(entry.get("parameter"))
+            raw = str(answer or path)
+            if answer and "parameter_prefix" in entry:
+                raw = entry["parameter_prefix"] + str(answer) + entry["parameter_suffix"]
+            name = _flat_filename(raw)
+            original = parameters if "logical_parameter_default" not in entry else {
+                entry["parameter"]: entry["logical_parameter_default"],
+            }
+            logical_reference = output_file_reference(entry, original, logical=True)
+            identity = logical_file_key(logical_reference, entry.get("logical_base")) or source_path_key(
+                logical_reference.partition("|||")[0],
+            )
+            prior = destinations.setdefault(name.casefold(), (identity, key, name))
+            if prior[0] != identity:
+                raise ValueError(f"Output basename collision for {name!r}: {prior[1]!r} and {key!r}")
+            if answer and "parameter_prefix" not in entry:
+                _, sep, selector = str(answer).partition("|||")
+                parameters[entry["parameter"]] = prior[2] + sep + selector
+            entry["path"] = (_flat_filename(path) if answer else prior[2]) or entry.get("filename", "")
     for key, entry in operations.items():
-        if key.startswith("dynamic_input_") and (template := entry.get("template")):
-            entry["template"] = _flat_filename(template, preserve_selector=True)
-        elif key.startswith("directory_") and (directory := entry.get("directory")):
-            if PureWindowsPath(directory).is_absolute() or PurePosixPath(directory).is_absolute():
-                entry["directory"] = "."
-                warnings.append(f"Directory {key} used `{directory}`. It now scans the INPUT_SUBDIR root.")
-        elif key.startswith("blob_input_"):
-            options = entry.get("options")
-            if isinstance(options, list) and options and isinstance(options[0], str) and options[0]:
-                options[0] = _flat_filename(options[0])
-        elif key.startswith("command_"):
+        if key.startswith("command_"):
             for field in ("input_file", "output_file"):
                 if path := entry.get(field):
                     entry[field] = _flat_filename(path)
@@ -142,15 +306,10 @@ def _clean_platform_paths(config: dict[str, Any], platform: str) -> list[str]:
         entry["parameter"] for section in (inputs, outputs, operations)
         for entry in section.values() if entry.get("parameter")
     }
-    parameters = config.get("parameters", {})
     for key, value in parameters.items():
         if not isinstance(value, str) or not value:
             continue
-        if key in bound_parameters:
-            raw = value.partition("|||")[0]
-            if "/" in raw or "\\" in raw or PureWindowsPath(raw).drive:
-                parameters[key] = _flat_filename(value, preserve_selector=True)
-        elif _WINDOWS_PATH.match(value):
+        if key not in bound_parameters and _WINDOWS_PATH.match(value):
             warnings.append(f"Unbound parameter {key!r} keeps its Windows path `{value}`. Review its use in the workflow.")
     return warnings
 
@@ -161,59 +320,32 @@ def _reference_path_warnings(references: list[Path]) -> list[str]:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.reader(stream)
             columns = next(reader, [])
-            hits: dict[int, tuple[int, int, str]] = {}
-            for row_number, row in enumerate(reader, start=1):
+            hits: dict[int, int] = {}
+            for row in reader:
                 for index, value in enumerate(row):
                     if _WINDOWS_PATH.match(value):
-                        count, sample_row, sample = hits.get(index, (0, row_number, value))
-                        hits[index] = (count + 1, sample_row, sample)
-            for index, (count, sample_row, sample) in hits.items():
+                        hits[index] = hits.get(index, 0) + 1
+            for index, count in hits.items():
                 column = columns[index] if index < len(columns) else f"#{index + 1}"
                 warnings.append(
-                    f"{path.name}, column {column!r}, has Windows paths in {count} data row(s) "
-                    f"(row {sample_row}: `{sample}`). DynamicInput and BlobInput fall back to "
-                    "`INPUT_SUBDIR / <basename>` when the original path is unavailable."
+                    f"{path.name}, column {column!r}, has Windows paths in {count} data row(s). "
+                    "DynamicInput and BlobInput use the source mapping before trying "
+                    "`INPUT_SUBDIR / <basename>`."
                 )
     return warnings
 
 
 def _write_required_inputs(
     staging: Path, package: Path, config: dict[str, Any], references: list[Path], warnings: list[str],
-    *, platform: str,
-) -> list[dict[str, Any]]:
-    required: dict[str, dict[str, Any]] = {}
+    required: list[dict[str, Any]], *, platform: str,
+) -> None:
     handoffs = []
-    parameters = config.get("parameters", {})
     for key, entry in config.get("inputs", {}).items():
-        filename = entry["path"]
         if producer := entry.get("generated_from_output"):
-            handoffs.append(f"- `{filename}` for `{key}` is generated at runtime by `{producer}`. Do not upload.")
-            continue
-        if (answer := parameters.get(entry.get("parameter"))) and isinstance(answer, str):
-            filename = _flat_filename(answer)
-        item = required.setdefault(filename, {
-            "filename": filename, "formats": [], "sheet_names": [], "wildcard": any(c in filename for c in "*?"),
-            "input_keys": [],
-        })
-        if (file_format := entry.get("format")) and file_format not in item["formats"]:
-            item["formats"].append(file_format)
-        sheet_name = entry.get("sheet_name")
-        if sheet_name is not None and sheet_name not in item["sheet_names"]:
-            item["sheet_names"].append(sheet_name)
-        item["input_keys"].append(key)
-
-    for key, entry in config.get("outputs", {}).items():
-        if not (filename := entry.get("initial_workbook")):
-            continue
-        item = required.setdefault(filename, {
-            "filename": filename, "formats": [], "sheet_names": [], "wildcard": False, "input_keys": [],
-        })
-        if "excel" not in item["formats"]:
-            item["formats"].append("excel")
-        item.setdefault("output_keys", []).append(key)
+            handoffs.append(f"- `{entry['path']}` for `{key}` is generated at runtime by `{producer}`. Do not upload.")
 
     uploads = []
-    for item in required.values():
+    for item in required:
         details = [*item["formats"]]
         if item["sheet_names"]:
             details.append("Excel sheets " + ", ".join(f"`{name}`" for name in item["sheet_names"]))
@@ -224,18 +356,21 @@ def _write_required_inputs(
         if item.get("output_keys"):
             details.append("workbook template for outputs " + ", ".join(f"`{key}`" for key in item["output_keys"]))
         uploads.append(f"- `{item['filename']}` ({', '.join(details)})")
+        uploads.append("  Source: " + ", ".join(f"`{path}`" for path in item["source_paths"]))
 
     operations = []
     has_delay_commands = False
     for key, entry in config.get("operations", {}).items():
         if key.startswith("dynamic_input_"):
-            operations.append(f"- `{key}` (DynamicInput) uses template `{entry.get('template', '')}`.")
+            operations.append(f"- `{key}` (DynamicInput) uses template `{entry.get('template', '')}`. "
+                              "Supply an inventory of filenames selected by incoming rows.")
         elif key.startswith("directory_"):
             operations.append(f"- `{key}` (Directory) scans `{entry['directory']}` for `{entry['file_spec']}`.")
         elif key.startswith("blob_input_"):
-            filename = (entry.get("options") or [""])[0]
+            filename = entry.get("blob_config", {}).get("file_name") or (entry.get("options") or [""])[0]
             source = f"uses `{filename}`" if filename else "takes its filename from incoming rows"
-            operations.append(f"- `{key}` (BlobInput) {source}.")
+            inventory = " Supply an inventory of row-supplied filenames." if _blob_has_inventory(entry) else ""
+            operations.append(f"- `{key}` (BlobInput) {source}.{inventory}")
         elif key.startswith("command_") and (delay := _operation_delay(entry)) is not None:
             operations.append(f"- `{key}` (RunCommand) uses a pure-Python delay of {delay}s.")
             has_delay_commands = True
@@ -263,7 +398,6 @@ def _write_required_inputs(
     for heading, items in sections:
         lines.extend(["", f"## {heading}", "", *(items or ["None."])])
     (staging / _REQUIRED_INPUTS_DOC).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return list(required.values())
 
 
 def _workflow_name(package_dir: Path) -> str:
@@ -276,6 +410,24 @@ def _workflow_name(package_dir: Path) -> str:
 def _import_name(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
     return f"ayx_{slug or 'workflow'}"
+
+
+def _package_members(package_dir: Path):
+    for path in sorted(package_dir.rglob("*")):
+        relative = path.relative_to(package_dir)
+        if path.is_file() and "__pycache__" not in relative.parts and (
+            path.suffix.lower() in {".py", ".yaml", ".toml", ".json"}
+            or relative.parts[0] in {"references", "adapters"}
+        ):
+            yield relative.as_posix(), path
+
+
+def _build_digest(package: Path, config: dict[str, Any]) -> str:
+    digest = hashlib.sha256()
+    for name, path in _package_members(package):
+        digest.update(name.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    digest.update(json.dumps(config, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def _write_wheel(package_dir: Path, wheel_dir: Path, import_name: str, version: str) -> Path:
@@ -296,12 +448,8 @@ def _write_wheel(package_dir: Path, wheel_dir: Path, import_name: str, version: 
                 digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
                 rows.writerow((member, f"sha256={digest}", len(data)))
 
-            for path in sorted(package_dir.rglob("*")):
-                relative = path.relative_to(package_dir)
-                if not path.is_file() or "__pycache__" in relative.parts:
-                    continue
-                if path.suffix.lower() in {".py", ".yaml", ".toml", ".json"} or relative.parts[0] in {"references", "adapters"}:
-                    write(f"{import_name}/{relative.as_posix()}", path.read_bytes())
+            for relative, path in _package_members(package_dir):
+                write(f"{import_name}/{relative}", path.read_bytes())
             if not (package_dir / "__init__.py").is_file():
                 write(f"{import_name}/__init__.py", _PACKAGE_INIT.encode("utf-8"))
             write(f"{dist_info}/METADATA", (
@@ -327,6 +475,7 @@ def build_pure_wheel(package_dir: Path, wheel_dir: Path, *, package_name: str | 
 def _notebook_cells(
     platform: str, *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
+    build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> tuple[str, str, str, str]:
     profile_parameters = {
         **_PROFILE_PARAMETERS[platform],
@@ -397,6 +546,7 @@ def _notebook_cells(
     )
     load = dedent(f'''
         # Load package and config
+        import hashlib
         import importlib.util
         import json
         import sys
@@ -407,24 +557,35 @@ def _notebook_cells(
     ''').lstrip() + bridge + dedent(f'''
         import_name = {import_name!r}
         config_filename = {config_filename!r}
+        expected_build = {build_digest!r}
+        clock_parameter = {clock_parameter!r}
         wheel_filename = {wheel_filename!r}
         search_dir = Path(PACKAGE_SEARCH_DIR)
-        if importlib.util.find_spec(import_name) is None:
-            wheel_path = search_dir / wheel_filename if wheel_filename else None
+        loaded = sys.modules.get(import_name)
+        if loaded is not None and expected_build and getattr(loaded, "__deployment_build__", None) != expected_build:
+            raise RuntimeError(f"A different build of {{import_name}} is already loaded. Restart the kernel and rerun the notebook.")
+        wheel_path = search_dir / wheel_filename if wheel_filename else None
+        if loaded is None:
             if wheel_path is not None and wheel_path.is_file():
                 sys.path.insert(0, str(wheel_path.resolve()))
             elif (search_dir / import_name / "__init__.py").is_file():
                 sys.path.insert(0, str(search_dir.resolve()))
-            else:
+            elif importlib.util.find_spec(import_name) is None:
                 raise ModuleNotFoundError(f"Upload {{import_name}} to {{search_dir}} or install its wheel in the notebook environment")
 
-        from {import_name} import run_pipeline
+        package_module = importlib.import_module(import_name)
+        if expected_build and getattr(package_module, "__deployment_build__", None) != expected_build:
+            raise RuntimeError(f"Wrong build of {{import_name}}. Upload this deployment's package, then restart the kernel.")
+        run_pipeline = package_module.run_pipeline
 
         package_files = resources.files(import_name)
-        config_path = Path(CONFIG_PATH or config_filename)
-        if not CONFIG_PATH and not config_path.is_file():
-            config_path = package_files.joinpath(config_filename)
-        config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        config_path = Path(CONFIG_PATH).resolve() if CONFIG_PATH else package_files.joinpath(config_filename)
+        resolved_config_source = str(config_path)
+        config_bytes = config_path.read_bytes()
+        config_digest = hashlib.sha256(config_bytes).hexdigest()
+        config = json.loads(config_bytes.decode("utf-8-sig"))
+        if expected_build and config.get("build_digest") != expected_build:
+            raise ValueError(f"Config build does not match {{import_name}}. Start from this deployment's {{config_filename}}.")
         profile = config.setdefault("profile", {{}})
         profile["adapter"] = ADAPTER_OVERRIDE or profile.get("adapter", {_ADAPTERS[platform]!r})
         profile_options = profile.setdefault("options", {{}})
@@ -445,23 +606,37 @@ def _notebook_cells(
                 subdir = subdir.removeprefix(f"{{storage_root.name}}/")
             profile_options[subdir_key] = subdir
             directory = str(storage_root / subdir)
-            if root_changed or globals()[subdir_name] != parameter_defaults[subdir_name]:
+            if profile["adapter"] != "local_fs" or root_changed or globals()[subdir_name] != parameter_defaults[subdir_name]:
                 runtime[runtime_key] = directory
             else:
                 runtime.setdefault(runtime_key, directory)
         run_parameters = json.loads(RUN_PARAMS_JSON)
         if not isinstance(run_parameters, dict):
             raise ValueError("RUN_PARAMS_JSON must be a JSON object")
-        config.setdefault("parameters", {{}}).update(run_parameters)
+        declared = config.get("parameters", {{}})
+        unknown = run_parameters.keys() - declared.keys()
+        if unknown:
+            raise ValueError(f"Unknown RUN_PARAMS_JSON parameter(s): {{', '.join(sorted(unknown))}}")
+        parameters = {{**declared, **run_parameters}}
         if AS_OF:
             runtime["as_of"] = AS_OF
-            config["parameters"]["as_of"] = AS_OF
+            if clock_parameter:
+                parameters[clock_parameter] = AS_OF
+        elif clock_parameter and parameters.get(clock_parameter):
+            runtime["as_of"] = parameters[clock_parameter]
+        if importlib.util.find_spec(import_name + ".cli") is not None:
+            package_cli = importlib.import_module(import_name + ".cli")
+            parameters = package_cli.validate_parameters(parameters, defaults=declared)
+        config["parameters"] = parameters
     ''').lstrip()
     execute = dedent('''
         # Execute and audit
         from contextlib import ExitStack
+        import warnings
 
-        with ExitStack() as reference_files:
+        lifecycle_warnings = ()
+        with ExitStack() as reference_files, warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always", RuntimeWarning)
             run_config = config
             references = config.get("references", {})
             if references and not isinstance(package_files, Path):
@@ -473,11 +648,39 @@ def _notebook_cells(
                         path = reference_files.enter_context(resources.as_file(package_files.joinpath(*path.parts)))
                     local_references[key] = {**entry, "path": str(path)}
                 run_config = {**config, "references": local_references}
+            if run_config.get("events", {}).get("hooks"):
+                workflow_lifecycle = importlib.import_module(import_name + ".io_utils").workflow_lifecycle
+                lifecycle_warnings = reference_files.enter_context(workflow_lifecycle(run_config)) or ()
             result = run_pipeline(run_config)
 
+        audit = result.get("audit", [])
+        io = {"input": {}, "output": {}}
+        for event in audit:
+            if event.get("kind") in io and "rows" in event:
+                items = io[event["kind"]].setdefault(event["step"], [])
+                items.append({
+                    "rows": event["rows"], "cols": event["cols"],
+                    "matched": event.get("matched", 1), "skipped": event.get("skipped", 0),
+                })
+        output_paths = result.get("outputs", {})
+        output_root = Path(runtime["output_dir"])
+        def output_label(path):
+            if path is None:
+                return None
+            path = Path(path)
+            return path.relative_to(output_root).as_posix() if path.is_relative_to(output_root) else "<output>"
+
         summary = {
-            "stages": sum(event.get("kind") == "transform" for event in result.get("audit", [])),
-            "outputs": result.get("outputs", {}),
+            "stages": sum(event.get("kind") == "transform" for event in audit),
+            "outputs": {key: output_label(path) for key, path in output_paths.items()},
+            "build_digest": expected_build,
+            "config": {"filename": config_filename, "source": "explicit" if CONFIG_PATH else "package",
+                       "sha256": config_digest},
+            "io": io,
+            "matched": {key: sum(item["matched"] for events in entries.values() for item in events)
+                        for key, entries in io.items()},
+            "skipped": sum(int(event.get("status") == "skipped") + event.get("skipped", 0) for event in audit),
+            "warnings": len(captured) + len(lifecycle_warnings),
         }
         summary_json = json.dumps(summary, default=str)
         print(summary_json)
@@ -510,25 +713,31 @@ def _ipynb(cells: tuple[str, str, str, str]) -> dict[str, Any]:
 def render_fabric_notebook(
     *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
+    build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> dict[str, Any]:
     return _ipynb(_notebook_cells("fabric", workflow_name=workflow_name, import_name=import_name,
-                                  config_filename=config_filename, wheel_filename=wheel_filename, options=options))
+                                  config_filename=config_filename, wheel_filename=wheel_filename, options=options,
+                                  build_digest=build_digest, clock_parameter=clock_parameter))
 
 
 def render_databricks_notebook(
     *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
+    build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> dict[str, Any]:
     return _ipynb(_notebook_cells("databricks", workflow_name=workflow_name, import_name=import_name,
-                                  config_filename=config_filename, wheel_filename=wheel_filename, options=options))
+                                  config_filename=config_filename, wheel_filename=wheel_filename, options=options,
+                                  build_digest=build_digest, clock_parameter=clock_parameter))
 
 
 def render_databricks_py(
     *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
+    build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> str:
     markdown, *code = _notebook_cells("databricks", workflow_name=workflow_name, import_name=import_name,
-                                      config_filename=config_filename, wheel_filename=wheel_filename, options=options)
+                                      config_filename=config_filename, wheel_filename=wheel_filename, options=options,
+                                      build_digest=build_digest, clock_parameter=clock_parameter)
     overview = "\n".join(["# MAGIC %md", *(f"# MAGIC {line}" if line else "# MAGIC" for line in markdown.splitlines())])
     return "# Databricks notebook source\n" + "\n\n# COMMAND ----------\n\n".join([overview, *code])
 
@@ -551,6 +760,7 @@ def onboard_package(
     catalog: str = "main", schema: str = "default", volume_root: str = VOLUME_ROOT,
     input_subdir: str = "", output_subdir: str = "",
     storage_mode: str | None = None, build_wheel: bool = True, package_name: str | None = None,
+    case_config: Path | None = None,
 ) -> dict[str, Any]:
     """Copy an existing workflow package and produce its platform deployment."""
     _validate_platform(platform)
@@ -566,12 +776,49 @@ def onboard_package(
         **platform_options, **_COMMON_OPTIONS, "input_subdir": input_subdir, "output_subdir": output_subdir,
         "default_format": _storage_format(platform, storage_mode),
     }
-    config = _json_object(package_dir / "config.yaml")
+    config = _source_config(package_dir)
+    manifest_path = package_dir / "manifest.json"
+    manifest = _json_object(manifest_path) if manifest_path.is_file() else {}
+    if case_config is not None:
+        _apply_case_config(config, case_config, manifest)
+    clock_parameter = manifest.get("clock_parameter") or config.get("clock_parameter")
+    if not clock_parameter:
+        defaults = config.get("parameters", {})
+        if "as_of" in defaults and not defaults["as_of"]:
+            clock_parameter = "as_of"
     config["profile"] = {"adapter": _ADAPTERS[platform], "options": options}
     if any(key.startswith("command_") and _operation_delay(entry) is not None
            for key, entry in config.get("operations", {}).items()):
         config.setdefault("runtime", {}).setdefault("skip_delay_commands", True)
+    logical_outputs = [
+        entry for entry in config.get("outputs", {}).values()
+        if entry.get("path") and entry.get("format") in {"blob", "csv", "excel", "json", "parquet", "yxdb"}
+    ]
+    parameters = config.get("parameters", {})
+    for entry in logical_outputs:
+        if entry["path"] != _flat_filename(entry["path"]):
+            entry.setdefault("logical_path", entry["path"])
+        if entry.get("parameter") in parameters:
+            entry["logical_parameter_default"] = parameters[entry["parameter"]]
+    required_inputs, directories = _mount_inputs(config)
     path_warnings = _clean_platform_paths(config, platform)
+    for entry in logical_outputs:
+        if "logical_parameter_default" in entry:
+            mounted_answer = parameters[entry["parameter"]]
+            if mounted_answer != entry["logical_parameter_default"]:
+                entry["mounted_parameter_default"] = mounted_answer
+            else:
+                entry.pop("logical_parameter_default")
+    root = files_root if platform == "fabric" else volume_root
+    root_name = PurePosixPath(root.replace(chr(92), "/")).name
+    mount_subdirs = [
+        source_path_key(subdir.replace(chr(92), "/").strip("/").removeprefix("./").removeprefix(root_name + "/"))
+        for subdir in (input_subdir, output_subdir)
+    ]
+    if (mount_subdirs[0] == mount_subdirs[1]
+            and (any(item["wildcard"] for item in required_inputs)
+                 or any(entry.get("format") == "excel" for entry in config.get("outputs", {}).values()))):
+        path_warnings.append("Input and output mount to the same folder. Use separate subdirectories for directory reads, wildcards, or Excel outputs.")
     workflow_name = _workflow_name(package_dir)
     import_name = _import_name(package_name or workflow_name)
     package = Path("packages") / import_name
@@ -589,18 +836,26 @@ def onboard_package(
         references = sorted(path for path in (staging / package / "references").glob("*.csv") if path.is_file())
         path_warnings.extend(_reference_path_warnings(references))
         (staging / "input").mkdir()
-        required_inputs = _write_required_inputs(staging, package, config, references, path_warnings, platform=platform)
+        for directory in directories:
+            (staging / "input" / directory).mkdir(parents=True, exist_ok=True)
+        _write_required_inputs(staging, package, config, references, path_warnings, required_inputs, platform=platform)
         init_path = staging / package / "__init__.py"
         if not init_path.is_file():
             init_path.write_text(_PACKAGE_INIT, encoding="utf-8")
+        build_digest = _build_digest(staging / package, config)
+        config["build_digest"] = build_digest
+        with init_path.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(f"\n__deployment_build__ = {build_digest!r}\n")
         _write_json(staging / config_path, config)
         shutil.copyfile(staging / config_path, staging / package / config_path.name)
         wheel = None
         if build_wheel:
-            wheel = _write_wheel(staging / package, staging / "wheels", import_name, "0.1.0").relative_to(staging)
+            wheel = _write_wheel(staging / package, staging / "wheels", import_name,
+                                 f"0.1.0+{build_digest[:16]}").relative_to(staging)
         notebook_options = {
             "workflow_name": workflow_name, "import_name": import_name, "config_filename": config_path.name,
             "wheel_filename": wheel.name if wheel else None, "options": options,
+            "build_digest": build_digest, "clock_parameter": clock_parameter,
         }
         render = render_fabric_notebook if platform == "fabric" else render_databricks_notebook
         _write_json(staging / notebook, render(**notebook_options))
@@ -614,6 +869,11 @@ def onboard_package(
             "config": config_path.as_posix(), **{key: config.get(key, {}) for key in ("inputs", "outputs", "parameters")},
             "input_dir": "input", "required_inputs": required_inputs, "required_inputs_doc": _REQUIRED_INPUTS_DOC,
             "path_warnings": path_warnings,
+            "build_digest": build_digest, "clock_parameter": clock_parameter,
+            "required_input_inventories": [
+                key for key, entry in config.get("operations", {}).items()
+                if key.startswith("dynamic_input_") or (key.startswith("blob_input_") and _blob_has_inventory(entry))
+            ],
         }
         _write_json(staging / "deployment.json", deployment)
         if output_dir.is_dir():

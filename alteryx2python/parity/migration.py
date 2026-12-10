@@ -17,13 +17,14 @@ from alteryx2python.generator.python_generator import PythonGenerator
 from alteryx2python.generator.readable import read_phase_one
 from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
-from alteryx2python.runtime.app_config import _typed, bind_answers, compile_workflow, configure_workflow, question_manifest
+from alteryx2python.runtime.app_config import _typed, bind_answers, compile_workflow, configure_workflow, prepare_workflow, question_manifest
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import _target_ancestor_node_ids, _topological_order, run_workflow_graph
 from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
 from alteryx2python.runtime.variables import TOKEN, resolve_variable_tokens, workflow_variables
 from alteryx2python.tools.blobinput import blob_input_options
 from alteryx2python.tools.dynamicinput import dynamic_source_reference, read_list_options
+from alteryx2python.tools.table_files import logical_file_key
 from alteryx2python.workflow_audit import audit_workflow
 from alteryx2python.workflow_events import bind_logging_events, workflow_events
 
@@ -35,7 +36,9 @@ from .runner import (
     OFFICE_CONTENT_SUFFIXES,
     _dynamic_local_tools,
     content_stable_hash,
+    file_handoff_order,
     file_hash,
+    fixed_file_writers,
     prepare,
     verify_manifest,
     write_json,
@@ -144,6 +147,13 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
     variables.update({f"Question.{name}": value for name, value in (answers or {}).items()})
     xml_nodes = {node.get("ToolID"): node for node in document.iter("Node")}
     by_id = {node.node_id: node for node in workflow.nodes}
+    if any(node.tool_type == "BlobInput" for node in workflow.nodes):
+        bound = prepare_workflow(workflow, answers) if answers is not None else workflow
+        bound_nodes = {node.node_id: node for node in bound.nodes}
+        skipped = {node.node_id for node in bound.nodes if None in container_guards(node, bound_nodes, ())}
+        skipped |= detour_exclusions(bound.nodes, bound.edges)[1]
+        writers = fixed_file_writers(bound, source_dir, variables, skipped=skipped)
+        preceding_writers = file_handoff_order(bound)
     for node in workflow.nodes:
         if answers is None and None in container_guards(node, by_id, ()):
             continue
@@ -163,6 +173,8 @@ def _stage_workflow(workflow, root, document, answers, questions, allow_missing)
             _, _, method, stop_on_error, *_ = blob_input_options(node.config["normalized"])
             if name is not None and name.text and method == "none":
                 raw = _resolve_path(name.text, variables, f"Blob Input {node.node_id}")
+                if logical_file_key(raw, source_dir) in dict(preceding_writers(node.node_id, writers)):
+                    continue
                 name.text = _stage_input(
                     root, source_dir, raw, entries, allow_missing or not stop_on_error,
                     consumer={"tool": "Blob Input", "node_id": node.node_id},

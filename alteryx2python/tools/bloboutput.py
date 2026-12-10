@@ -9,6 +9,7 @@ from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.blobinput import blob_filename_options, blob_modified_path, resolve_blob_path
+from alteryx2python.tools.table_files import record_completed_file
 
 
 def blob_output_options(config):
@@ -28,7 +29,7 @@ def blob_output_destination(output_dir, use_workflow_output_paths=False, *, capt
 
 
 def write_blob_rows(input_frame, base_dir, blob_field, file_name, method, field, *, output_root=None,
-                    preserve_subdirs=False):
+                    preserve_subdirs=False, runtime=None, logical_filename=None, logical_base=None):
     modify_filename = method not in {"", "none"}
     ensure_fields_exist(input_frame, [blob_field] + ([field] if modify_filename else []))
 
@@ -61,12 +62,14 @@ def write_blob_rows(input_frame, base_dir, blob_field, file_name, method, field,
                 raise ValueError(f"Distinct Blob Output paths resolve to the same isolated name: {basename}")
         else:
             target = resolve_blob_path(path_text, base_dir)
-        writes.append((target, value))
-    for target, value in writes:
+        logical_path = blob_modified_path(logical_filename, name, method) if logical_filename is not None else None
+        writes.append((target, value, logical_path))
+    for target, value, _ in writes:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(value)
-
-    return [target for target, _ in writes]
+    for target, _, logical_path in writes:
+        record_completed_file(runtime, logical_path, logical_base, target)
+    return [target for target, _, _ in writes]
 
 
 def bloboutput_tool(
@@ -95,6 +98,7 @@ def bloboutput_tool(
     writes = write_blob_rows(
         input_frame, base_dir, blob_field, file_name, method, field,
         output_root=output_root, preserve_subdirs=preserve_subdirs,
+        runtime=runtime, logical_filename=config.get("_logical_file", file_name), logical_base=base_dir,
     )
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

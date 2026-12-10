@@ -698,11 +698,15 @@ def input_file_options(config):
     return modes[name], recursive
 
 
-def read_input_files(path, reader, *, name_mode="none", recursive=False, directory_order=False, **read_options):
+def read_input_files(path, reader, *, name_mode="none", recursive=False, directory_order=False,
+                     matched_files=None, **read_options):
+    files = wildcard_files(path, recursive, directory_order=directory_order)
     frames = [
         add_input_filename(reader(file, **read_options), file, name_mode)
-        for file in wildcard_files(path, recursive, directory_order=directory_order)
+        for file in files
     ]
+    if matched_files is not None:
+        matched_files.extend(files)
     if len(frames) == 1:
         return frames[0]
     columns = list(dict.fromkeys(column for frame in frames for column in frame.columns))

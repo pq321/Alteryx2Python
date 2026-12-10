@@ -46,6 +46,7 @@ def generated(tmp_path_factory):
     selected = builder.add_select(
         [("trade", "True"), ("desk", "True"), ("amount", "True")], include_unknown=False,
     )
+    builder.nodes_xml[-1] = builder.nodes_xml[-1].replace('<OrderChanged value="False"', '<OrderChanged value="True"')
     workbook = builder._node(
         "DbFileOutput",
         '<File FileFormat="25">result.xlsx|||Joined</File>'

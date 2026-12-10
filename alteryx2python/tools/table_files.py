@@ -3,28 +3,135 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
 
 
 from alteryx2python.file_capabilities import EXCEL_SUFFIXES, FILE_FORMATS, SUFFIX_FORMATS, table_format
 
 
-def mounted_input_path(path_text: str, source: Path, input_dir: str | Path) -> Path:
-    """Resolve a saved or staged filename on a mounted input folder when needed."""
+def source_path_key(value):
+    path = posixpath.normpath(value.replace("\\", "/"))
+    return path.casefold()
+
+
+def logical_file_key(value, base=None):
+    """Identify a whole file independently of its mount and table selector."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    filename = value.partition("|||")[0].replace("\\", "/")
+    if not filename or "://" in filename:
+        return None
+    windows = PureWindowsPath(filename)
+    if not (filename.startswith("/") or windows.is_absolute()):
+        if not base or windows.anchor:
+            return None
+        folder = str(base).replace("\\", "/")
+        if not (folder.startswith("/") or PureWindowsPath(folder).is_absolute()):
+            return None
+        filename = posixpath.join(folder, filename)
+    return source_path_key(filename)
+
+
+def completed_file(value, runtime=None, base=None):
+    runtime = runtime or {}
+    key = logical_file_key(value, base or runtime.get("original_input_dir"))
+    return runtime.get("_written_db_files", {}).get(key) if key else None
+
+
+def record_completed_file(runtime, value, base, destination):
+    key = logical_file_key(value, base)
+    if key and runtime is not None and "_written_db_files" in runtime:
+        runtime["_written_db_files"][key] = str(destination)
+
+
+def output_file_reference(entry, parameters, *, logical=False):
+    answer = parameters.get(entry.get("parameter"))
+    if logical and "mounted_parameter_default" in entry and answer == entry["mounted_parameter_default"]:
+        answer = entry["logical_parameter_default"]
+    path = entry.get("logical_path", entry["path"]) if logical else entry["path"]
+    if answer and "parameter_prefix" in entry:
+        return entry["parameter_prefix"] + str(answer) + entry["parameter_suffix"]
+    return str(answer or path)
+
+
+def casefold_entries(directory, pattern="*"):
+    matches = {}
+    if directory.is_dir():
+        for item in directory.iterdir():
+            name = item.name.casefold()
+            if fnmatchcase(name, pattern.casefold()):
+                if name in matches:
+                    raise RuntimeError(f"Ambiguous filename casing in {directory}: {matches[name].name!r}, {item.name!r}")
+                matches[name] = item
+    return [matches[name] for name in sorted(matches)]
+
+
+def casefold_path(path):
+    path = Path(path)
+    candidate = Path(path.anchor)
+    for part in path.parts[bool(path.anchor):]:
+        if part == "..":
+            candidate /= part
+            continue
+        # A literal name may contain glob syntax. Compare it literally here.
+        pattern = "".join(f"[{char}]" if char in "*?[" else char for char in part)
+        matches = casefold_entries(candidate, pattern)
+        candidate = matches[0] if matches else candidate / part
+    return candidate
+
+
+def mounted_input_path(path_text: str, source: Path, input_dir: str | Path, input_map=None,
+                       *, preserve_live=True) -> Path:
+    """Resolve a saved input through its source mapping and portable mount."""
+    root = Path(input_dir)
     windows_path = PureWindowsPath(path_text)
-    windows_absolute = windows_path.is_absolute()
-    staged = re.match(r"^inputs[\\/]\d+[\\/]", path_text, re.IGNORECASE)
-    if not windows_path.name or not (windows_absolute or Path(path_text).is_absolute() or staged):
-        return source
-    if not windows_absolute or os.name == "nt":
+    absolute = windows_path.is_absolute() or Path(path_text).is_absolute()
+    key = source_path_key(path_text)
+    input_map = input_map or {}
+    if mapped := input_map.get("files", {}).get(key):
+        return casefold_path(root / mapped)
+    # Directory aliases also cover row-supplied names and recursive members.
+    directory = key
+    relative = path_text.replace("\\", "/").rstrip("/")
+    directories = input_map.get("directories", {})
+    if not absolute and ".." not in Path(relative).parts:
+        mounted = casefold_path(root / relative)
+        if mounted.exists():
+            return mounted
+    suffix = []
+    while directory:
+        if directory in directories:
+            return casefold_path(root.joinpath(directories[directory], *reversed(suffix)))
+        directory, separator, _ = directory.rpartition("/")
+        relative, _, name = relative.rpartition("/")
+        if not separator:
+            if "." in directories and not absolute and ".." not in Path(key).parts:
+                return casefold_path(root.joinpath(directories["."], name, *reversed(suffix)))
+            break
+        suffix.append(name)
+    if preserve_live and absolute and (not windows_path.is_absolute() or os.name == "nt"):
         try:
-            if source.exists():
-                return source
+            live = casefold_path(source)
+            if live.exists():
+                return live
         except OSError:
-            # An unavailable Windows share can raise during the existence check.
             pass
-    return Path(input_dir) / windows_path.name
+    if not absolute:
+        parts = [part for part in PureWindowsPath(path_text).parts if part not in (".", "..")]
+        if parts and not re.match(r"^inputs[\\/]\d+[\\/]", path_text, re.IGNORECASE):
+            nested = casefold_path(root.joinpath(*parts))
+            if nested.exists() or nested.parent.is_dir() and any(c in nested.name for c in "*?"):
+                return nested
+    flat = casefold_path(root / windows_path.name)
+    if flat.exists() or not windows_path.name or any(c in windows_path.name for c in "*?"):
+        return flat
+    matches = [path for path in root.rglob("*") if path.name.casefold() == windows_path.name.casefold()]
+    if len(matches) > 1:
+        raise RuntimeError(f"Ambiguous mounted basename {windows_path.name!r}. Supply its source folder or mounted path.")
+    return matches[0] if matches else flat
 
 
 def excel_number_format_tokens(code):
@@ -49,11 +156,17 @@ def wildcard_files(path, recursive=False, *, directory_order=False):
     validate_wildcard_pattern(path)
     if not any(char in path.name for char in "*?"):
         return [path]
-    matches = path.parent.rglob(path.name) if recursive else path.parent.glob(path.name)
-    files = [item for item in matches if item.is_file()]
+    parent = casefold_path(path.parent)
+    pending = [parent]
+    files = []
+    while pending:
+        directory = pending.pop()
+        files.extend(item for item in casefold_entries(directory, path.name) if item.is_file())
+        if recursive:
+            pending.extend(item for item in casefold_entries(directory) if item.is_dir() and not item.is_symlink())
     if directory_order:
         files.sort(key=lambda item: (
-            tuple(part.casefold() for part in item.relative_to(path.parent).parent.parts),
+            tuple(part.casefold() for part in item.relative_to(parent).parent.parts),
             item.name.casefold(), str(item),
         ))
     else:

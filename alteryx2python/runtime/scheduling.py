@@ -305,7 +305,7 @@ def _barrier_component(hard, obligations, enclosing):
     return solution, False
 
 
-def scheduling_dependencies(nodes, edges):
+def scheduling_dependencies(nodes, edges, *, infer_file_dependencies=True):
     by_id = {node.node_id: node for node in nodes}
     saved = {(edge.source_node_id, edge.target_node_id) for edge in edges}
     if _dependency_cycle(saved):
@@ -386,7 +386,8 @@ def scheduling_dependencies(nodes, edges):
             pairs.remove((before, after))
         else:
             successors[before].add(after)
-    pairs.update(_infer_same_file_dependencies(nodes, edges, pairs))
+    if infer_file_dependencies:
+        pairs.update(_infer_same_file_dependencies(nodes, edges, pairs))
     return pairs
 
 

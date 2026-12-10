@@ -120,6 +120,7 @@ class ConfigSpec:
     output_key_by_node: dict[str, str] = field(default_factory=dict)
     reference_key_by_node: dict[str, str] = field(default_factory=dict)
     python_param_names: dict[str, str] = field(default_factory=dict)  # logical/Question/User name -> python kwarg
+    workflow_base: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -134,6 +135,8 @@ class ConfigSpec:
             payload["operations"] = self.operations
         if self.events:
             payload["events"] = {"hooks": self.events}
+        if self.workflow_base:
+            payload["workflow_base"] = self.workflow_base
         return payload
 
     def to_toml(self) -> str:
@@ -192,6 +195,8 @@ def _render_config_toml(spec: ConfigSpec) -> str:
         '# To remap renamed upstream feed headers without editing Python, add column_aliases = { "Upstream_Col" = "Internal_Col" } under [inputs.<name>].',
     ]
 
+    if spec.workflow_base:
+        blocks.append(f"workflow_base = {_toml_scalar(spec.workflow_base)}")
     blocks.append("\n[parameters]")
     if not spec.parameters:
         blocks.append("# No external runtime parameters.")
@@ -360,7 +365,7 @@ def extract_config(
     amp = workflow_uses_amp(source_wf.source_xml)
     text_inputs = {node.node_id for node in source_wf.nodes if node.tool_type == "TextInput"}
     text_input_sinks = {edge.target_node_id for edge in source_wf.edges if edge.source_node_id in text_inputs}
-    spec = ConfigSpec()
+    spec = ConfigSpec(workflow_base=str(Path(workflow.source_file).parent))
     alteryx_csv_outputs = alteryx_csv_outputs or set()
     sink_bindings = attachment_bindings(workflow, redirect_sinks=True)
 
@@ -618,6 +623,7 @@ def extract_config(
                 "action": cfg["read_list_type"],
                 "read_options": options,
                 "filename_mode": filename_mode,
+                "logical_base": cfg.get("base_dir") or str(Path(workflow.source_file).parent),
             }
             if node.node_id in dynamic_template_params:
                 spec.operations[f"dynamic_input_{node.node_id}"]["parameter"] = dynamic_template_params[node.node_id]
@@ -640,6 +646,9 @@ def extract_config(
                 }
             else:
                 spec.operations[f"blob_input_{node.node_id}"] = {"options": list(target_blob_input_options(cfg))}
+            spec.operations[f"blob_input_{node.node_id}"]["logical_base"] = (
+                cfg.get("base_dir") or str(Path(workflow.source_file).parent)
+            )
 
         elif kind == "BlobOutput":
             from alteryx2python.tools.bloboutput import blob_output_options
@@ -650,6 +659,7 @@ def extract_config(
             spec.outputs[key] = {
                 "path": path, "format": "blob", "blob_field": field,
                 "modify_method": method, "filename_field": filename_field,
+                "logical_base": cfg.get("base_dir") or str(Path(workflow.source_file).parent),
             }
 
         elif kind == "RunCommand":
@@ -790,6 +800,7 @@ def extract_config(
                     out_entry["parameter_required"] = True
                 if template := file_template_by_node.get(node.node_id):
                     out_entry["parameter_prefix"], out_entry["parameter_suffix"] = template
+            out_entry["logical_base"] = cfg.get("base_dir") or str(Path(workflow.source_file).parent)
             spec.outputs[key] = out_entry
 
         elif kind == "PortfolioComposerRender":
@@ -844,16 +855,17 @@ def extract_config(
             continue
         predecessors = ordered_predecessors(node_id)
         entry = spec.inputs[key]
-        sheet = entry.get("sheet_name", "").casefold()
-        producers = [
-            output_key for producer, output_key in outputs_by_path[path]
-            if producer in predecessors and (
-                not sheet or spec.outputs[output_key].get("sheet_name", "").casefold() == sheet
-                or spec.outputs[output_key].get("multi_file_mode") == "filename"
-            )
-        ]
-        if len(producers) == 1:
-            entry["generated_from_output"] = producers[0]
+        producers = [output_key for producer, output_key in outputs_by_path[path] if producer in predecessors]
+        # A read opens the physical workbook. The reader retains its own selector,
+        # including integer sheet indices, regardless of which sheets were written.
+        if producers:
+            sheet = entry.get("sheet_name")
+            matching = [
+                producer for producer in producers
+                if isinstance(sheet, str)
+                and spec.outputs[producer].get("sheet_name", "").casefold() == sheet.casefold()
+            ]
+            entry["generated_from_output"] = (matching or producers)[0]
 
     # 4. Extract Workflow Events into [[events.hooks]]
     if source_wf.source_xml:

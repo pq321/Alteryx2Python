@@ -124,7 +124,7 @@ def multi_file_partitions(frame, template, field, mode, keep_field, expected_suf
         yield name, selector, rows
 
 
-def write_excel_partitions(paths, partitions, *, mode, **settings):
+def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, touched=None, **settings):
     """Build and verify each workbook before publishing this node's destinations."""
     from shutil import copyfile
     from tempfile import TemporaryDirectory
@@ -156,7 +156,8 @@ def write_excel_partitions(paths, partitions, *, mode, **settings):
                 scratch = Path(temporary) / f"{len(planned)}{path.suffix}"
                 planned[identity] = (path, scratch)
                 original_paths[identity] = reference
-                initial = path if path.is_file() else None
+                fresh_seed = initial_workbook and (touched is None or target_path not in touched)
+                initial = initial_workbook if fresh_seed else (path if path.is_file() else None)
                 write_mode = mode
             else:
                 _, scratch = planned[identity]
@@ -177,6 +178,8 @@ def write_excel_partitions(paths, partitions, *, mode, **settings):
                 completed = ", ".join(map(str, committed)) or "none"
                 raise OSError(f"Excel commit failed for {path}; committed destinations: {completed}. {exc}") from exc
             committed.append(path)
+            if touched is not None:
+                touched.add(path.resolve())
 
 
 def validate_multi_file_paths(paths):
@@ -853,7 +856,8 @@ def _excel_append_region(page, frame, header, mode, start_col, start_row, end_co
 
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
                mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
-               native_integer_style=False, append_map=None, append_fields=(), expected_suffix=None):
+               native_integer_style=False, append_map=None, append_fields=(), expected_suffix=None,
+               start_from_seed=False):
     from copy import copy
     from zipfile import ZipFile
 
@@ -909,7 +913,9 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                 yield prepared
 
     mode = mode or ("overwrite_sheet" if replace_sheet else "replace_file")
-    template = (path if path.is_file() else initial_workbook) if mode != "replace_file" else None
+    template = None
+    if mode != "replace_file":
+        template = initial_workbook if start_from_seed or not path.is_file() else path
     macro_enabled = path.suffix.lower() == ".xlsm"
     if (template is not None and mode == "overwrite_sheet" and not cell_range
             and _replace_sheet_in_workbook_zip(path, template, frame, sheet, header, sheet_index,
@@ -1165,7 +1171,7 @@ def dbfileoutput_tool(
     runtime = context.runtime_config or {}
     base = runtime.get('input_dir') if runtime.get('use_workflow_output_paths') else None
     path = _resolve_path(raw_path, base or config.get("base_dir"))
-    from alteryx2python.tools.table_files import write_structured_file
+    from alteryx2python.tools.table_files import record_completed_file, write_structured_file
 
     spec = resolve_file_capability("DbFileOutput", config)
     if not spec.supported:
@@ -1174,12 +1180,25 @@ def dbfileoutput_tool(
     if output_frame is None:
         return {}
     kind = spec.format_name
+    logical_file = config.get("_logical_file", file_value)
+    logical_base = config.get("base_dir") or base
     if config.get("multi_file"):
+        mode = config["multi_file_type"].casefold()
+        template = logical_file if mode not in {"filename", "suffix"} else file_value
         partitions = list(multi_file_partitions(
-            output_frame, file_value, config["multi_file_field"], config["multi_file_type"].casefold(),
+            output_frame, template, config["multi_file_field"], mode,
             config["keep_file_field"], spec.suffix, excel=kind == "excel", migrate_biff97="_saved_biff97_file" in config,
         ))
         destinations = [_resolve_path(name, base or config.get("base_dir")) for name, _, _ in partitions]
+        identities = [name for name, _, _ in partitions]
+        if mode in {"filename", "suffix"} and logical_file != file_value:
+            identities = [name for name, _, _ in multi_file_partitions(
+                output_frame, logical_file, config["multi_file_field"], mode, config["keep_file_field"],
+                spec.suffix, excel=kind == "excel", migrate_biff97="_saved_biff97_file" in config,
+            )]
+        if mode not in {"filename", "suffix"} and (runtime.get("capture_output_dir") or runtime.get("redirect_sinks")):
+            folder = path.parent / path.stem if runtime.get("capture_output_dir") else path.parent
+            destinations = [folder / PureWindowsPath(name).name for name in identities]
         if kind == "excel":
             _, header = xlsx_output_options(config, selector if config["multi_file_type"].casefold() == "suffix" else None)
             append_map, append_fields = excel_append_map(config)
@@ -1192,6 +1211,8 @@ def dbfileoutput_tool(
             validate_multi_file_paths(destinations)
             for target, (_, _, rows) in zip(destinations, partitions, strict=True):
                 _write_delimited_text(target, rows, config)
+        for name, target in zip(identities, destinations, strict=True):
+            record_completed_file(runtime, name, logical_base, target)
         return {}
     if kind == "csv":
         _write_delimited_text(path, output_frame, config)
@@ -1211,6 +1232,8 @@ def dbfileoutput_tool(
         write_yxdb_table(path, output_frame)
     else:
         raise NotImplementedError(f"Unsupported DbFileOutput FileFormat: {spec.format_id}")
+    logical_path, _ = _split_alteryx_file_reference(logical_file, _file_attribute(config, "FileFormat"))
+    record_completed_file(runtime, logical_path, logical_base, path)
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),
         tool_type="DbFileOutput",

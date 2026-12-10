@@ -21,13 +21,13 @@ import pandas as pd
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.runtime.executor import _target_ancestor_node_ids, run_workflow_graph
-from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
+from alteryx2python.runtime.scheduling import container_guards, detour_exclusions, scheduling_dependencies
 from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
 from alteryx2python.tools.blobinput import blob_input_options, blob_modified_path, resolve_blob_path
 from alteryx2python.tools.bloboutput import blob_output_options
 from alteryx2python.tools.delivery import XLSX_PROFILE, command_delay_seconds, xlsx_render_options
 from alteryx2python.input_bindings import STAGEABLE_INPUT_SUFFIXES
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, wildcard_files
+from alteryx2python.tools.table_files import EXCEL_SUFFIXES, logical_file_key, wildcard_files
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 from .local_adapters import (
@@ -525,6 +525,53 @@ def _stage_blob_snapshot(path, folder, node_id, input_hashes, origins):
     return snapshot
 
 
+def fixed_file_writers(workflow, base, variables, *, skipped=()):
+    writers = {}
+    for node in workflow.nodes:
+        if node.node_id in skipped:
+            continue
+        cfg = node.config.get("normalized", node.config)
+        if node.tool_type == "DbFileOutput" and not cfg.get("multi_file"):
+            reference = cfg.get("file")
+        elif node.tool_type == "BlobOutput":
+            _, reference, method, _ = blob_output_options(cfg)
+            if method != "none":
+                continue
+        else:
+            continue
+        if reference and (key := logical_file_key(resolve_variable_tokens(reference, variables), base)):
+            writers.setdefault(key, set()).add(node.node_id)
+    return writers
+
+
+def file_handoff_order(workflow):
+    # Python can infer same-file order. Native isolation needs an order that
+    # follows from the saved data/control graph even after file redirection.
+    parents, children = {}, {}
+    for before, after in scheduling_dependencies(workflow.nodes, workflow.edges, infer_file_dependencies=False):
+        parents.setdefault(after, set()).add(before)
+        children.setdefault(before, set()).add(after)
+
+    def reachable(node_id, graph):
+        pending, visited = list(graph.get(node_id, ())), set()
+        while pending:
+            node = pending.pop()
+            if node not in visited:
+                visited.add(node)
+                pending.extend(graph.get(node, ()))
+        return visited
+
+    def preceding_writers(node_id, writers):
+        before = reachable(node_id, parents)
+        after = reachable(node_id, children)
+        for key, candidates in writers.items():
+            eligible = candidates & before
+            if eligible and candidates <= before | after:
+                yield key, eligible
+
+    return preceding_writers
+
+
 def prepare(
     workflow_path: Path, destination: Path, *, answers: dict | None = None,
     event_commands: tuple[str, ...] = (),
@@ -746,6 +793,55 @@ def prepare(
         blob_variables = workflow_variables(guard_workflow or workflow)
         blob_variables["Engine.WorkflowDirectory"] = str(blob_source_dir)
         blob_variables.update({f"Question.{name}": value for name, value in (answers or {}).items()})
+    # Plan physical sinks and workbook seeds before instrumenting any readers.
+    ignored = static_skips | skipped_probes.keys()
+    for node in workflow.nodes:
+        if node.node_id in ignored:
+            continue
+        _, original_node = placement[node.node_id]
+        if node.tool_type == "BlobOutput":
+            _, raw, method, _ = blob_output_options(prepared_nodes[node.node_id].config["normalized"])
+            if method == "none":
+                raw = resolve_variable_tokens(raw, blob_variables)
+                sink_files[node.node_id] = f"native-sink-{node.node_id}{PureWindowsPath(raw).suffix}"
+        if node.tool_type == "DbFileOutput":
+            file_node = original_node.find("Properties/Configuration/File")
+            if file_node is None or not file_node.text:
+                raise ValueError("Output sink is missing a file path")
+            multifile = original_node.find("Properties/Configuration/MultiFile")
+            if multifile is not None and multifile.get("value", "False").lower() in {"true", "1"}:
+                raise ValueError("Automatic capture requires fixed destination output files")
+            raw, marker, sheet = file_node.text.partition("|||")
+            filename = f"native-sink-{node.node_id}{PureWindowsPath(raw).suffix}"
+            if PureWindowsPath(raw).suffix.lower() in EXCEL_SUFFIXES:
+                from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection
+
+                resolved = resolve_variable_tokens(raw, blob_variables) if blob_variables else raw
+                original_path = resolve_blob_path(resolved, workflow_path.parent)
+                logical_path = logical_file_key(resolved, blob_source_dir)
+                cfg = node.config.get("normalized", node.config)
+                mode = excel_output_mode(cfg)
+                tab = excel_output_selection(sheet)[0].casefold()
+                if logical_path in excel_sinks:
+                    owner, filename, first_mode, tabs = excel_sinks[logical_path]
+                    if "replace_file" in (mode, first_mode) or tab in tabs:
+                        raise ValueError(f"Shared Excel output needs distinct sheets and sheet-level modes: {original_path.name}")
+                    tabs.add(tab)
+                    sink_owners[node.node_id] = owner
+                else:
+                    excel_sinks[logical_path] = node.node_id, filename, mode, {tab}
+                    if mode != "replace_file" and original_path.is_file():
+                        seed = destination / "sink-seeds" / filename
+                        seed.parent.mkdir(exist_ok=True)
+                        copyfile(original_path, seed)
+                        sink_seeds[node.node_id] = seed.relative_to(destination).as_posix()
+                        input_hashes[str(seed)] = file_hash(seed)
+                        copyfile(seed, destination / filename)
+            sink_files[node.node_id] = filename
+    if blob_variables:
+        writers = fixed_file_writers(guard_workflow or workflow, blob_source_dir, blob_variables, skipped=ignored)
+        preceding_writers = file_handoff_order(guard_workflow or workflow)
+
     for node in workflow.nodes:
         from alteryx2python.runtime.executor import _metadata_for_node
 
@@ -792,16 +888,26 @@ def prepare(
             connected = any(edge.target_node_id == node.node_id and edge.target_anchor == "Input"
                             for edge in workflow.edges)
             filename = resolve_variable_tokens(filename, blob_variables)
+            completed_paths = {}
+            for logical_path, eligible in preceding_writers(node.node_id, writers):
+                targets = {sink_files[writer] for writer in eligible if writer in sink_files}
+                if len(targets) == 1 and eligible <= sink_files.keys():
+                    completed_paths[logical_path] = destination / next(iter(targets))
+            folder = destination / "blob-inputs" / node.node_id
             if method == "none" or not connected:
                 if not filename:
                     raise ValueError(f"Blob Input {node.node_id} requires a filename or an input path field")
-                binary = resolve_blob_path(filename, workflow_path.parent)
-                input_hashes[str(binary)] = file_hash(binary) if binary.is_file() else None
-                if input_hashes[str(binary)] is None and stop_on_error and not allow_missing_inputs:
-                    raise FileNotFoundError(binary)
+                binary = completed_paths.get(logical_file_key(filename, blob_source_dir))
+                if binary is None:
+                    binary = resolve_blob_path(filename, workflow_path.parent)
+                    if binary.is_file():
+                        binary = _stage_blob_snapshot(binary, folder, node.node_id, input_hashes, blob_origins)
+                    else:
+                        input_hashes[str(binary)] = None
+                        if stop_on_error and not allow_missing_inputs:
+                            raise FileNotFoundError(binary)
                 bind_blob_path(config, binary)
             else:
-                folder = destination / "blob-inputs" / node.node_id
                 if filename:
                     base = resolve_blob_path(filename, blob_source_dir)
                     if base.is_file():
@@ -817,7 +923,8 @@ def prepare(
                         if binary.is_file():
                             snapshots[value] = _stage_blob_snapshot(binary, folder, node.node_id, input_hashes, blob_origins)
                 path_field = f"__capture_blob_path_{node.node_id}"
-                expression = blob_path_formula(filename, field, method, folder=blob_source_dir, snapshots=snapshots)
+                expression = blob_path_formula(filename, field, method, folder=blob_source_dir,
+                                               snapshots=snapshots, completed_paths=completed_paths)
                 insert_input_formula(root, node.node_id, next_id, path_field, expression)
                 bind_blob_path(config, folder / "input.bin", path_field)
                 next_id += 1
@@ -829,7 +936,7 @@ def prepare(
             filename = resolve_variable_tokens(filename, blob_variables)
             path_field = f"__capture_blob_path_{node.node_id}"
             if method == "none":
-                location = f"native-sink-{node.node_id}{PureWindowsPath(filename).suffix}"
+                location = sink_files[node.node_id]
                 target = destination / location
                 expression = formula_text(target.as_posix())
             else:
@@ -869,37 +976,8 @@ def prepare(
                     config.find(xpath).text = str(target) + marker + selector
         if node.tool_type == "DbFileOutput":
             file_node = original_node.find("Properties/Configuration/File")
-            if file_node is None or not file_node.text:
-                raise ValueError("Output sink is missing a file path")
-            multifile = original_node.find("Properties/Configuration/MultiFile")
-            if multifile is not None and multifile.get("value", "False").lower() in {"true", "1"}:
-                raise ValueError("Automatic capture requires fixed destination output files")
-            raw, marker, sheet = file_node.text.partition("|||")
-            filename = f"native-sink-{node.node_id}{Path(raw).suffix}"
-            if Path(raw).suffix.lower() in EXCEL_SUFFIXES:
-                from alteryx2python.tools.dbfileoutput import excel_output_mode, excel_output_selection
-
-                original_path = (workflow_path.parent / raw).resolve()
-                cfg = node.config.get("normalized", node.config)
-                mode = excel_output_mode(cfg)
-                tab = excel_output_selection(sheet)[0].casefold()
-                if original_path in excel_sinks:
-                    owner, filename, first_mode, tabs = excel_sinks[original_path]
-                    if "replace_file" in (mode, first_mode) or tab in tabs:
-                        raise ValueError(f"Shared Excel output needs distinct sheets and sheet-level modes: {original_path.name}")
-                    tabs.add(tab)
-                    sink_owners[node.node_id] = owner
-                else:
-                    excel_sinks[original_path] = node.node_id, filename, mode, {tab}
-                    if mode != "replace_file" and original_path.is_file():
-                        seed = destination / "sink-seeds" / filename
-                        seed.parent.mkdir(exist_ok=True)
-                        copyfile(original_path, seed)
-                        sink_seeds[node.node_id] = seed.relative_to(destination).as_posix()
-                        input_hashes[str(seed)] = file_hash(seed)
-                        copyfile(seed, destination / filename)
-            sink_files[node.node_id] = filename
-            file_node.text = str(destination / filename) + marker + sheet
+            _, marker, sheet = file_node.text.partition("|||")
+            file_node.text = str(destination / sink_files[node.node_id]) + marker + sheet
         if node.node_id in renders:
             filename, _, group, _ = renders[node.node_id]
             folder = destination / f"render-{node.node_id}"
@@ -1084,9 +1162,11 @@ def prepare(
                 log_event_ids=logging_ids,
                 render_folders=render_folders,
                 as_of=as_of,
-                runtime_config={"input_path_aliases": {
-                    origin["source"]: snapshot for snapshot, origin in blob_origins.items()
-                }},
+                runtime_config={
+                    "input_path_aliases": {origin["source"]: snapshot for snapshot, origin in blob_origins.items()},
+                    "output_node_owners": sink_owners,
+                    "output_node_seeds": {owner: destination / seed for owner, seed in sink_seeds.items()},
+                },
             ),
         )
     return manifest

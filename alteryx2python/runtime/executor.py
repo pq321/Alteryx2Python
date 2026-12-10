@@ -223,7 +223,8 @@ def _run_workflow_graph(
 
     initial_inputs = initial_inputs or {}
     node_results: dict[str, NodeResult] = {}
-    from alteryx2python.runtime.scheduling import container_guards, container_members, detour_exclusions, normalize_static_file_path
+    from alteryx2python.runtime.scheduling import container_guards, container_members, detour_exclusions
+    from alteryx2python.tools.table_files import completed_file
     inactive_detours, detour_skips = detour_exclusions(executable_nodes, executable_edges)
     diagnostic_start = len(context.diagnostics)
     stop_on_error = (context.runtime_config or {}).get('_cancel_on_error', True)
@@ -328,15 +329,17 @@ def _run_workflow_graph(
             config["connected_input_anchors"] = [
                 edge.target_anchor for edge in incoming_edges.get(node_id, ())
             ]
-        logical_file = None
+        if node.tool_type == "DbFileOutput":
+            config["_logical_file"] = config.get("file")
+        elif node.tool_type == "BlobOutput":
+            config["_logical_file"] = config.get("file_name") or ""
         if runtime.get("redirect_sinks") and node.tool_type in {"DbFileInput", "DbFileOutput"}:
-            from pathlib import Path
+            from pathlib import Path, PureWindowsPath
 
             file, separator, sheet = split_table_reference(config.get("file"), (config.get("file_attributes") or {}).get("FileFormat"))
-            logical_file = normalize_static_file_path(file, config.get("base_dir"))
             if node.tool_type == "DbFileOutput":
-                config["file"] = str(Path(runtime["output_dir"]) / Path(file).name) + separator + sheet
-            elif written := runtime["_written_db_files"].get(logical_file):
+                config["file"] = str(Path(runtime["output_dir"]) / PureWindowsPath(file).name) + separator + sheet
+            elif written := completed_file(file, runtime, config.get("base_dir")):
                 config["file"] = written + separator + sheet
         capture_dir = (context.runtime_config or {}).get("capture_output_dir")
         if capture_dir and node.tool_type in {"DbFileOutput", "BlobOutput", "Email"}:
@@ -408,10 +411,6 @@ def _run_workflow_graph(
                 context,
                 expected_output_schema=node.expected_output_schema,
             )
-            if logical_file and node.tool_type == "DbFileOutput":
-                trace = node_results[node_id].trace
-                if trace.status == "success" and (written := trace.config.get("resolved_path")):
-                    runtime["_written_db_files"][logical_file] = written
         except Exception as exc:
             _record_node_failure(workflow, context, node, inputs, config, exc)
             if audit:
