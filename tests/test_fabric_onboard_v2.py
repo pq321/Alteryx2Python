@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import sys
+import warnings
 from pathlib import Path
 import traceback
 from xml.etree import ElementTree as ET
@@ -216,31 +217,34 @@ def test_fabric_wheel_reads_workbook_template_from_mounted_input(tmp_path, monke
 
 
 @pytest.mark.parametrize("batch", [False, True])
-def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_imports, batch):
+def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_imports, monkeypatch, batch):
     builder = WorkflowBuilder()
-    builder.connect(_csv_input(builder, "orders.csv"), builder.add_csv_output("result.csv"))
+    builder.connect(_csv_input(builder, "orders*.csv"), builder.add_csv_output("result.csv"))
     package = _compile(tmp_path, builder, "v2_batch" if batch else "v2_single")
     deployment = tmp_path / "deployment"
+    output_subdir = "/lakehouse/default/Files/EUC-42028/input"
     assert main([
         "onboard", str(tmp_path if batch else package), "--platform", "fabric", "--output-dir", str(deployment),
-        "--input-subdir", "Files/EUC-42028/input", "--output-subdir", "EUC-42028-output", "--no-wheel", "--json",
+        "--input-subdir", "Files/EUC-42028/input", "--output-subdir", output_subdir, "--json",
+        *(["--no-wheel"] if batch else []),
     ]) == 0
     report = json.loads(capsys.readouterr().out)
     if batch:
         report = report["workflows"][0]
     assert (deployment / report["required_inputs_doc"]).is_file()
     assert (deployment / report["input_dir"]).is_dir()
+    assert any("same folder" in warning for warning in report["path_warnings"])
     options = _read_json(deployment / report["config"])["profile"]["options"]
     assert options["input_subdir"] == "Files/EUC-42028/input"
-    assert options["output_subdir"] == "EUC-42028-output"
+    assert options["output_subdir"] == output_subdir
 
-    parameter_cell, load_cell = _read_json(deployment / report["notebook"])["cells"][1:3]
+    parameter_cell, load_cell, execute_cell = _read_json(deployment / report["notebook"])["cells"][1:4]
     namespace = {}
     exec(parameter_cell["source"], namespace)
     assert namespace["FILES_ROOT"] == "/lakehouse/default/Files"
     assert namespace["INPUT_SUBDIR"] == "Files/EUC-42028/input"
     assert "writable sibling" in parameter_cell["source"]
-    namespace["PACKAGE_SEARCH_DIR"] = str((deployment / report["package"]).parent)
+    namespace["PACKAGE_SEARCH_DIR"] = str((deployment / (report["wheel"] or report["package"])).parent)
     namespace["OUTPUT_SUBDIR"] = "Files/EUC-42028-output"
     exec(load_cell["source"], namespace)
     config = namespace["config"]
@@ -249,6 +253,58 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
     assert options["output_subdir"] == "EUC-42028-output"
     assert Path(config["runtime"]["input_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028/input"
     assert Path(config["runtime"]["output_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028-output"
+    if batch:
+        return
+
+    for value, expected in [
+        ("/lakehouse/default/Files/EUC-42028-output", "EUC-42028-output"),
+        ("/lakehouse/default/Files/Files/x", "Files/x"),
+        ("Files", "Files"),
+        ("Files/x", "x"),
+    ]:
+        namespace["OUTPUT_SUBDIR"] = value
+        exec(load_cell["source"], namespace)
+        assert namespace["config"]["profile"]["options"]["output_subdir"] == expected
+        assert Path(namespace["runtime"]["output_dir"]).as_posix() == f"/lakehouse/default/Files/{expected}"
+
+    alias = tmp_path / "lakehouse" / "output"
+    canonical = tmp_path / "synfs" / "output"
+    outside = tmp_path / "private.csv"
+    override = alias / "selected.whl"
+    wheel = (deployment / report["wheel"]).resolve()
+    resolve = Path.resolve
+    mount_resolutions = {alias: canonical, alias / "escape.csv": outside, override: wheel}
+
+    def resolve_mount(path, *args, **kwargs):
+        assert path != Path("main.default.result")
+        return mount_resolutions[path] if path in mount_resolutions else resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_mount)
+    loaded = namespace["package_module"]
+    assert Path(loaded.__loader__.archive) == wheel
+    monkeypatch.setattr(loaded, "__file__", None)
+    namespace["WHEEL_OVERRIDE"] = str(override)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exec(load_cell["source"], namespace)
+    monkeypatch.setattr(loaded, "__loader__", None)
+    with pytest.warns(UserWarning, match="Restart the kernel to select WHEEL_OVERRIDE"):
+        exec(load_cell["source"], namespace)
+
+    namespace["runtime"]["output_dir"] = str(alias)
+    namespace["run_pipeline"] = lambda _: {"outputs": {
+        "report": canonical / "report.csv",
+        "outside": outside,
+        "escape": alias / "escape.csv",
+        "traversal": alias / ".." / "private.csv",
+        "table": "main.default.result",
+        "empty": None,
+    }}
+    exec(execute_cell["source"], namespace)
+    assert json.loads(capsys.readouterr().out)["outputs"] == {
+        "report": "report.csv", "outside": "<output>", "escape": "<output>", "traversal": "<output>",
+        "table": "<output>", "empty": None,
+    }
 
 
 def test_mounted_wildcard_uses_only_concrete_paths(tmp_path, monkeypatch, generated_imports):
@@ -261,13 +317,16 @@ def test_mounted_wildcard_uses_only_concrete_paths(tmp_path, monkeypatch, genera
     key, entry = next(iter(config["inputs"].items()))
 
     base = tmp_path / "lakehouse" / "default" / "Files" / "inputs"
+    canonical = tmp_path / "synfs" / "lakehouse" / "default" / "Files" / "inputs"
     actual = base / "CRM"
     actual.mkdir(parents=True)
+    (canonical / actual.name).mkdir(parents=True)
     (base / base.name).mkdir()
     for path, value in [(base / "daily_rsrs_crm_list_decoy.csv", "decoy"),
                         (actual / "DAILY_RSRS_CRM_LIST_B.CSV", "b"),
                         (actual / "daily_rsrs_crm_list_a.csv", "a")]:
         path.write_text(f"Code\n{value}\n", encoding="utf-8")
+        (canonical / path.relative_to(base)).write_text(f"Code\n{value}\n", encoding="utf-8")
     config["runtime"] = {
         "input_dir": str(base), "fallback_to_input_dir": True, "input_map": {"directories": {".": "crm"}},
     }
@@ -282,7 +341,7 @@ def test_mounted_wildcard_uses_only_concrete_paths(tmp_path, monkeypatch, genera
     iterdir = Path.iterdir
 
     def reject_ancestors(path):
-        if path.absolute() in base.parents:
+        if path.absolute() in base.parents or path.absolute() in canonical.parents:
             raise PermissionError(f"OneLake cannot list {path}")
         return iterdir(path)
 
@@ -306,6 +365,22 @@ def test_mounted_wildcard_uses_only_concrete_paths(tmp_path, monkeypatch, genera
         io_utils.read_input_table(config, key)
     with pytest.raises(ValueError, match="Wildcards must be in the input filename"):
         mounted_input_path(str(base / entry["path"]), base / entry["path"], base)
+
+    resolve = Path.resolve
+    mount_resolutions = {base: canonical, base / "crm": canonical / "crm"}
+
+    def resolve_mount(path, *args, **kwargs):
+        if any(mark in path.name for mark in "*?"):
+            pytest.fail(f"OneLake cannot resolve {path}")
+        return mount_resolutions[path] if path in mount_resolutions else resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_mount)
+    for source_root, input_root in [(canonical, base), (base, canonical)]:
+        source = source_root / "crm" / "daily_rsrs_crm_list_?.csv"
+        config["runtime"]["input_dir"] = str(input_root)
+        entry["path"] = str(source)
+        assert io_utils.read_input_table(config, key)["Code"].tolist() == ["a", "b"]
+        assert mounted_input_path(str(source), source, input_root) == canonical / "CRM" / source.name
 
 
 def test_fabric_event_lifecycle_and_legacy_packages(tmp_path, generated_imports, monkeypatch, capsys):

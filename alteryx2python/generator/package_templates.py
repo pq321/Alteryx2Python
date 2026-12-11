@@ -1120,10 +1120,9 @@ def render_io_utils_py(
                 return raw_path
 
 
-            def _input_mount_root(runtime: dict, path: Path) -> Path | None:
-                path = path.absolute()
-                roots = (Path(runtime[key]).absolute() for key in ("input_dir", "output_dir") if runtime.get(key))
-                return max((root for root in roots if path.is_relative_to(root)), key=lambda root: len(root.parts), default=None)
+            def _input_mount_path(runtime: dict, path: Path) -> tuple[Path, Path | None]:
+                roots = (Path(runtime[key]) for key in ("input_dir", "output_dir") if runtime.get(key))
+                return _mounted_path_bounds(path, roots)
 
 
             def resolve_input_path(config: dict, entry: dict) -> Path:
@@ -1147,8 +1146,10 @@ def render_io_utils_py(
                 runtime = config.get("runtime", {})
                 if runtime.get("fallback_to_input_dir") and not entry.get("_produced_output"):
                     candidate = input_dir / raw.replace(chr(92), "/")
-                    if Path(raw).is_absolute() and (base := _input_mount_root(runtime, candidate)) is not None:
-                        return _casefold_path(candidate, base=base)
+                    if Path(raw).is_absolute():
+                        path, base = _input_mount_path(runtime, candidate)
+                        if base is not None:
+                            return _casefold_path(path, base=base)
                     return _mounted_input_path(raw, candidate, input_dir, runtime.get("input_map"), preserve_live=False)
                 if entry.get("external_path") and not answer:
                     if config.get("runtime", {}).get("override_external_inputs"):
@@ -1210,11 +1211,12 @@ def render_io_utils_py(
     from alteryx2python.tools.dbfileinput import read_csv_text_table, read_excel_table, read_input_files
     from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
     from alteryx2python.tools.table_files import (
-        casefold_path, mounted_input_path, output_file_reference, read_structured_file,
+        casefold_path, mounted_input_path, mounted_path_bounds, output_file_reference, read_structured_file,
         record_completed_file, resolve_input_pattern, validate_wildcard_pattern, write_structured_file,
     )
 
     mounted_path = io_linker.function(mounted_input_path)
+    mount_bounds = io_linker.function(mounted_path_bounds)
     folded_path = io_linker.function(casefold_path)
     resolve_pattern = io_linker.function(resolve_input_pattern)
     validate_pattern = io_linker.function(validate_wildcard_pattern)
@@ -1222,6 +1224,7 @@ def render_io_utils_py(
     record_completed = io_linker.function(record_completed_file)
     sections[-1] = (
         sections[-1].replace("_mounted_input_path(", f"{mounted_path}(")
+        .replace("_mounted_path_bounds(", f"{mount_bounds}(")
         .replace("_casefold_path(", f"{folded_path}(")
         .replace("_output_file_reference(", f"{output_reference}(")
         .replace("_resolve_input_pattern(", f"{resolve_pattern}(")
@@ -1489,7 +1492,9 @@ def render_io_utils_py(
                     raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {entry['saved_biff97_file']})")
                 runtime = config.get("runtime", {})
                 input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
-                mount_root = _input_mount_root(runtime, path) if runtime.get("fallback_to_input_dir") else None
+                mount_root = None
+                if runtime.get("fallback_to_input_dir") and any(char in path.name for char in "*?"):
+                    path, mount_root = _input_mount_path(runtime, path)
                 matched_files = [] if audit is not None else None
                 try:
                     df = __READ_FILES__(

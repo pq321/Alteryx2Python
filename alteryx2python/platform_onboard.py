@@ -12,6 +12,7 @@ import posixpath
 import re
 import shutil
 import tomllib
+from inspect import getsource
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from textwrap import dedent, indent
 from typing import Any
@@ -472,6 +473,16 @@ def build_pure_wheel(package_dir: Path, wheel_dir: Path, *, package_name: str | 
     return _write_wheel(package_dir, wheel_dir, _import_name(package_name or _workflow_name(package_dir)), version)
 
 
+def _normalize_mount_subdir(subdir, storage_root):
+    subdir = subdir.replace("\\", "/")
+    windows_root = PureWindowsPath(storage_root)
+    root = windows_root if windows_root.is_absolute() else PurePosixPath(storage_root)
+    candidate = type(root)(subdir)
+    if root.is_absolute() and candidate.is_relative_to(root):
+        return "/".join(candidate.relative_to(root).parts)
+    return subdir.strip("/").removeprefix("./").removeprefix(f"{root.name}/")
+
+
 def _notebook_cells(
     platform: str, *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
@@ -527,8 +538,19 @@ def _notebook_cells(
                         warnings.warn(f"Multiple replacement wheels for {import_name}: {names}. Set WHEEL_OVERRIDE.")
             elif WHEEL_OVERRIDE and loaded_build == expected_build:
                 override_path = search_dir / WHEEL_OVERRIDE
-                active_file = Path(loaded.__file__)
-                if not active_file.is_relative_to(override_path.absolute()):
+                active_archive = getattr(getattr(loaded, "__loader__", None), "archive", None)
+                active_file = getattr(loaded, "__file__", None)
+                try:
+                    override_path = override_path.resolve(strict=False)
+                    if active_archive is not None:
+                        matches_override = Path(active_archive).resolve(strict=False) == override_path
+                    else:
+                        matches_override = active_file is not None and (
+                            Path(active_file).resolve(strict=False).is_relative_to(override_path)
+                        )
+                except (OSError, RuntimeError):
+                    matches_override = False
+                if not matches_override:
                     warnings.warn(f"{import_name} build {loaded_build} is already loaded. "
                                   "Restart the kernel to select WHEEL_OVERRIDE.")
         ''')
@@ -577,14 +599,14 @@ def _notebook_cells(
         import sys
         import warnings
         from importlib import resources
-        from pathlib import Path
+        from pathlib import Path, PurePosixPath, PureWindowsPath
 
         parameter_defaults = {defaults!r}
 
         def _report_build_mismatch(message, error_type=RuntimeError):
             {"warnings.warn(message, stacklevel=2)" if platform == "fabric" else "raise error_type(message)"}
 
-    ''').lstrip() + bridge + dedent(f'''
+    ''').lstrip() + getsource(_normalize_mount_subdir) + "\n\n" + bridge + dedent(f'''
         import_name = {import_name!r}
         config_filename = {config_filename!r}
         expected_build = {build_digest!r}
@@ -643,9 +665,7 @@ def _notebook_cells(
             runtime_key = f"{{direction}}_dir"
             subdir_name = f"{{direction.upper()}}_SUBDIR"
             subdir_key = f"{{direction}}_subdir"
-            subdir = profile_options[subdir_key].replace("\\\\", "/").strip("/").removeprefix("./")
-            if storage_root.name:
-                subdir = subdir.removeprefix(f"{{storage_root.name}}/")
+            subdir = _normalize_mount_subdir(profile_options[subdir_key], profile_options[{root_key!r}])
             profile_options[subdir_key] = subdir
             directory = str(storage_root / subdir)
             if profile["adapter"] != "local_fs" or root_changed or globals()[subdir_name] != parameter_defaults[subdir_name]:
@@ -756,11 +776,26 @@ def _notebook_cells(
                 })
         output_paths = result.get("outputs", {})
         output_root = Path(runtime["output_dir"])
-        def output_label(path):
-            if path is None:
+        def output_label(output):
+            if output is None:
                 return None
-            path = Path(path)
-            return path.relative_to(output_root).as_posix() if path.is_relative_to(output_root) else "<output>"
+            path = Path(output)
+            relative = path.relative_to(output_root) if path.is_relative_to(output_root) else None
+            if not path.is_absolute():
+                if relative is None:
+                    return "<output>"
+                if isinstance(output, str):
+                    return relative.as_posix() if ".." not in relative.parts else "<output>"
+            try:
+                resolved_root = output_root.resolve(strict=False)
+                resolved_path = path.resolve(strict=False)
+                if resolved_path.is_relative_to(resolved_root):
+                    if relative is not None and ".." not in relative.parts:
+                        return relative.as_posix()
+                    return resolved_path.relative_to(resolved_root).as_posix()
+            except (OSError, RuntimeError):
+                pass
+            return "<output>"
 
         summary = {
             "stages": sum(event.get("kind") == "transform" for event in audit),
@@ -915,9 +950,8 @@ def onboard_package(
             else:
                 entry.pop("logical_parameter_default")
     root = files_root if platform == "fabric" else volume_root
-    root_name = PurePosixPath(root.replace(chr(92), "/")).name
     mount_subdirs = [
-        source_path_key(subdir.replace(chr(92), "/").strip("/").removeprefix("./").removeprefix(root_name + "/"))
+        source_path_key(_normalize_mount_subdir(subdir, root))
         for subdir in (input_subdir, output_subdir)
     ]
     if (mount_subdirs[0] == mount_subdirs[1]

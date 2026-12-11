@@ -106,6 +106,37 @@ def resolve_input_pattern(path):
     return path.resolve()
 
 
+def mounted_path_bounds(candidate, roots):
+    """Match a mount root and keep it in the same spelling as the candidate."""
+    absolute = candidate.absolute()
+    roots = sorted((root.absolute() for root in roots), key=lambda root: len(root.parts), reverse=True)
+    for root in roots:
+        if absolute.is_relative_to(root):
+            return candidate, root
+
+    resolved_roots = []
+    for root in roots:
+        try:
+            resolved_roots.append(root.resolve(strict=False))
+        except (OSError, RuntimeError):
+            continue
+    resolved_roots.sort(key=lambda root: len(root.parts), reverse=True)
+    for root in resolved_roots:
+        if absolute.is_relative_to(root):
+            return candidate, root
+
+    if resolved_roots:
+        validate_wildcard_pattern(candidate)
+        try:
+            parent = candidate.parent.resolve(strict=False)
+        except (OSError, RuntimeError):
+            return candidate, None
+        for root in resolved_roots:
+            if parent.is_relative_to(root):
+                return parent / candidate.name, root
+    return candidate, None
+
+
 def mounted_input_path(path_text: str, source: Path, input_dir: str | Path, input_map=None,
                        *, preserve_live=True) -> Path:
     """Resolve a saved input through its source mapping and portable mount."""
@@ -138,14 +169,14 @@ def mounted_input_path(path_text: str, source: Path, input_dir: str | Path, inpu
             break
         suffix.append(name)
     if preserve_live and absolute and (not windows_path.is_absolute() or os.name == "nt"):
-        live_base = root if source.absolute().is_relative_to(root.absolute()) else None
+        live_path, live_base = mounted_path_bounds(source, (root,))
         if wildcard:
-            live = casefold_path(source, base=live_base)
+            live = casefold_path(live_path, base=live_base)
             if live.parent.is_dir():
                 return live
         else:
             try:
-                live = casefold_path(source, base=live_base)
+                live = casefold_path(live_path, base=live_base)
                 if live.exists():
                     return live
             except OSError:
