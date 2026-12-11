@@ -13,7 +13,7 @@ import re
 import shutil
 import tomllib
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from textwrap import dedent
+from textwrap import dedent, indent
 from typing import Any
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -495,6 +495,8 @@ def _notebook_cells(
         "ADAPTER_OVERRIDE": f'  # Leave empty for {_ADAPTERS[platform]} or use "local_fs" for a local run',
     }
     if platform == "fabric":
+        defaults["WHEEL_OVERRIDE"] = ""
+        comments["WHEEL_OVERRIDE"] = "  # Optional wheel filename in PACKAGE_SEARCH_DIR or absolute wheel path"
         comments["INPUT_SUBDIR"] = "  # Relative to FILES_ROOT. Do not prefix with Files/."
         comments["OUTPUT_SUBDIR"] = (
             "  # Relative to FILES_ROOT. Omit Files/ and use a writable sibling for a read-only Shortcut."
@@ -506,8 +508,30 @@ def _notebook_cells(
     if platform == "fabric":
         instructions = (
             "Attach a default Lakehouse and upload the wheel or package folder to `Files/packages/`, "
-            "or add the wheel to the Fabric Environment. Use the parameters cell to pass values from a Data Pipeline."
+            "or add the wheel to the Fabric Environment. Use WHEEL_OVERRIDE to select a specific uploaded wheel. "
+            "Use the parameters cell to pass values from a Data Pipeline."
         )
+        wheel_selection = dedent('''
+            if loaded is None:
+                if WHEEL_OVERRIDE:
+                    wheel_path = search_dir / WHEEL_OVERRIDE
+                    if not wheel_path.is_file():
+                        raise FileNotFoundError(f"WHEEL_OVERRIDE wheel was not found: {wheel_path}")
+                elif wheel_path is None or not wheel_path.is_file():
+                    replacements = sorted(path for path in search_dir.glob(f"{import_name}-*.whl") if path.is_file())
+                    if len(replacements) == 1:
+                        wheel_path = replacements[0]
+                        warnings.warn(f"Using replacement wheel {wheel_path.name} for {import_name}.")
+                    elif len(replacements) > 1:
+                        names = ", ".join(path.name for path in replacements)
+                        warnings.warn(f"Multiple replacement wheels for {import_name}: {names}. Set WHEEL_OVERRIDE.")
+            elif WHEEL_OVERRIDE and loaded_build == expected_build:
+                override_path = search_dir / WHEEL_OVERRIDE
+                active_file = Path(loaded.__file__)
+                if not active_file.is_relative_to(override_path.absolute()):
+                    warnings.warn(f"{import_name} build {loaded_build} is already loaded. "
+                                  "Restart the kernel to select WHEEL_OVERRIDE.")
+        ''')
         bridge = ""
         exit_code = dedent('''
             try:
@@ -519,6 +543,7 @@ def _notebook_cells(
                     notebookutils.notebook.exit(summary_json)
         ''').lstrip()
     else:
+        wheel_selection = ""
         instructions = (
             "Upload the wheel or package folder to `PACKAGE_SEARCH_DIR` on the Unity Catalog volume, "
             "or add the wheel as a library on the job or compute. Pass job parameters through the notebook widgets."
@@ -550,10 +575,15 @@ def _notebook_cells(
         import importlib.util
         import json
         import sys
+        import warnings
         from importlib import resources
         from pathlib import Path
 
         parameter_defaults = {defaults!r}
+
+        def _report_build_mismatch(message, error_type=RuntimeError):
+            {"warnings.warn(message, stacklevel=2)" if platform == "fabric" else "raise error_type(message)"}
+
     ''').lstrip() + bridge + dedent(f'''
         import_name = {import_name!r}
         config_filename = {config_filename!r}
@@ -562,9 +592,14 @@ def _notebook_cells(
         wheel_filename = {wheel_filename!r}
         search_dir = Path(PACKAGE_SEARCH_DIR)
         loaded = sys.modules.get(import_name)
-        if loaded is not None and expected_build and getattr(loaded, "__deployment_build__", None) != expected_build:
-            raise RuntimeError(f"A different build of {{import_name}} is already loaded. Restart the kernel and rerun the notebook.")
+        loaded_build = getattr(loaded, "__deployment_build__", None)
+        if loaded is not None and expected_build and loaded_build != expected_build:
+            _report_build_mismatch(
+                f"{{import_name}} build {{loaded_build!r}} is already loaded (notebook expects {{expected_build!r}}). "
+                "Restart the kernel to select the replacement wheel."
+            )
         wheel_path = search_dir / wheel_filename if wheel_filename else None
+    ''').lstrip() + wheel_selection + dedent(f'''
         if loaded is None:
             if wheel_path is not None and wheel_path.is_file():
                 sys.path.insert(0, str(wheel_path.resolve()))
@@ -574,8 +609,11 @@ def _notebook_cells(
                 raise ModuleNotFoundError(f"Upload {{import_name}} to {{search_dir}} or install its wheel in the notebook environment")
 
         package_module = importlib.import_module(import_name)
-        if expected_build and getattr(package_module, "__deployment_build__", None) != expected_build:
-            raise RuntimeError(f"Wrong build of {{import_name}}. Upload this deployment's package, then restart the kernel.")
+        loaded_build = getattr(package_module, "__deployment_build__", None)
+        if loaded is None and expected_build and loaded_build != expected_build:
+            _report_build_mismatch(
+                f"Loaded {{import_name}} build {{loaded_build!r}} (notebook expects {{expected_build!r}})."
+            )
         run_pipeline = package_module.run_pipeline
 
         package_files = resources.files(import_name)
@@ -584,8 +622,12 @@ def _notebook_cells(
         config_bytes = config_path.read_bytes()
         config_digest = hashlib.sha256(config_bytes).hexdigest()
         config = json.loads(config_bytes.decode("utf-8-sig"))
-        if expected_build and config.get("build_digest") != expected_build:
-            raise ValueError(f"Config build does not match {{import_name}}. Start from this deployment's {{config_filename}}.")
+        config_build = config.get("build_digest")
+        if expected_build and config_build != expected_build:
+            _report_build_mismatch(
+                f"Config build {{config_build!r}} does not match {{import_name}} notebook build {{expected_build!r}}. "
+                f"Check {{config_filename}} and its parameters.", ValueError,
+            )
         profile = config.setdefault("profile", {{}})
         profile["adapter"] = ADAPTER_OVERRIDE or profile.get("adapter", {_ADAPTERS[platform]!r})
         profile_options = profile.setdefault("options", {{}})
@@ -629,13 +671,65 @@ def _notebook_cells(
             parameters = package_cli.validate_parameters(parameters, defaults=declared)
         config["parameters"] = parameters
     ''').lstrip()
+    if platform == "fabric":
+        lifecycle = dedent('''
+            hooks = run_config.get("events", {}).get("hooks", [])
+            if hooks:
+                import logging
+
+                io_name = import_name + ".io_utils"
+                io_utils = importlib.import_module(io_name) if importlib.util.find_spec(io_name) else None
+                lifecycle = getattr(io_utils, "workflow_lifecycle", None)
+                supports_events = callable(lifecycle) and getattr(io_utils, "NON_BLOCKING_WORKFLOW_EVENTS", False)
+                configure_log = getattr(io_utils, "configure_workflow_logging", None)
+                runnable_hooks = []
+                for hook in hooks:
+                    if not supports_events or (hook.get("kind") == "logging" and not callable(configure_log)):
+                        message = (f"Skipping workflow event {hook.get('id')} ({hook.get('when')}). "
+                                   "This package does not support running this hook safely on Fabric. "
+                                   "Regenerate the package to enable the hook.")
+                        print(message, file=sys.stderr)
+                        warnings.warn(message, RuntimeWarning)
+                    else:
+                        runnable_hooks.append(hook)
+                run_config = {
+                    **run_config,
+                    "events": {**run_config["events"], "hooks": runnable_hooks},
+                    "runtime": {**run_config["runtime"], "non_blocking_events": True},
+                }
+                if runnable_hooks:
+                    logger_levels = {io_name + ".events": logging.WARNING}
+                    if any(hook.get("kind") == "logging" for hook in runnable_hooks):
+                        logger_levels["workflow.audit"] = logging.INFO
+                    handler = logging.StreamHandler()
+                    reference_files.callback(handler.close)
+                    for name, level in logger_levels.items():
+                        logger = logging.getLogger(name)
+                        reference_files.callback(setattr, logger, "handlers", logger.handlers)
+                        reference_files.callback(setattr, logger, "propagate", logger.propagate)
+                        reference_files.callback(logger.setLevel, logger.level)
+                        logger.handlers = [handler]
+                        logger.propagate = False
+                        logger.setLevel(level)
+                    emitted = reference_files.enter_context(lifecycle(run_config))
+                    if emitted is not None:
+                        lifecycle_warnings = emitted
+        ''')
+    else:
+        lifecycle = dedent('''
+            if run_config.get("events", {}).get("hooks"):
+                workflow_lifecycle = importlib.import_module(import_name + ".io_utils").workflow_lifecycle
+                emitted = reference_files.enter_context(workflow_lifecycle(run_config))
+                if emitted is not None:
+                    lifecycle_warnings = emitted
+        ''')
     execute = dedent('''
         # Execute and audit
         from contextlib import ExitStack
         import warnings
 
         lifecycle_warnings = ()
-        with ExitStack() as reference_files, warnings.catch_warnings(record=True) as captured:
+        with warnings.catch_warnings(record=True) as captured, ExitStack() as reference_files:
             warnings.simplefilter("always", RuntimeWarning)
             run_config = config
             references = config.get("references", {})
@@ -648,9 +742,7 @@ def _notebook_cells(
                         path = reference_files.enter_context(resources.as_file(package_files.joinpath(*path.parts)))
                     local_references[key] = {**entry, "path": str(path)}
                 run_config = {**config, "references": local_references}
-            if run_config.get("events", {}).get("hooks"):
-                workflow_lifecycle = importlib.import_module(import_name + ".io_utils").workflow_lifecycle
-                lifecycle_warnings = reference_files.enter_context(workflow_lifecycle(run_config)) or ()
+        __LIFECYCLE__
             result = run_pipeline(run_config)
 
         audit = result.get("audit", [])
@@ -673,9 +765,10 @@ def _notebook_cells(
         summary = {
             "stages": sum(event.get("kind") == "transform" for event in audit),
             "outputs": {key: output_label(path) for key, path in output_paths.items()},
-            "build_digest": expected_build,
+            "build_digest": loaded_build,
+            "expected_build_digest": expected_build,
             "config": {"filename": config_filename, "source": "explicit" if CONFIG_PATH else "package",
-                       "sha256": config_digest},
+                       "build_digest": config_build, "sha256": config_digest},
             "io": io,
             "matched": {key: sum(item["matched"] for events in entries.values() for item in events)
                         for key, entries in io.items()},
@@ -684,7 +777,7 @@ def _notebook_cells(
         }
         summary_json = json.dumps(summary, default=str)
         print(summary_json)
-    ''').lstrip() + "\n" + exit_code
+    ''').lstrip().replace("__LIFECYCLE__", indent(lifecycle.strip(), "    ")) + "\n" + exit_code
     return overview, parameters, load, execute
 
 
@@ -802,6 +895,18 @@ def onboard_package(
             entry["logical_parameter_default"] = parameters[entry["parameter"]]
     required_inputs, directories = _mount_inputs(config)
     path_warnings = _clean_platform_paths(config, platform)
+    hooks = config.get("events", {}).get("hooks", [])
+    if hooks:
+        config.setdefault("runtime", {})["non_blocking_events"] = True
+    for hook in hooks:
+        program = str(hook.get("program", ""))
+        if hook.get("kind", "command") == "command" and PureWindowsPath(program).suffix.lower() in {
+            ".bat", ".cmd", ".exe", ".ps1", ".vbs",
+        }:
+            path_warnings.append(
+                f"Workflow event {hook.get('id')} ({hook.get('when')}) uses a Windows-only command: {program}. "
+                "The hook may be skipped or fail on this platform."
+            )
     for entry in logical_outputs:
         if "logical_parameter_default" in entry:
             mounted_answer = parameters[entry["parameter"]]

@@ -2,7 +2,6 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-from types import ModuleType
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -276,7 +275,7 @@ def test_same_basename_directory_and_dynamic_input(tmp_path):
     }
 
 
-def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch):
+def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch, capsys):
     package = tmp_path / "minimal"
     package.mkdir()
     (package / "pipeline.py").write_text("def transform(*args): pass\n", encoding="utf-8")
@@ -300,25 +299,47 @@ def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch):
     report = onboard_package(package, bundle, platform="fabric", case_config=case_config)
     assert report["parameters"] == {"amount": "3", "as_of": "app", "as_of_2": "", "upload": ""}
     notebook = json.loads((bundle / report["notebook"]).read_text(encoding="utf-8"))
+    replacement_root = tmp_path / "replacement"
+    replacement = onboard_package(package, replacement_root, platform="fabric", input_subdir="new",
+                                  case_config=case_config)
+    wheel = replacement_root / replacement["wheel"]
+    assert wheel.name != Path(report["wheel"]).name
+    config_path = tmp_path / "config.yaml"
+    config = json.loads((bundle / report["config"]).read_text(encoding="utf-8"))
+    config_path.write_text(json.dumps({**config, "build_digest": "custom-config-build"}), encoding="utf-8")
     namespace = {}
     exec(notebook["cells"][1]["source"], namespace)
     monkeypatch.setattr(sys, "path", list(sys.path))
     name = report["import_name"]
-    with monkeypatch.context() as stale:
-        stale.setitem(sys.modules, name, ModuleType(name))
-        with pytest.raises(RuntimeError, match="Restart the kernel"):
-            exec(notebook["cells"][2]["source"], namespace)
-    namespace.update(PACKAGE_SEARCH_DIR=str((bundle / report["wheel"]).parent), RUN_PARAMS_JSON='{"extra": 1}')
+    namespace.update(PACKAGE_SEARCH_DIR=str(wheel.parent), CONFIG_PATH=str(config_path), FILES_ROOT=str(tmp_path),
+                     RUN_PARAMS_JSON='{"amount":"7"}', AS_OF="2026-12-01T09:00:00")
     try:
-        with pytest.raises(ValueError, match="Unknown RUN_PARAMS_JSON.*extra"):
+        with pytest.warns(UserWarning) as reported:
             exec(notebook["cells"][2]["source"], namespace)
-        namespace.update(RUN_PARAMS_JSON='{"amount":"7"}', AS_OF="2026-12-01T09:00:00")
-        exec(notebook["cells"][2]["source"], namespace)
+        messages = [str(warning.message) for warning in reported]
+        assert any(f"Using replacement wheel {wheel.name}" in message for message in messages)
+        assert any(f"Loaded {name} build '{replacement['build_digest']}'" in message for message in messages)
+        assert any("Config build 'custom-config-build'" in message for message in messages)
+        exec(notebook["cells"][3]["source"], namespace)
+        summary = json.loads(capsys.readouterr().out)
+        assert summary["build_digest"] == replacement["build_digest"]
+        assert summary["expected_build_digest"] == report["build_digest"]
+        assert summary["config"]["build_digest"] == "custom-config-build"
         assert namespace["config"]["parameters"] == {
             "amount": 7, "as_of": "app", "as_of_2": namespace["AS_OF"], "upload": "",
         }
         assert namespace["runtime"]["as_of"] == namespace["AS_OF"]
+        namespace.update(RUN_PARAMS_JSON='{"extra": 1}', CONFIG_PATH="")
+        with pytest.warns(UserWarning) as reported, pytest.raises(ValueError, match="Unknown RUN_PARAMS_JSON.*extra"):
+            exec(notebook["cells"][2]["source"], namespace)
+        assert any(replacement["build_digest"] in str(w.message) and "Restart the kernel" in str(w.message)
+                   for w in reported)
     finally:
         for module in tuple(sys.modules):
             if module == name or module.startswith(name + "."):
                 sys.modules.pop(module)
+    (bundle / "deployment.json").write_text(json.dumps({**report, "wheel": str(wheel)}), encoding="utf-8")
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    with pytest.raises(RuntimeError, match="Fabric deployment build mismatch"):
+        verify_fabric_deployment(bundle, inputs)

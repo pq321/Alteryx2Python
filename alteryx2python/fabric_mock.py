@@ -222,6 +222,14 @@ for cell in cells:
         namespace.update(request["parameters"])
     if cell["id"] == "load":
         module = sys.modules[namespace["import_name"]]
+        builds = {
+            "deployment": request["build_digest"],
+            "notebook": namespace["expected_build"],
+            "package": getattr(module, "__deployment_build__", None),
+            "config": namespace["config"].get("build_digest"),
+        }
+        if not builds["deployment"] or any(build != builds["deployment"] for build in builds.values()):
+            raise RuntimeError(f"Fabric deployment build mismatch: {builds}")
         if not Path(module.__file__).parents[1].samefile(request["wheel"]):
             raise RuntimeError("Fabric loaded a package outside the deployment wheel")
         if namespace["config"]["profile"]["adapter"] != "fabric_onelake":
@@ -379,6 +387,7 @@ def verify_fabric_deployment(
         request = fabric / "request.json"
         _write_json(request, {
             "notebook": str(deployment / report["notebook"]), "wheel": str(wheel), "original_input": str(input_dir),
+            "build_digest": report["build_digest"],
             "parameters": {
                 "FILES_ROOT": str(fabric), "INPUT_SUBDIR": "input", "OUTPUT_SUBDIR": "output",
                 "PACKAGE_SEARCH_DIR": str(wheel.parent), "ADAPTER_OVERRIDE": "", "AS_OF": as_of,

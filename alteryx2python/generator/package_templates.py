@@ -1020,7 +1020,7 @@ def render_io_utils_py(
     ]
     if needs_events:
         imports.append("from contextlib import contextmanager")
-        imports.append("import warnings")
+        imports.extend(["import logging", "import warnings"])
     if needs_commands or any(e.get("kind") == "command" for e in spec.events):
         imports.extend(["import shlex", "import subprocess"])
     if any(e.get("kind") == "logging" for e in spec.events):
@@ -1028,7 +1028,6 @@ def render_io_utils_py(
             "import csv",
             "from datetime import datetime, timezone",
             "import io",
-            "import logging",
             "import socket",
             "from uuid import uuid4",
         ])
@@ -1121,6 +1120,12 @@ def render_io_utils_py(
                 return raw_path
 
 
+            def _input_mount_root(runtime: dict, path: Path) -> Path | None:
+                path = path.absolute()
+                roots = (Path(runtime[key]).absolute() for key in ("input_dir", "output_dir") if runtime.get(key))
+                return max((root for root in roots if path.is_relative_to(root)), key=lambda root: len(root.parts), default=None)
+
+
             def resolve_input_path(config: dict, entry: dict) -> Path:
                 if producer := entry.get("generated_from_output"):
                     return resolve_output_path(config, config["outputs"][producer])
@@ -1137,26 +1142,25 @@ def render_io_utils_py(
                 if param_key and expected_suffix and not allowed_renamed_excel and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Input file parameter {param_key!r} must have {expected_suffix} extension")
                 raw = _expand_path_tokens(raw)
+                windows_path = PureWindowsPath(raw)
+                _validate_wildcard_pattern(windows_path)
                 runtime = config.get("runtime", {})
                 if runtime.get("fallback_to_input_dir") and not entry.get("_produced_output"):
                     candidate = input_dir / raw.replace(chr(92), "/")
-                    if Path(raw).is_absolute() and any(
-                        candidate.is_relative_to(Path(runtime[key])) for key in ("input_dir", "output_dir")
-                        if runtime.get(key)
-                    ):
-                        return _casefold_path(candidate)
+                    if Path(raw).is_absolute() and (base := _input_mount_root(runtime, candidate)) is not None:
+                        return _casefold_path(candidate, base=base)
                     return _mounted_input_path(raw, candidate, input_dir, runtime.get("input_map"), preserve_live=False)
                 if entry.get("external_path") and not answer:
                     if config.get("runtime", {}).get("override_external_inputs"):
-                        return (input_dir / PureWindowsPath(raw).name).resolve()
+                        return _resolve_input_pattern(input_dir / windows_path.name)
                     return Path(raw)
                 candidate = Path(raw)
                 if candidate.is_absolute():
-                    return candidate.resolve()
+                    return _resolve_input_pattern(candidate)
                 rooted = input_dir / candidate
-                if param_key and not rooted.exists() and candidate.is_file():
+                if param_key and not any(char in candidate.name for char in "*?") and not rooted.exists() and candidate.is_file():
                     return candidate.resolve()
-                return rooted.resolve()
+                return _resolve_input_pattern(rooted)
 
 
             def resolve_output_path(config: dict, entry: dict) -> Path:
@@ -1207,15 +1211,22 @@ def render_io_utils_py(
     from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
     from alteryx2python.tools.table_files import (
         casefold_path, mounted_input_path, output_file_reference, read_structured_file,
-        record_completed_file, write_structured_file,
+        record_completed_file, resolve_input_pattern, validate_wildcard_pattern, write_structured_file,
     )
 
     mounted_path = io_linker.function(mounted_input_path)
     folded_path = io_linker.function(casefold_path)
+    resolve_pattern = io_linker.function(resolve_input_pattern)
+    validate_pattern = io_linker.function(validate_wildcard_pattern)
     output_reference = io_linker.function(output_file_reference)
     record_completed = io_linker.function(record_completed_file)
-    sections[-1] = sections[-1].replace("_mounted_input_path(", f"{mounted_path}(").replace(
-        "_casefold_path(", f"{folded_path}(").replace("_output_file_reference(", f"{output_reference}(")
+    sections[-1] = (
+        sections[-1].replace("_mounted_input_path(", f"{mounted_path}(")
+        .replace("_casefold_path(", f"{folded_path}(")
+        .replace("_output_file_reference(", f"{output_reference}(")
+        .replace("_resolve_input_pattern(", f"{resolve_pattern}(")
+        .replace("_validate_wildcard_pattern(", f"{validate_pattern}(")
+    )
 
     from alteryx2python.tools.bloboutput import blob_output_destination, write_blob_rows
     from alteryx2python.yxdb_writer import _amp_record, write_yxdb_table
@@ -1476,7 +1487,9 @@ def render_io_utils_py(
                 path = resolve_input_path(config, entry)
                 if entry.get("saved_biff97_file") and not any(char in path.name for char in "*?") and not path.exists():
                     raise FileNotFoundError(f"Excel conversion replacement is missing: {path} (saved source: {entry['saved_biff97_file']})")
-                input_dir = Path(config.get("runtime", {}).get("input_dir") or PACKAGE_DIR)
+                runtime = config.get("runtime", {})
+                input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
+                mount_root = _input_mount_root(runtime, path) if runtime.get("fallback_to_input_dir") else None
                 matched_files = [] if audit is not None else None
                 try:
                     df = __READ_FILES__(
@@ -1485,12 +1498,13 @@ def render_io_utils_py(
                         recursive=entry.get("search_subdirs", False),
                         directory_order=entry.get("directory_order", False),
                         matched_files=matched_files,
+                        mount_root=mount_root,
                     )
                 except FileNotFoundError as exc:
                     relative = Path(entry["path"])
                     if (not relative.anchor and len(relative.parts) > 1
                             and Path(relative.parts[0]) == Path(input_dir.name)
-                            and path == (input_dir / relative).resolve()):
+                            and path == __RESOLVE_INPUT_PATTERN__(input_dir / relative)):
                         raise FileNotFoundError(
                             f"{exc}. Pass {str(input_dir.parent)!r} as --input-dir "
                             f"or update the path for {key!r} in config.toml."
@@ -1505,6 +1519,7 @@ def render_io_utils_py(
             '''
             ).strip().replace("__READ_DISPATCH__", read_dispatch)
             .replace("__READ_FILES__", read_files)
+            .replace("__RESOLVE_INPUT_PATTERN__", resolve_pattern)
             .replace("__SELECT_EXCEL_RUNTIME__", textwrap.indent(textwrap.dedent(f"""
                 if entry.get("format") == "excel":
                     answer = config.get("parameters", {{}}).get(entry.get("parameter"))
@@ -1908,6 +1923,9 @@ def render_io_utils_py(
         sections.append(
             textwrap.dedent(
                 f'''
+                NON_BLOCKING_WORKFLOW_EVENTS = True
+
+
                 def _run_event_hooks(config: dict, phase: str, captured_warnings, error: BaseException | None = None, run_meta=None) -> None:
                     hooks = config.get("events", {{}}).get("hooks", [])
                     if not hooks:
@@ -1932,50 +1950,57 @@ def render_io_utils_py(
                     for hook in hooks:
                         if hook.get("when") not in active_timings:
                             continue
-                        kind = hook.get("kind", "command")
-                        if kind == "logging":
-                            {"_emit_workflow_log(run_meta, hook.get('workflow_name', 'workflow'), str(hook['id']), input_dir, warning_count, int(error is not None), error)" if has_log_ev else "pass"}
-                        elif kind in {{"email_draft", "email_smtp"}}:
-                            atts = []
-                            for spec_att in hook.get("attachments", []):
-                                if str(spec_att).startswith("output:"):
-                                    atts.append(output_dir / str(spec_att)[7:])
-                                else:
-                                    atts.append(input_dir / fmt_str(str(spec_att)))
-                            dest = (output_dir / hook["draft_filename"]) if kind == "email_draft" and hook.get("draft_filename") else None
-                            _deliver_email_message(
-                                fmt_str(hook.get("sender", "")),
-                                fmt_str(hook.get("recipient", "")),
-                                fmt_str(hook.get("subject", "")),
-                                fmt_str(hook.get("body", "")),
-                                atts,
-                                dest,
-                                is_html=False,
-                                host=fmt_str(hook.get("host", "")),
-                                port=fmt_str(str(hook.get("port", ""))),
-                                security=fmt_str(hook.get("security", "")),
-                                authentication=bool(hook.get("authentication", False)),
-                                username=fmt_str(hook.get("username", "")),
-                                workflow_name=hook.get("workflow_name", "workflow"),
-                                working_dir=runtime.get("event_working_dir") or input_dir,
-                                warnings=[item.message for item in captured_warnings],
-                                error=error,
-                            )
-                        else:
-                            prog = fmt_str(str(hook.get("program", "")))
-                            if not Path(prog).is_absolute() and (input_dir / prog).is_file():
-                                prog = str((input_dir / prog).resolve())
-                            work_dir_raw = fmt_str(str(hook.get("working_dir", "")))
-                            ev_dir = Path(runtime["event_working_dir"]) if runtime.get("event_working_dir") else (
-                                (input_dir / work_dir_raw) if work_dir_raw else input_dir
-                            )
-                            run_allowlisted_command(
-                                prog,
-                                fmt_str(str(hook.get("arguments", ""))),
-                                ev_dir,
-                                runtime.get("allowed_commands", ()),
-                                int(hook.get("timeout", 30)),
-                            )
+                        try:
+                            kind = hook.get("kind", "command")
+                            if kind == "logging":
+                                {"_emit_workflow_log(run_meta, hook.get('workflow_name', 'workflow'), str(hook['id']), input_dir, warning_count, int(error is not None), error)" if has_log_ev else "pass"}
+                            elif kind in {{"email_draft", "email_smtp"}}:
+                                atts = []
+                                for spec_att in hook.get("attachments", []):
+                                    if str(spec_att).startswith("output:"):
+                                        atts.append(output_dir / str(spec_att)[7:])
+                                    else:
+                                        atts.append(input_dir / fmt_str(str(spec_att)))
+                                dest = (output_dir / hook["draft_filename"]) if kind == "email_draft" and hook.get("draft_filename") else None
+                                _deliver_email_message(
+                                    fmt_str(hook.get("sender", "")),
+                                    fmt_str(hook.get("recipient", "")),
+                                    fmt_str(hook.get("subject", "")),
+                                    fmt_str(hook.get("body", "")),
+                                    atts,
+                                    dest,
+                                    is_html=False,
+                                    host=fmt_str(hook.get("host", "")),
+                                    port=fmt_str(str(hook.get("port", ""))),
+                                    security=fmt_str(hook.get("security", "")),
+                                    authentication=bool(hook.get("authentication", False)),
+                                    username=fmt_str(hook.get("username", "")),
+                                    workflow_name=hook.get("workflow_name", "workflow"),
+                                    working_dir=runtime.get("event_working_dir") or input_dir,
+                                    warnings=[item.message for item in captured_warnings],
+                                    error=error,
+                                )
+                            else:
+                                prog = fmt_str(str(hook.get("program", "")))
+                                if not Path(prog).is_absolute() and (input_dir / prog).is_file():
+                                    prog = str((input_dir / prog).resolve())
+                                work_dir_raw = fmt_str(str(hook.get("working_dir", "")))
+                                ev_dir = Path(runtime["event_working_dir"]) if runtime.get("event_working_dir") else (
+                                    (input_dir / work_dir_raw) if work_dir_raw else input_dir
+                                )
+                                run_allowlisted_command(
+                                    prog,
+                                    fmt_str(str(hook.get("arguments", ""))),
+                                    ev_dir,
+                                    runtime.get("allowed_commands", ()),
+                                    int(hook.get("timeout", 30)),
+                                )
+                        except Exception as hook_error:
+                            if not runtime.get("non_blocking_events", False):
+                                raise
+                            message = f"Workflow event {{hook.get('id')}} ({{hook.get('when')}}) failed: {{hook_error}}"
+                            logging.getLogger(__name__ + ".events").warning(message)
+                            warnings.warn(message, RuntimeWarning)
 
 
                 @contextmanager
@@ -1984,10 +2009,15 @@ def render_io_utils_py(
                     with warnings.catch_warnings(record=True) as captured_warnings:
                         warnings.simplefilter("always", RuntimeWarning)
                         try:
-                            _run_event_hooks(config, "before", (), None, run_meta)
+                            _run_event_hooks(config, "before", captured_warnings, None, run_meta)
                             yield captured_warnings
                         except Exception as exc:
-                            _run_event_hooks(config, "failure", captured_warnings, exc, run_meta)
+                            try:
+                                _run_event_hooks(config, "failure", captured_warnings, exc, run_meta)
+                            except BaseException as hook_error:
+                                logging.getLogger(__name__ + ".events").warning(
+                                    "Failure workflow event dispatch failed: %s", hook_error
+                                )
                             raise
                         else:
                             _run_event_hooks(config, "success", captured_warnings, None, run_meta)

@@ -1,6 +1,7 @@
 """Parse preserved workflow events; unknown enabled events fail explicitly."""
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
 from xml.etree import ElementTree as ET
 
 
@@ -118,12 +119,20 @@ def workflow_events(source_xml):
     return result
 
 
-def bind_logging_events(events, ids):
-    """Replace selected After Run commands, using their original XML indices."""
+def bind_logging_events(events, ids, *, migrate_known_script=False):
+    """Replace selected post-run commands without changing their timing."""
     selected = set(map(str, ids))
-    eligible = {event["id"] for event in events if "program" in event and event["when"] == "after"}
+    eligible = {event["id"] for event in events if "program" in event and event["when"] != "before"}
     if selected - eligible:
-        raise ValueError(f"Logging event IDs must identify enabled After Run command events: {', '.join(sorted(selected - eligible))}")
+        raise ValueError(
+            "Logging event IDs must identify enabled After Run command events (including conditional timings): "
+            + ", ".join(sorted(selected - eligible))
+        )
+    if migrate_known_script:
+        selected.update(
+            event["id"] for event in events if event["id"] in eligible
+            and PureWindowsPath(event["program"]).name.casefold() == "alteryxlogtest.bat"
+        )
     return [
         {"id": event["id"], "when": event["when"], "kind": "logging"}
         if event["id"] in selected else event

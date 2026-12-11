@@ -699,8 +699,8 @@ def input_file_options(config):
 
 
 def read_input_files(path, reader, *, name_mode="none", recursive=False, directory_order=False,
-                     matched_files=None, **read_options):
-    files = wildcard_files(path, recursive, directory_order=directory_order)
+                     matched_files=None, mount_root=None, **read_options):
+    files = wildcard_files(path, recursive, directory_order=directory_order, base=mount_root)
     frames = [
         add_input_filename(reader(file, **read_options), file, name_mode)
         for file in files

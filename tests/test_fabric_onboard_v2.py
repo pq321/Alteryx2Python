@@ -3,8 +3,11 @@
 import csv
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
+import traceback
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pandas as pd
@@ -15,8 +18,11 @@ from alteryx2python.cli import main
 from alteryx2python.generator.package_compiler import ModularPackageGenerator
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.platform_onboard import onboard_package
+from alteryx2python.runtime import executor
+from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.blobinput import read_blob_rows
 from alteryx2python.tools.dynamicinput import read_file_list
+from alteryx2python.tools.table_files import mounted_input_path, wildcard_files
 from alteryx2python.workflow_generator import WorkflowBuilder
 from alteryx2python.yxdb_file import read_yxdb_records
 
@@ -243,6 +249,144 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
     assert options["output_subdir"] == "EUC-42028-output"
     assert Path(config["runtime"]["input_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028/input"
     assert Path(config["runtime"]["output_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028-output"
+
+
+def test_mounted_wildcard_uses_only_concrete_paths(tmp_path, monkeypatch, generated_imports):
+    pattern = "daily_rsrs_crm_list*.csv"
+    builder = WorkflowBuilder()
+    builder.connect(_csv_input(builder, pattern), builder.add_csv_output("result.csv"))
+    package = _compile(tmp_path, builder, "v2_mounted_wildcard")
+    io_utils = importlib.import_module(package.name + ".io_utils")
+    config = _read_json(package / "config.yaml")
+    key, entry = next(iter(config["inputs"].items()))
+
+    base = tmp_path / "lakehouse" / "default" / "Files" / "inputs"
+    actual = base / "CRM"
+    actual.mkdir(parents=True)
+    (base / base.name).mkdir()
+    for path, value in [(base / "daily_rsrs_crm_list_decoy.csv", "decoy"),
+                        (actual / "DAILY_RSRS_CRM_LIST_B.CSV", "b"),
+                        (actual / "daily_rsrs_crm_list_a.csv", "a")]:
+        path.write_text(f"Code\n{value}\n", encoding="utf-8")
+    config["runtime"] = {
+        "input_dir": str(base), "fallback_to_input_dir": True, "input_map": {"directories": {".": "crm"}},
+    }
+
+    def reject_wildcards(probe):
+        def guarded(path, *args, **kwargs):
+            if not isinstance(path, int) and any(mark in os.fsdecode(path) for mark in "*?"):
+                raise PermissionError(f"OneLake cannot probe {path}")
+            return probe(path, *args, **kwargs)
+        return guarded
+
+    iterdir = Path.iterdir
+
+    def reject_ancestors(path):
+        if path.absolute() in base.parents:
+            raise PermissionError(f"OneLake cannot list {path}")
+        return iterdir(path)
+
+    monkeypatch.setattr(os, "stat", reject_wildcards(os.stat))
+    monkeypatch.setattr(os, "lstat", reject_wildcards(os.lstat))
+    monkeypatch.setattr(Path, "iterdir", reject_ancestors)
+    pattern_path = mounted_input_path(pattern, base / pattern, base, config["runtime"]["input_map"])
+    assert pattern_path == actual / pattern
+    assert [file.name for file in wildcard_files(pattern_path, base=base)] == [
+        "daily_rsrs_crm_list_a.csv", "DAILY_RSRS_CRM_LIST_B.CSV",
+    ]
+    assert io_utils.read_input_table(config, key)["Code"].tolist() == ["a", "b"]
+    entry["path"] = (base / "crm" / "daily_rsrs_crm_list_?.csv").as_posix()
+    assert io_utils.read_input_table(config, key)["Code"].tolist() == ["a", "b"]
+    config["runtime"]["input_map"] = {}
+    entry["path"] = f"{base.name}/missing*.csv"
+    with pytest.raises(FileNotFoundError, match="as --input-dir"):
+        io_utils.read_input_table(config, key)
+    entry["path"] = "crm*/" + pattern
+    with pytest.raises(ValueError, match="Wildcards must be in the input filename"):
+        io_utils.read_input_table(config, key)
+    with pytest.raises(ValueError, match="Wildcards must be in the input filename"):
+        mounted_input_path(str(base / entry["path"]), base / entry["path"], base)
+
+
+def test_fabric_event_lifecycle_and_legacy_packages(tmp_path, generated_imports, monkeypatch, capsys):
+    builder = WorkflowBuilder()
+    builder.connect(builder.add_text_input(["Code"], [["run"]]), builder.add_csv_output("result.csv"))
+    root = ET.fromstring(builder.render())
+    events = ET.SubElement(root.find("Properties"), "Events")
+    for timing, program in [
+        ("AfterRun", r"_externals\1\AlteryxLogOther.bat"),
+        ("AfterRun", r"_externals\1\ALTERYXLOGTEST.BAT"),
+        ("AfterErrorsWarnings", "explicitly_selected.cmd"),
+    ]:
+        ET.SubElement(events, "Event", When=timing, Command=program)
+    workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), tmp_path / "events.yxmd")
+    artifact = ModularPackageGenerator().generate(workflow, log_event_ids=("2",))
+    package = tmp_path / "source_package"
+    artifact.write(package)
+    assert [(hook["kind"], hook["when"]) for hook in artifact.config_spec.events] == [
+        ("command", "after"), ("logging", "after"), ("logging", "failure_or_warnings"),
+    ]
+
+    for legacy in (False, True):
+        if legacy:
+            io_file = package / "io_utils.py"
+            source = io_file.read_text(encoding="utf-8").replace("NON_BLOCKING_WORKFLOW_EVENTS = True", "")
+            io_file.write_text(
+                source + '\ndef workflow_lifecycle(config):\n    raise AssertionError("Legacy hook ran")\n',
+                encoding="utf-8",
+            )
+        bundle = tmp_path / f"bundle_{legacy}"
+        report = onboard_package(
+            package, bundle, platform="fabric", package_name=f"v2_events_{legacy}",
+            files_root=str(tmp_path), input_subdir="input", output_subdir=f"output_{legacy}",
+        )
+        assert any("Windows-only command" in warning and "AlteryxLogOther.bat" in warning
+                   for warning in report["path_warnings"])
+        assert "Workflow event 0" in (bundle / report["required_inputs_doc"]).read_text(encoding="utf-8")
+        config = _read_json(bundle / report["config"])
+        assert config["runtime"]["non_blocking_events"] is True
+        notebook = _read_json(bundle / report["notebook"])
+        namespace = {}
+        exec(notebook["cells"][1]["source"], namespace)
+        namespace["PACKAGE_SEARCH_DIR"] = str((bundle / report["wheel"]).parent)
+        exec(notebook["cells"][2]["source"], namespace)
+        exec(notebook["cells"][3]["source"], namespace)
+        output = capsys.readouterr()
+        assert "run" in (tmp_path / f"output_{legacy}" / "result.csv").read_text(encoding="utf-8")
+        if legacy:
+            assert json.loads(output.out)["warnings"] == 3
+            assert "Skipping workflow event 0 (after)" in output.err
+            assert "Skipping workflow event 1 (after)" in output.err
+            assert "Skipping workflow event 2 (failure_or_warnings)" in output.err
+        else:
+            assert json.loads(output.out)["warnings"] == 1
+            assert "Workflow event 0 (after) failed: Command is not in allowed_commands" in output.err
+            assert '"event_id": "1"' in output.err
+            generated_io = importlib.import_module(report["import_name"] + ".io_utils")
+
+    def assert_primary(run):
+        primary = RuntimeError("primary pipeline failure")
+
+        def raise_primary(*args, **kwargs):
+            raise primary
+
+        with pytest.raises(RuntimeError) as raised:
+            run(raise_primary)
+        assert raised.value is primary
+        assert traceback.extract_tb(raised.tb)[-1].name == "raise_primary"
+
+    strict_config = {"events": {"hooks": artifact.config_spec.events}, "runtime": {"input_dir": str(tmp_path)}}
+
+    def generated(run):
+        with generated_io.workflow_lifecycle(strict_config):
+            run()
+
+    def native(run):
+        monkeypatch.setattr(executor, "_run_workflow_graph", run)
+        executor.run_workflow_graph(workflow, WorkflowContext())
+
+    assert_primary(generated)
+    assert_primary(native)
 
 
 def test_compiled_mounted_fabric_reads_windows_paths_from_textinput(tmp_path, generated_imports):

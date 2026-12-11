@@ -59,20 +59,35 @@ def output_file_reference(entry, parameters, *, logical=False):
 
 def casefold_entries(directory, pattern="*"):
     matches = {}
-    if directory.is_dir():
-        for item in directory.iterdir():
-            name = item.name.casefold()
-            if fnmatchcase(name, pattern.casefold()):
-                if name in matches:
-                    raise RuntimeError(f"Ambiguous filename casing in {directory}: {matches[name].name!r}, {item.name!r}")
-                matches[name] = item
+    try:
+        entries = list(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    for item in entries:
+        name = item.name.casefold()
+        if fnmatchcase(name, pattern.casefold()):
+            if name in matches:
+                raise RuntimeError(f"Ambiguous filename casing in {directory}: {matches[name].name!r}, {item.name!r}")
+            matches[name] = item
     return [matches[name] for name in sorted(matches)]
 
 
-def casefold_path(path):
+def casefold_path(path, *, base=None):
+    """Resolve casing below a known root when the path comes from a mount."""
     path = Path(path)
-    candidate = Path(path.anchor)
-    for part in path.parts[bool(path.anchor):]:
+    validate_wildcard_pattern(path)
+    wildcard = any(char in path.name for char in "*?")
+    concrete = path.parent if wildcard else path
+    if base is None:
+        candidate = Path(concrete.anchor)
+        parts = concrete.parts[bool(concrete.anchor):]
+    else:
+        candidate = Path(base).absolute()
+        relative = concrete.absolute().relative_to(candidate)
+        if ".." in relative.parts:
+            relative = Path(os.path.abspath(concrete)).relative_to(candidate)
+        parts = relative.parts
+    for part in parts:
         if part == "..":
             candidate /= part
             continue
@@ -80,7 +95,15 @@ def casefold_path(path):
         pattern = "".join(f"[{char}]" if char in "*?[" else char for char in part)
         matches = casefold_entries(candidate, pattern)
         candidate = matches[0] if matches else candidate / part
-    return candidate
+    return candidate / path.name if wildcard else candidate
+
+
+def resolve_input_pattern(path):
+    """Resolve a path without sending wildcard names to the filesystem."""
+    validate_wildcard_pattern(path)
+    if any(char in path.name for char in "*?"):
+        return path.parent.resolve() / path.name
+    return path.resolve()
 
 
 def mounted_input_path(path_text: str, source: Path, input_dir: str | Path, input_map=None,
@@ -88,45 +111,54 @@ def mounted_input_path(path_text: str, source: Path, input_dir: str | Path, inpu
     """Resolve a saved input through its source mapping and portable mount."""
     root = Path(input_dir)
     windows_path = PureWindowsPath(path_text)
+    validate_wildcard_pattern(windows_path)
+    wildcard = any(char in windows_path.name for char in "*?")
     absolute = windows_path.is_absolute() or Path(path_text).is_absolute()
     key = source_path_key(path_text)
     input_map = input_map or {}
     if mapped := input_map.get("files", {}).get(key):
-        return casefold_path(root / mapped)
+        return casefold_path(root / mapped, base=root)
     # Directory aliases also cover row-supplied names and recursive members.
     directory = key
     relative = path_text.replace("\\", "/").rstrip("/")
     directories = input_map.get("directories", {})
-    if not absolute and ".." not in Path(relative).parts:
-        mounted = casefold_path(root / relative)
+    if not wildcard and not absolute and ".." not in Path(relative).parts:
+        mounted = casefold_path(root / relative, base=root)
         if mounted.exists():
             return mounted
     suffix = []
     while directory:
         if directory in directories:
-            return casefold_path(root.joinpath(directories[directory], *reversed(suffix)))
+            return casefold_path(root.joinpath(directories[directory], *reversed(suffix)), base=root)
         directory, separator, _ = directory.rpartition("/")
         relative, _, name = relative.rpartition("/")
         if not separator:
             if "." in directories and not absolute and ".." not in Path(key).parts:
-                return casefold_path(root.joinpath(directories["."], name, *reversed(suffix)))
+                return casefold_path(root.joinpath(directories["."], name, *reversed(suffix)), base=root)
             break
         suffix.append(name)
     if preserve_live and absolute and (not windows_path.is_absolute() or os.name == "nt"):
-        try:
-            live = casefold_path(source)
-            if live.exists():
+        live_base = root if source.absolute().is_relative_to(root.absolute()) else None
+        if wildcard:
+            live = casefold_path(source, base=live_base)
+            if live.parent.is_dir():
                 return live
-        except OSError:
-            pass
+        else:
+            try:
+                live = casefold_path(source, base=live_base)
+                if live.exists():
+                    return live
+            except OSError:
+                pass
     if not absolute:
         parts = [part for part in PureWindowsPath(path_text).parts if part not in (".", "..")]
         if parts and not re.match(r"^inputs[\\/]\d+[\\/]", path_text, re.IGNORECASE):
-            nested = casefold_path(root.joinpath(*parts))
-            if nested.exists() or nested.parent.is_dir() and any(c in nested.name for c in "*?"):
+            nested = casefold_path(root.joinpath(*parts), base=root)
+            found = nested.parent.is_dir() if wildcard else nested.exists()
+            if found:
                 return nested
-    flat = casefold_path(root / windows_path.name)
-    if flat.exists() or not windows_path.name or any(c in windows_path.name for c in "*?"):
+    flat = casefold_path(root / windows_path.name, base=root)
+    if wildcard or not windows_path.name or flat.exists():
         return flat
     matches = [path for path in root.rglob("*") if path.name.casefold() == windows_path.name.casefold()]
     if len(matches) > 1:
@@ -151,12 +183,12 @@ def validate_wildcard_pattern(path):
         raise ValueError(f"Wildcards must be in the input filename: {path}")
 
 
-def wildcard_files(path, recursive=False, *, directory_order=False):
+def wildcard_files(path, recursive=False, *, directory_order=False, base=None):
     """Expand a filename pattern using deterministic filename and path order."""
     validate_wildcard_pattern(path)
     if not any(char in path.name for char in "*?"):
         return [path]
-    parent = casefold_path(path.parent)
+    parent = casefold_path(path.parent, base=base)
     pending = [parent]
     files = []
     while pending:

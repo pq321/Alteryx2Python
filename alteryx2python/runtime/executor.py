@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from datetime import datetime
+import logging
 from subprocess import CalledProcessError, TimeoutExpired
 from typing import TYPE_CHECKING
 
@@ -152,9 +153,12 @@ def _run_workflow_lifecycle(workflow, context, initial_inputs, target_node_ids):
         except Exception as exc:
             for warning in emitted:
                 context.record_warning(str(warning.message))
-            run_events(events, 'failure', context, attachments, log_run=log_run,
-                       workflow_name=Path(workflow.source_file).stem, error=exc,
-                       recorded_errors=context.errors[errors_before_run:])
+            try:
+                run_events(events, 'failure', context, attachments, log_run=log_run,
+                           workflow_name=Path(workflow.source_file).stem, error=exc,
+                           recorded_errors=context.errors[errors_before_run:])
+            except BaseException as hook_error:
+                logging.getLogger(__name__).warning("Failure workflow event dispatch failed: %s", hook_error)
             raise
         for warning in emitted:
             context.record_warning(str(warning.message))

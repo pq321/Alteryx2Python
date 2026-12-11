@@ -870,7 +870,9 @@ def extract_config(
     # 4. Extract Workflow Events into [[events.hooks]]
     if source_wf.source_xml:
         try:
-            raw_events = bind_logging_events(workflow_events(source_wf.source_xml), log_event_ids)
+            raw_events = bind_logging_events(
+                workflow_events(source_wf.source_xml), log_event_ids, migrate_known_script=True,
+            )
         except (ValueError, NotImplementedError) as exc:
             raise UnsupportedLowering(str(exc)) from exc
         event_consts = workflow.metadata.get("workflow_constants", {})

@@ -217,7 +217,7 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     migrate.add_argument("--allow-missing-input", action="store_true", help="Prepare a controlled missing-input case")
     migrate.add_argument("--allow-event-command", action="append", default=[], help="Explicit event executable for an isolated test")
     migrate.add_argument("--log-event", action="append", default=[], metavar="ID",
-                         help="Replace an After Run command with local Python logging")
+                         help="Replace a post-run command with local Python logging")
     migrate.add_argument("--designer", nargs="?", const="auto", choices=["auto", "wand", "options"],
                          help="Open the prepared case in Designer (default mode: auto)")
     migrate.add_argument("--designer-pid", type=int)
