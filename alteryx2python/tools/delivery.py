@@ -25,6 +25,7 @@ from alteryx2python.tools.dbfileoutput import (
 )
 from alteryx2python.tools.report_fragments import report_field, report_fragment, report_html
 from alteryx2python.tools.report_pdf import pdf_document, pdf_page_options
+from alteryx2python.tools.table_files import mark_consumed_destination, record_output_write
 
 
 PROFILE = 'html-draft-v1'
@@ -238,7 +239,7 @@ def _mailbox_list(value):
 
 
 def build_email_message(sender, recipient, subject, body, attachments=(), *, cc="", bcc="",
-                        is_html=False, draft=False):
+                        is_html=False, draft=False, runtime=None):
     """Build deterministic MIME; Bcc is saved in drafts only."""
     message = EmailMessage(policy=SMTP)
     message["From"], message["To"], message["Subject"] = sender, _mailbox_list(recipient), subject
@@ -258,6 +259,7 @@ def build_email_message(sender, recipient, subject, body, attachments=(), *, cc=
         media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         main, sub = media.split("/", 1)
         message.add_attachment(path.read_bytes(), maintype=main, subtype=sub, filename=path.name)
+        mark_consumed_destination(runtime, path)
     for index, part in enumerate(message.walk()):
         if part.is_multipart():
             part.set_boundary("migration-" + hashlib.sha256((subject + str(index)).encode()).hexdigest()[:24])
@@ -433,7 +435,7 @@ def _email_attachment_paths(row, attachments, input_dir, output_paths, attachmen
 
 
 def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destination=None,
-                         output_paths=None, attachment_aliases=None):
+                         output_paths=None, attachment_aliases=None, runtime=None):
     """Resolve one message per row, then deliver drafts or SMTP messages."""
     if not spec.get("enabled", True) or len(frame.index) == 0:
         return []
@@ -468,14 +470,17 @@ def deliver_native_email(frame, spec, profile, input_dir, output_dir, *, destina
                                         output_paths or {}, attachment_aliases or {})
         message = build_email_message(settings["from"], settings["to"], settings["subject"], settings["body"],
                                       paths, cc=settings["cc"], bcc=settings["bcc"],
-                                      is_html=render_body_html and spec.get("body_enabled", True), draft=draft)
+                                      is_html=render_body_html and spec.get("body_enabled", True), draft=draft,
+                                      runtime=runtime)
         messages.append((message, settings["bcc"]))
     if draft:
-        return [
-            _write_email_draft(message, destination if len(messages) == 1 else
-                               destination.with_name(f"{destination.stem}-{index}{destination.suffix}"))
-            for index, (message, _) in enumerate(messages)
-        ]
+        paths = []
+        for index, (message, _) in enumerate(messages):
+            path = _write_email_draft(message, destination if len(messages) == 1 else
+                                      destination.with_name(f"{destination.stem}-{index}{destination.suffix}"))
+            record_output_write(runtime, path, "email_draft", kind="email")
+            paths.append(path)
+        return paths
     for message, bcc in messages:
         smtp_send(message, spec.get("smtp_server", ""), spec.get("smtp_port", ""),
                   smtp_security(spec.get("encryption", "")), spec.get("use_auth"),

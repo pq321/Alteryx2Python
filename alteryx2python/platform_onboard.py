@@ -483,6 +483,100 @@ def _normalize_mount_subdir(subdir, storage_root):
     return subdir.strip("/").removeprefix("./").removeprefix(f"{root.name}/")
 
 
+_FABRIC_READABLE_OUTPUTS = dedent('''
+    def describe_outputs(records, retained_frames):
+        from collections import Counter
+
+        groups = {}
+        labels = []
+        for index, record in enumerate(records):
+            destination = record["destination"]
+            delta = record["kind"] == "delta"
+            identity = destination
+            relative = "<output>"
+            if "://" not in destination:
+                path = Path(destination)
+                try:
+                    identity = path.resolve(strict=False)
+                except (OSError, RuntimeError):
+                    identity = path.absolute()
+                if not delta:
+                    relative = output_label(destination)
+            table = record.get("table")
+            if table and any(char in table for char in "/\\\\"):
+                table = None
+            file_label = (table or "delta_table") if delta else (
+                Path(destination).name if relative == "<output>" else relative
+            )
+            display_path = (output_root / relative).as_posix() if relative != "<output>" else relative
+            if display_path.startswith("/synfs/"):
+                display_path = relative
+            display = file_label if delta else display_path
+            _, file_label, entries = groups.setdefault((delta, identity), (display, file_label, []))
+            entries.append((record, index))
+            sheet = record.get("sheet_name")
+            labels.append((file_label, sheet, sheet or file_label))
+
+        available = [
+            index for index, record in enumerate(records)
+            if record["kind"] in {"file", "delta"} and record.get("frame_key") in retained_frames
+        ]
+        counts = Counter(labels[index][2] for index in available)
+        human_frames = {}
+        frame_names = {}
+        for index in available:
+            file_label, sheet, label = labels[index]
+            base = f"{file_label}::{sheet}" if sheet and counts[label] > 1 else label
+            name = base
+            suffix = 2
+            while name in human_frames:
+                name = f"{base}#{suffix}"
+                suffix += 1
+            human_frames[name] = retained_frames[records[index]["frame_key"]]
+            frame_names[index] = name
+
+        file_count = sum(not delta for delta, _ in groups)
+        table_count = len(groups) - file_count
+        totals = f"{file_count} {'file' if file_count == 1 else 'files'}"
+        if table_count:
+            totals += f", {table_count} Delta {'table' if table_count == 1 else 'tables'}"
+        print(f"Written outputs ({totals})", file=sys.stderr)
+        allowed_formats = {"csv", "json", "parquet", "yxdb", "excel", "blob", "email_draft",
+                           "render_html", "render_xlsx", "render_pdf", "delta"}
+        def order(item):
+            (delta, _), (_, _, entries) = item
+            return any(record["consumed"] for record, _ in entries), delta
+
+        for item in sorted(groups.items(), key=order):
+            _, (display, _, entries) = item
+            status = "handoff" if order(item)[0] else "final"
+            formats = dict.fromkeys(record["format"] for record, _ in entries if record["format"] in allowed_formats)
+            tags = " ".join(f"[{fmt}]" for fmt in formats)
+            print(f"  [{status}] {display} {tags}".rstrip(), file=sys.stderr)
+            for record, index in entries:
+                if "rows" not in record:
+                    continue
+                details = f'{record["rows"]} rows x {record["cols"]} cols'
+                if sheet := record.get("sheet_name"):
+                    details = f"{sheet!r}: {details} written"
+                if index in frame_names:
+                    details += f" -> frames[{frame_names[index]!r}]"
+                print(f"    {details}", file=sys.stderr)
+        return human_frames
+
+
+    frames = {}
+    retained_frames = result.get("frames", {}) if keep_frames else {}
+    if "output_records" in result:
+        frames = describe_outputs(result["output_records"], retained_frames)
+    elif keep_frames:
+        print("This wheel does not report individual writes. Regenerate it to expose written tables as frames.",
+              file=sys.stderr)
+    if not config.get("outputs") and keep_frames:
+        frames = retained_frames
+''').strip()
+
+
 def _notebook_cells(
     platform: str, *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
@@ -507,13 +601,15 @@ def _notebook_cells(
     }
     if platform == "fabric":
         defaults["WHEEL_OVERRIDE"] = ""
+        defaults["RETURN_FRAMES"] = True
         comments["WHEEL_OVERRIDE"] = "  # Optional wheel filename in PACKAGE_SEARCH_DIR or absolute wheel path"
+        comments["RETURN_FRAMES"] = "  # Retain written tables in memory for interactive runs"
         comments["INPUT_SUBDIR"] = "  # Relative to FILES_ROOT. Do not prefix with Files/."
         comments["OUTPUT_SUBDIR"] = (
             "  # Relative to FILES_ROOT. Omit Files/ and use a writable sibling for a read-only Shortcut."
         )
     parameters = "\n".join(
-        f"{name} = {json.dumps(value, ensure_ascii=False)}{comments.get(name, '')}"
+        f"{name} = {repr(value) if isinstance(value, bool) else json.dumps(value, ensure_ascii=False)}{comments.get(name, '')}"
         for name, value in defaults.items()
     )
     if platform == "fabric":
@@ -555,17 +651,24 @@ def _notebook_cells(
                                   "Restart the kernel to select WHEEL_OVERRIDE.")
         ''')
         bridge = ""
-        exit_code = dedent('''
+        execution_setup = dedent('''
             try:
                 import notebookutils
             except ImportError:
                 notebookutils = None
-            if notebookutils is not None and getattr(notebookutils, "runtime", None) is not None:
-                if notebookutils.runtime.context.get("isForPipeline", False):
-                    notebookutils.notebook.exit(summary_json)
+            notebook_runtime = getattr(notebookutils, "runtime", None)
+            is_pipeline_run = notebook_runtime is not None and notebook_runtime.context.get("isForPipeline", False)
+            requested_frames = RETURN_FRAMES
+            if isinstance(requested_frames, str):
+                requested_frames = requested_frames.strip().casefold() not in {"", "false", "0", "no"}
+            keep_frames = bool(requested_frames) and not is_pipeline_run
         ''').lstrip()
+        configure_frames = '    run_config = {**run_config, "runtime": {**run_config["runtime"], "return_frames": keep_frames}}'
+        readable_outputs = _FABRIC_READABLE_OUTPUTS
+        exit_code = 'if is_pipeline_run:\n    notebookutils.notebook.exit(summary_json)\n'
     else:
         wheel_selection = ""
+        execution_setup = configure_frames = readable_outputs = ""
         instructions = (
             "Upload the wheel or package folder to `PACKAGE_SEARCH_DIR` on the Unity Catalog volume, "
             "or add the wheel as a library on the job or compute. Pass job parameters through the notebook widgets."
@@ -748,6 +851,7 @@ def _notebook_cells(
         from contextlib import ExitStack
         import warnings
 
+        __EXECUTION_SETUP__
         lifecycle_warnings = ()
         with warnings.catch_warnings(record=True) as captured, ExitStack() as reference_files:
             warnings.simplefilter("always", RuntimeWarning)
@@ -762,6 +866,7 @@ def _notebook_cells(
                         path = reference_files.enter_context(resources.as_file(package_files.joinpath(*path.parts)))
                     local_references[key] = {**entry, "path": str(path)}
                 run_config = {**config, "references": local_references}
+        __CONFIGURE_FRAMES__
         __LIFECYCLE__
             result = run_pipeline(run_config)
 
@@ -797,6 +902,7 @@ def _notebook_cells(
                 pass
             return "<output>"
 
+        __READABLE_OUTPUTS__
         summary = {
             "stages": sum(event.get("kind") == "transform" for event in audit),
             "outputs": {key: output_label(path) for key, path in output_paths.items()},
@@ -812,7 +918,11 @@ def _notebook_cells(
         }
         summary_json = json.dumps(summary, default=str)
         print(summary_json)
-    ''').lstrip().replace("__LIFECYCLE__", indent(lifecycle.strip(), "    ")) + "\n" + exit_code
+    ''').lstrip().replace("__EXECUTION_SETUP__", execution_setup).replace(
+        "__CONFIGURE_FRAMES__", configure_frames,
+    ).replace("__LIFECYCLE__", indent(lifecycle.strip(), "    ")).replace(
+        "__READABLE_OUTPUTS__", readable_outputs,
+    ) + "\n" + exit_code
     return overview, parameters, load, execute
 
 

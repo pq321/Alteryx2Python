@@ -17,7 +17,9 @@ from alteryx2python.tools.dbfileinput import (
     csv_input_options, flat_input_options, input_file_options, read_excel_selection,
 )
 from alteryx2python.tools.flat_ascii import read_flat_ascii
-from alteryx2python.tools.table_files import EXCEL_SUFFIXES, add_input_filename, completed_file, mounted_input_path
+from alteryx2python.tools.table_files import (
+    EXCEL_SUFFIXES, add_input_filename, completed_file, mark_consumed_destination, mounted_input_path,
+)
 from alteryx2python.yxdb_file import read_yxdb_frame
 
 
@@ -140,7 +142,7 @@ def read_file_list(
             data = read_excel_selection(path, sheet if marker else template_sheet, allow_bare=True, **options)
             if options["header"] is None:
                 data.columns = [f"F{index}" for index in range(1, len(data.columns) + 1)]
-        return add_input_filename(data, source, filename_mode)
+        return add_input_filename(data, source, filename_mode), path
 
     def shape(data):
         if yxdb:
@@ -161,10 +163,10 @@ def read_file_list(
     try:
         # A header-only Excel parse can drop trailing blank headers whose columns contain data.
         schema_options = read_options if workbook else {**read_options, "nrows": 0}
-        schema_frame = read_one(
+        schema_frame, _ = read_one(
             schema_reference or template, schema_options,
             frozen_schema=bool(schema_reference), logical_reference=logical_template,
-        ) if references else None
+        ) if references else (None, None)
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         # A portable workflow can still use a complete source path when its saved template is unavailable.
         schema_frame = None
@@ -182,7 +184,7 @@ def read_file_list(
                     logical_reference = dynamic_source_reference(
                         reference, logical_template, action, fallback_to_input_dir=True,
                     )
-            data = read_one(actual_reference, read_options, logical_reference=logical_reference)
+            data, path = read_one(actual_reference, read_options, logical_reference=logical_reference)
             if expected_shape is not None and shape(data) != expected_shape:
                 subject = "YXDB field definitions" if yxdb else "column names"
                 raise ValueError(f"{subject} differ from the Dynamic Input schema")
@@ -200,6 +202,7 @@ def read_file_list(
             if expected_shape is None:
                 schema_frame = data
                 expected_shape = shape(data)
+            mark_consumed_destination(runtime, path)
             frames.append(data)
     if frames:
         output = pd.concat(frames, ignore_index=True)
@@ -207,8 +210,9 @@ def read_file_list(
             output.attrs["alteryx_schema"] = schema_frame.attrs["alteryx_schema"]
         return output
     try:
-        return read_one(schema_reference or template, schema_options if yxdb else read_options,
-                        frozen_schema=bool(schema_reference), logical_reference=logical_template).iloc[:0]
+        schema_frame, _ = read_one(schema_reference or template, schema_options if yxdb else read_options,
+                                   frozen_schema=bool(schema_reference), logical_reference=logical_template)
+        return schema_frame.iloc[:0]
     except (OSError, ValueError, BadZipFile, NotImplementedError):
         if first_failure is not None:
             message, error = first_failure

@@ -90,7 +90,7 @@ def test_file_actions_switch_both_ends_between_csv_and_excel(tmp_path, saved_exc
     assert not (output / "output.xlsx").exists()
 
 
-def test_row_driven_xlsm_partitions_with_extensionless_template(tmp_path):
+def test_row_driven_xlsm_partitions_with_extensionless_template(tmp_path, monkeypatch):
     source = tmp_path / "grouped.yxmd"
     source.write_text("""<AlteryxDocument>
         <Nodes>
@@ -139,6 +139,22 @@ def test_row_driven_xlsm_partitions_with_extensionless_template(tmp_path):
                 assert list(book[sheet].values) == [("Value",), *((value,) for value in values)]
             finally:
                 book.close()
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    from converted.io_utils import load_config
+    from converted.runner import run_pipeline
+
+    config = load_config(output_dir=tmp_path / "retained")
+    config["runtime"]["return_frames"] = True
+    result = run_pipeline(config)
+    records = result["output_records"]
+    assert [(Path(record["destination"]).name, record["sheet_name"], record["rows"], record["cols"])
+            for record in records] == [("a.xlsm", "East", 2, 1), ("b.xlsm", "West", 1, 1)]
+    for record, values in zip(records, ([10, 30], [20]), strict=True):
+        frame = result["frames"][record["frame_key"]]
+        assert list(frame.columns) == ["Value"]
+        assert frame["Value"].tolist() == values
+    assert "_output_frames" not in config["runtime"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows batch command fixture")

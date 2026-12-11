@@ -292,6 +292,7 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
         exec(load_cell["source"], namespace)
 
     namespace["runtime"]["output_dir"] = str(alias)
+    namespace["RETURN_FRAMES"] = True
     namespace["run_pipeline"] = lambda _: {"outputs": {
         "report": canonical / "report.csv",
         "outside": outside,
@@ -301,7 +302,10 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
         "empty": None,
     }}
     exec(execute_cell["source"], namespace)
-    assert json.loads(capsys.readouterr().out)["outputs"] == {
+    captured = capsys.readouterr()
+    assert "This wheel does not report individual writes" in captured.err
+    assert namespace["frames"] == {}
+    assert json.loads(captured.out)["outputs"] == {
         "report": "report.csv", "outside": "<output>", "escape": "<output>", "traversal": "<output>",
         "table": "<output>", "empty": None,
     }

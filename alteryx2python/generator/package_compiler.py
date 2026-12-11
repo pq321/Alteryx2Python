@@ -390,6 +390,8 @@ def _extend_scoped_runner(source, *, native_email):
             return adapter, {}
 
         def read_scoped(section, key, label, binding=None):
+            # The shared table reader marks consumption from the actual read path,
+            # after these scoped bindings and any mounted path aliases are resolved.
             binding = dict(binding or {})
             if section == "inputs" and not binding:
                 predecessors = config["inputs"][key].get("macro_output_predecessors", ())

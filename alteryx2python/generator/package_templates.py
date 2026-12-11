@@ -69,6 +69,11 @@ def render_io_adapters() -> dict[str, str]:
 
             from pandas import RangeIndex
 
+            if "." in __package__:
+                from ..io_utils import record_output_write
+            else:
+                from io_utils import record_output_write
+
 
             def _deltalake():
                 try:
@@ -120,6 +125,11 @@ def render_io_adapters() -> dict[str, str]:
                     if self._write_local is None:
                         raise NotImplementedError(f"Configure a local writer for output {key}.")
                     return self._write_local(frame, key, label, config_override=self._effective_config("outputs", key))
+
+                def _record_delta(self, destination, frame, table):
+                    record_output_write(self.config.get("runtime"), destination, "delta",
+                                        kind="delta", frame=frame, table=table)
+                    return destination
 
                 def list_files(self, key):
                     return self.run_operation(key)
@@ -175,7 +185,8 @@ def render_io_adapters() -> dict[str, str]:
                 def write_table(self, frame, key, label):
                     entry = self.config.get("outputs", {}).get(key, {})
                     if self._uses_delta(entry):
-                        return _write_delta(self._delta_path(entry, key), frame, entry.get("write_mode", self.write_mode))
+                        path = _write_delta(self._delta_path(entry, key), frame, entry.get("write_mode", self.write_mode))
+                        return self._record_delta(path, frame, entry.get("delta_table") or entry.get("table"))
                     return super().write_table(frame, key, label)
 
                 def list_files(self, key):
@@ -279,14 +290,16 @@ def render_io_adapters() -> dict[str, str]:
                     entry = self.config.get("outputs", {}).get(key, {})
                     if not self._uses_delta(entry):
                         return super().write_table(frame, key, label)
-                    table = entry.get("table") or entry.get("delta_table") or key
+                    named_table = entry.get("table") or entry.get("delta_table")
+                    table = named_table or key
                     mode = entry.get("write_mode", self.write_mode)
                     spark = self._spark_session()
                     if spark is not None:
                         full_name = self._table_name(table)
                         spark.createDataFrame(frame).write.format("delta").mode(mode).saveAsTable(full_name)
-                        return full_name
-                    return _write_delta(self._delta_path(entry, table), frame, mode)
+                        return self._record_delta(full_name, frame, full_name if named_table else None)
+                    path = _write_delta(self._delta_path(entry, table), frame, mode)
+                    return self._record_delta(path, frame, named_table)
             ''').lstrip(),
     }
 
@@ -445,7 +458,9 @@ def render_runner_py(
     trace_call = ", trace_hook=trace_hook" if debug_trace else ""
     lines = [
         f"def run_pipeline(config: RuntimeConfig, *, adapter: IOAdapter | None = None{trace_arg}):",
-        '    runtime = {**config.get("runtime", {}), "_touched_excel_outputs": set(), "_written_db_files": {}}',
+        '    tracking = {"_touched_excel_outputs": set(), "_written_db_files": {}, "_output_records": [],',
+        '                "_output_frames": {}, "_written_destinations": set(), "_consumed_destinations": set()}',
+        '    runtime = {**config.get("runtime", {}), **tracking}',
         '    runtime.setdefault("original_input_dir", config.get("workflow_base"))',
         '    config = {**config, "runtime": runtime}',
         '    parameters = config.get("parameters", {})',
@@ -494,6 +509,12 @@ def render_runner_py(
         '            )',
         '        elif adapter_kind != "local_fs":',
         '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
+        '    elif isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):',
+        '        from copy import copy',
+        '',
+        '        adapter = copy(adapter)',
+        '        adapter.config = {**adapter.config, "runtime": {**adapter.config.get("runtime", {}),',
+        '                          **tracking, "return_frames": runtime.get("return_frames")}}',
         '    if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):',
         '        runtime = {**runtime, "input_dir": adapter.input_dir, "output_dir": adapter.output_dir,',
         '                   "fallback_to_input_dir": True,',
@@ -565,8 +586,18 @@ def render_runner_py(
         "        audit.finish_pipeline(outputs=written_outputs)",
         "    finally:",
         "        audit.close()",
+        '    records = runtime["_output_records"]',
+        '    for record in records:',
+        '        record["consumed"] = record.pop("_identity") in runtime["_consumed_destinations"]',
+        '    return_frames = runtime.get("return_frames")',
+        '    if return_frames is None:',
+        '        frames = result if not written_outputs else {}',
+        '    elif return_frames:',
+        '        frames = runtime["_output_frames"] if config.get("outputs") or records else result',
+        '    else:',
+        '        frames = {}',
         '    return {"output_dir": str(runtime.get("output_dir", "output")), "outputs": written_outputs,',
-        '            "frames": result if not written_outputs else {}, "audit": audit.records}',
+        '            "output_records": records, "frames": frames, "audit": audit.records}',
     ])
     return "\n\n\n".join([*blocks, "\n".join(lines)]) + "\n"
 
@@ -1212,7 +1243,8 @@ def render_io_utils_py(
     from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
     from alteryx2python.tools.table_files import (
         casefold_path, mounted_input_path, mounted_path_bounds, output_file_reference, read_structured_file,
-        record_completed_file, resolve_input_pattern, validate_wildcard_pattern, write_structured_file,
+        mark_consumed_destination, record_completed_file, record_output_write, resolve_input_pattern,
+        validate_wildcard_pattern, write_structured_file,
     )
 
     mounted_path = io_linker.function(mounted_input_path)
@@ -1222,6 +1254,8 @@ def render_io_utils_py(
     validate_pattern = io_linker.function(validate_wildcard_pattern)
     output_reference = io_linker.function(output_file_reference)
     record_completed = io_linker.function(record_completed_file)
+    record_write = io_linker.function(record_output_write)
+    mark_consumed = io_linker.function(mark_consumed_destination)
     sections[-1] = (
         sections[-1].replace("_mounted_input_path(", f"{mounted_path}(")
         .replace("_mounted_path_bounds(", f"{mount_bounds}(")
@@ -1334,6 +1368,8 @@ def render_io_utils_py(
         imports.extend(io_linker.future_imports())
         sections.append(io_linker.render(include_future=False).strip())
     sections.append(f"_split_table_reference = {split_reference}")
+    if record_write != "record_output_write":
+        sections.append(f"record_output_write = {record_write}")
     if dynamic_in or dynamic_out:
         sections.append(f"apply_table_binding = {table_binding}")
 
@@ -1361,7 +1397,7 @@ def render_io_utils_py(
                             recorded.setdefault(name, path)
                 paths = {native_delivery}(
                     frame, entry, "html-draft-v1" if draft else "html-smtp-v1", input_dir, output_dir,
-                    destination=destination, output_paths=recorded, attachment_aliases=aliases,
+                    destination=destination, output_paths=recorded, attachment_aliases=aliases, runtime=runtime,
                 )
                 return paths[0] if paths else None
         """).strip())
@@ -1495,7 +1531,7 @@ def render_io_utils_py(
                 mount_root = None
                 if runtime.get("fallback_to_input_dir") and any(char in path.name for char in "*?"):
                     path, mount_root = _input_mount_path(runtime, path)
-                matched_files = [] if audit is not None else None
+                matched_files = []
                 try:
                     df = __READ_FILES__(
                         path, _read_input_file, entry=entry, input_dir=input_dir,
@@ -1517,6 +1553,8 @@ def render_io_utils_py(
                     raise
                 if aliases := entry.get("column_aliases"):
                     df = _apply_column_aliases(df, aliases, key)
+                for file in matched_files:
+                    __MARK_CONSUMED__(runtime, file)
                 if audit is not None:
                     audit.record_io("input", key, tool_label, df, path, (time.perf_counter() - t0) * 1000.0,
                                     matched=len(matched_files))
@@ -1524,6 +1562,7 @@ def render_io_utils_py(
             '''
             ).strip().replace("__READ_DISPATCH__", read_dispatch)
             .replace("__READ_FILES__", read_files)
+            .replace("__MARK_CONSUMED__", mark_consumed)
             .replace("__RESOLVE_INPUT_PATTERN__", resolve_pattern)
             .replace("__SELECT_EXCEL_RUNTIME__", textwrap.indent(textwrap.dedent(f"""
                 if entry.get("format") == "excel":
@@ -1626,8 +1665,9 @@ def render_io_utils_py(
             if logical_reference is None:
                 logical_reference = {output_reference}(entry, config.get("parameters", {{}}), logical=True)
 
-            def record(path):
+            def record(path, *, sheet_name=None):
                 {record_completed}(runtime, logical_reference, logical_base, path)
+                {record_write}(runtime, path, fmt, frame=out_df, sheet_name=sheet_name)
                 return path
         '''
     ).strip()
@@ -1650,6 +1690,8 @@ def render_io_utils_py(
                 paths = {write_blob}(out_df, input_dir, *options, output_root=root,
                                      preserve_subdirs=preserve_subdirs, runtime=runtime,
                                      logical_filename=logical_reference, logical_base=logical_base)
+                for path in paths:
+                    {record_write}(runtime, path, fmt, kind="blob")
                 return paths[-1] if paths else output_dir
         """).strip(), "    ")
 
@@ -1679,7 +1721,7 @@ def render_io_utils_py(
 
                         saved_map = json.loads(entry["saved_append_map"])
                         mapping, fields = {append_settings}({{"format_specific_options": {{"AppendMap": saved_map}}}}, mode=mode)
-                    _write_excel(
+                    sheet_name = _write_excel(
                         path, out_df, sheet_name, header=has_header,
                         replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
                         mode=mode, cell_range=cell_range, initial_workbook=seed,
@@ -1691,7 +1733,7 @@ def render_io_utils_py(
                     )
                     if touched is not None:
                         touched.add(path)
-                    return record(path)
+                    return record(path, sheet_name=sheet_name)
                 '''
             ).strip(),
             "    ",
@@ -1708,9 +1750,10 @@ def render_io_utils_py(
                 f"""
                 if fmt in {{"render_html", "render_xlsx", "render_pdf"}}:
                     __RENDER_BINDING__
-                    runtime = config.get("runtime", {{}})
                     workflow_base = Path(runtime.get("input_dir") or PACKAGE_DIR) if runtime.get("use_workflow_output_paths") else None
                     paths = {render}(out_df, resolve_output_path(config, entry), entry, workflow_base=workflow_base)
+                    for path in paths:
+                        {record_write}(runtime, path, fmt, kind="render")
                     return next(iter(paths)) if len(paths) == 1 else None
                 """
             ).strip().replace("__RENDER_BINDING__", render_binding), "    ",
@@ -1764,7 +1807,9 @@ def render_io_utils_py(
     if multi_file_out:
         writer_code += "\n\n\n" + textwrap.dedent(f'''
             def _write_multi_file(frame, config, entry, key, audit, tool_label, started):
-                excel = entry["format"] == "excel"
+                fmt = entry["format"]
+                excel = fmt == "excel"
+                runtime = config.get("runtime", {{}})
                 groups = list({partitions}(
                     frame, entry["multi_file_template"], entry["multi_file_field"],
                     entry["multi_file_mode"], entry["keep_file_field"], entry.get("expected_suffix", ".csv"),
@@ -1772,22 +1817,24 @@ def render_io_utils_py(
                 ))
                 paths = [resolve_output_path(config, {{**entry, "path": name}}) for name, _, _ in groups]
                 if excel:
-                    {excel_partitions}(
+                    sheets = {excel_partitions}(
                         paths, groups, mode=entry["excel_mode"], header=bool(entry.get("has_header", True)),
                         preserve_format=bool(entry.get("preserve_format", True)),
                         native_integer_style=entry.get("native_integer_style", False),
                         append_map=entry.get("append_map"), append_fields=entry.get("append_fields", ()),
                         expected_suffix=entry.get("expected_suffix"),
                         initial_workbook=_excel_seed(config, entry),
-                        touched=config.get("runtime", {{}}).get("_touched_excel_outputs"),
+                        touched=runtime.get("_touched_excel_outputs"),
                     )
                 else:
                     {validate_paths}(paths)
-                for path, (name, _, rows) in zip(paths, groups, strict=True):
+                    sheets = [None] * len(paths)
+                for path, (name, _, rows), sheet in zip(paths, groups, sheets, strict=True):
                     if not excel:
                         _write_output_impl(rows, config, {{**entry, "path": name}}, logical_reference=name)
                     else:
-                        {record_completed}(config.get("runtime"), name, entry.get("logical_base"), path)
+                        {record_completed}(runtime, name, entry.get("logical_base"), path)
+                        {record_write}(runtime, path, fmt, frame=rows, sheet_name=sheet)
                     if audit is not None:
                         audit.record_io("output", key, tool_label, rows, path, (time.perf_counter() - started) * 1000.0)
                 return paths[-1] if paths else None

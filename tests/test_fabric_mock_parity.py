@@ -1,7 +1,9 @@
 import hashlib
 import json
 from pathlib import Path
+from shutil import copyfile
 import sys
+from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -92,7 +94,7 @@ def _blob_workbook_workflow(source_dir, *, early_read=False):
     return ET.tostring(root, encoding="unicode"), writers, str(late), str(early), dated_name
 
 
-def test_four_sheet_blob_handoff_copies_fresh_workbook_in_cli_and_fabric(tmp_path, monkeypatch):
+def test_four_sheet_blob_handoff_copies_fresh_workbook_in_cli_and_fabric(tmp_path, monkeypatch, capsys):
     input_dir = tmp_path / "inputs"
     static = input_dir / "Static"
     static.mkdir(parents=True)
@@ -124,6 +126,56 @@ def test_four_sheet_blob_handoff_copies_fresh_workbook_in_cli_and_fabric(tmp_pat
     monkeypatch.setattr(fabric_mock, "compare_fabric_outputs", check_each_run)
     result = verify_fabric_deployment(package, input_dir, case_config=case_config, as_of="2026-12-01T09:00:00")
     assert result["status"] == "match", result["differences"]
+
+    mount = tmp_path / "Files"
+    (mount / "input").mkdir(parents=True)
+    copyfile(seed, mount / "input" / seed.name)
+    bundle = tmp_path / "bundle"
+    report = onboard_package(package, bundle, platform="fabric", package_name="four_sheet_handoff",
+                             files_root=str(mount), input_subdir="input", output_subdir="output",
+                             case_config=case_config)
+    cells = json.loads((bundle / report["notebook"]).read_text(encoding="utf-8"))["cells"]
+    assert [cell["id"] for cell in cells] == ["overview", "parameters", "load", "execute"]
+    namespace = {}
+    exec(cells[1]["source"], namespace)
+    assert namespace["RETURN_FRAMES"] is True
+    namespace.update(PACKAGE_SEARCH_DIR=str((bundle / report["wheel"]).parent),
+                     AS_OF="2026-12-01T09:00:00")
+    exits = []
+    context = {"isForPipeline": False}
+    monkeypatch.setitem(sys.modules, "notebookutils", SimpleNamespace(
+        runtime=SimpleNamespace(context=context), notebook=SimpleNamespace(exit=exits.append),
+    ))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    try:
+        exec(cells[2]["source"], namespace)
+        capsys.readouterr()
+        exec(cells[3]["source"], namespace)
+        captured = capsys.readouterr()
+        summary = json.loads(captured.out)
+        listing = captured.err.split("Written outputs (2 files)\n", 1)[1]
+        assert listing.index(f"[final] {mount.as_posix()}/output/{dated_name}") < listing.index(
+            f"[handoff] {mount.as_posix()}/output/{seed.name}"
+        )
+        assert "output_" not in listing
+        assert exits == []
+        assert {name: frame.shape for name, frame in namespace["frames"].items()} == {
+            sheet: (1, 1) for sheet, _ in writers.values()
+        }
+        for sheet in namespace["frames"]:
+            assert f"{sheet!r}: 1 rows x 1 cols written -> frames[{sheet!r}]" in listing
+
+        context["isForPipeline"] = True
+        exec(cells[3]["source"], namespace)
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == summary
+        assert exits == [captured.out.strip()]
+        assert namespace["frames"] == namespace["result"]["frames"] == {}
+        assert "-> frames[" not in captured.err
+    finally:
+        for module in tuple(sys.modules):
+            if module == report["import_name"] or module.startswith(report["import_name"] + "."):
+                sys.modules.pop(module)
 
 
 def test_native_blob_read_isolation_and_phase_one_two_replay(tmp_path):

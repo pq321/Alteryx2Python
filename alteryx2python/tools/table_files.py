@@ -35,10 +35,52 @@ def logical_file_key(value, base=None):
     return source_path_key(filename)
 
 
-def completed_file(value, runtime=None, base=None):
+def canonical_destination(destination):
+    text = str(destination)
+    if "://" in text:
+        return text
+    path = Path(text)
+    try:
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return path.absolute()
+
+
+def mark_consumed_destination(runtime, destination):
+    if runtime and runtime.get("_written_destinations"):
+        identity = canonical_destination(destination)
+        if identity in runtime["_written_destinations"]:
+            runtime["_consumed_destinations"].add(identity)
+
+
+def completed_file(value, runtime=None, base=None, *, consume=False):
+    """Look up a relocated write, with optional consumption after a successful read."""
     runtime = runtime or {}
     key = logical_file_key(value, base or runtime.get("original_input_dir"))
-    return runtime.get("_written_db_files", {}).get(key) if key else None
+    destination = runtime.get("_written_db_files", {}).get(key) if key else None
+    if consume and destination is not None:
+        mark_consumed_destination(runtime, destination)
+    return destination
+
+
+def record_output_write(runtime, destination, fmt, *, kind="file", frame=None, sheet_name=None, table=None):
+    if runtime is None or "_output_records" not in runtime:
+        return
+    identity = canonical_destination(destination)
+    runtime["_written_destinations"].add(identity)
+    records = runtime["_output_records"]
+    record = {"destination": str(destination), "format": fmt, "kind": kind, "_identity": identity}
+    if sheet_name is not None:
+        record["sheet_name"] = sheet_name
+    if table is not None:
+        record["table"] = str(table)
+    if frame is not None:
+        record["rows"], record["cols"] = frame.shape
+        if runtime.get("return_frames"):
+            frame_key = str(len(records))
+            runtime["_output_frames"][frame_key] = frame
+            record["frame_key"] = frame_key
+    records.append(record)
 
 
 def record_completed_file(runtime, value, base, destination):

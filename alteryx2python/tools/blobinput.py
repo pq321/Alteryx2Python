@@ -8,7 +8,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.table_files import completed_file, mounted_input_path
+from alteryx2python.tools.table_files import completed_file, mark_consumed_destination, mounted_input_path
 
 
 def resolve_blob_path(path_text: str, base_dir: str | Path, *, fallback_to_input_dir: bool = False, input_map=None) -> Path:
@@ -65,13 +65,15 @@ def blob_modified_path(file_name, value, method):
     return str(path.with_name(stem + path.suffix))
 
 
-def _read_blob(path: Path, stop_on_error: bool) -> bytes:
+def _read_blob(path: Path, stop_on_error: bool, runtime=None) -> bytes:
     try:
-        return path.read_bytes()
+        blob = path.read_bytes()
     except OSError:
         if stop_on_error:
             raise
         return b""
+    mark_consumed_destination(runtime, path)
+    return blob
 
 
 def _chunks(blob: bytes, chunk_size: int) -> list[bytes]:
@@ -137,7 +139,7 @@ def read_blob_rows(frame, base_dir, file_name, field, method, stop_on_error, spl
             Path(path_aliases.get(str(original), path_aliases.get(str(path), path)))
             if path and path_aliases else path
         )
-        blob = _read_blob(read_path, stop_on_error) if read_path else b""
+        blob = _read_blob(read_path, stop_on_error, runtime) if read_path else b""
         for chunk_index, chunk in enumerate(_chunks(blob, chunk_size) if split else [blob], 1):
             indexes.append(index)
             blobs.append(chunk)

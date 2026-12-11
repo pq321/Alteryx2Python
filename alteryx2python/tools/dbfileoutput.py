@@ -133,6 +133,7 @@ def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, to
     original_paths = {}
     seen_sheets = set()
     needed_directories = set()
+    written_sheets = []
     with TemporaryDirectory(prefix="alteryx-excel-") as temporary:
         for path, (reference, selector, rows) in zip(paths, partitions, strict=True):
             target_path = path.resolve()
@@ -164,8 +165,8 @@ def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, to
                 initial = None
                 write_mode = "overwrite_sheet" if mode == "replace_file" else mode
             try:
-                write_xlsx(scratch, rows, sheet, mode=write_mode, cell_range=bounds,
-                           initial_workbook=initial, **settings)
+                written_sheets.append(write_xlsx(scratch, rows, sheet, mode=write_mode, cell_range=bounds,
+                                                 initial_workbook=initial, **settings))
             except Exception as exc:
                 raise ValueError(f"Excel preflight failed for {path} ({sheet}): {exc}") from exc
 
@@ -180,6 +181,7 @@ def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, to
             committed.append(path)
             if touched is not None:
                 touched.add(path.resolve())
+    return written_sheets
 
 
 def validate_multi_file_paths(paths):
@@ -920,14 +922,14 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
     if (template is not None and mode == "overwrite_sheet" and not cell_range
             and _replace_sheet_in_workbook_zip(path, template, frame, sheet, header, sheet_index,
                                                native_integer_style)):
-        return
+        return sheet
     keep_vba = False
     if template is not None and macro_enabled:
         with ZipFile(template) as archive:
             keep_vba = "xl/vbaProject.bin" in archive.namelist()
     use_write_only = template is None and not cell_range and len(frame) >= 5000
     if use_write_only and not macro_enabled and _write_bulk_xlsx(path, frame, sheet, header, native_integer_style):
-        return
+        return sheet
     if template is not None:
         book = load_workbook(template, keep_vba=keep_vba)
     elif use_write_only:
@@ -1030,6 +1032,7 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
                 converted.unlink(missing_ok=True)
 
         _stage_excel_write(path, save)
+        return page.title
     finally:
         book.close()
         if keep_vba:
