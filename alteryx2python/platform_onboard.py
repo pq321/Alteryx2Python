@@ -19,6 +19,11 @@ from typing import Any
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from alteryx2python._fabric_runtime import (
+    _PROFILE_PARAMETERS as _FABRIC_PROFILE_PARAMETERS,
+    _normalize_mount_subdir,
+    _resolve_clock_parameter,
+)
 from alteryx2python.tools.delivery import command_delay_seconds
 from alteryx2python.tools.table_files import logical_file_key, output_file_reference, source_path_key
 
@@ -30,7 +35,6 @@ VOLUME_ROOT = "/Volumes/main/default/files"
 _PACKAGE_FILES = {"pipeline.py", "runner.py", "config.yaml"}
 _PACKAGE_INIT = "from .pipeline import transform\nfrom .runner import run_pipeline\n"
 _PROFILE_PARAMETERS = {
-    "fabric": {"FILES_ROOT": "files_root", "TABLES_ROOT": "tables_root"},
     "databricks": {"VOLUME_ROOT": "volume_root", "CATALOG": "catalog", "SCHEMA": "schema"},
 }
 _DEFAULT_OPTIONS = {
@@ -473,121 +477,93 @@ def build_pure_wheel(package_dir: Path, wheel_dir: Path, *, package_name: str | 
     return _write_wheel(package_dir, wheel_dir, _import_name(package_name or _workflow_name(package_dir)), version)
 
 
-def _normalize_mount_subdir(subdir, storage_root):
-    subdir = subdir.replace("\\", "/")
-    windows_root = PureWindowsPath(storage_root)
-    root = windows_root if windows_root.is_absolute() else PurePosixPath(storage_root)
-    candidate = type(root)(subdir)
-    if root.is_absolute() and candidate.is_relative_to(root):
-        return "/".join(candidate.relative_to(root).parts)
-    return subdir.strip("/").removeprefix("./").removeprefix(f"{root.name}/")
+def _fabric_notebook_cells(
+    *, workflow_name: str, import_name: str, config_filename: str, options: dict[str, Any],
+) -> tuple[str, str, str, str]:
+    effective_options = {**_DEFAULT_OPTIONS["fabric"], **_COMMON_OPTIONS, **options}
+    profile_defaults = {name: effective_options[key] for name, key in _FABRIC_PROFILE_PARAMETERS.items()}
+    defaults = {
+        **profile_defaults, "ADAPTER_OVERRIDE": "",
+        "PACKAGE_SEARCH_DIR": effective_options["files_root"].rstrip("/") + "/packages",
+        "CONFIG_PATH": "", "RUN_PARAMS_JSON": "{}", "AS_OF": "", "DIAGNOSTICS": False,
+    }
+    comments = {
+        "INPUT_SUBDIR": "  # Relative to FILES_ROOT. Omit Files/.",
+        "OUTPUT_SUBDIR": "  # Relative to FILES_ROOT. Omit Files/ and use a writable sibling for a read-only Shortcut.",
+        "STORAGE_MODE": '  # "files" for files or "delta" for tables',
+        "ADAPTER_OVERRIDE": '  # Leave empty for fabric_onelake or use "local_fs" for a local run',
+    }
+    parameters = "\n".join(f"{name} = {value!r}{comments.get(name, '')}" for name, value in defaults.items())
+    title = " ".join(workflow_name.splitlines())
+    overview = (
+        f"# {title}\n\nGenerated Python package `{import_name}`.\n\n"
+        "Attach a default Lakehouse and keep one matching wheel per workflow in `Files/packages/`, "
+        "or install the wheel in the Fabric Environment. Folder deployments can go in `Files/packages/`. "
+        "Start a fresh session after replacing a wheel.\n\n"
+        "Use the parameters cell to pass values from a Data Pipeline. "
+        f"Edit `{config_filename}` or pass `CONFIG_PATH` to customize configuration. "
+        "Notebook parameter values that differ from their generated defaults override the config."
+    )
+    load = dedent(f"""
+        import importlib.util
+        import sys
+        from pathlib import Path
+
+        import_name = {import_name!r}
+        if import_name not in sys.modules:
+            search_dir = Path(PACKAGE_SEARCH_DIR)
+            wheels = sorted(p for p in search_dir.glob(f"{{import_name}}-*.whl") if p.is_file())
+            if len(wheels) > 1:
+                raise RuntimeError(f"Multiple wheels for {{import_name}}: {{', '.join(p.name for p in wheels)}}")
+            if wheels:
+                sys.path.insert(0, str(wheels[0].resolve()))
+            elif (search_dir / import_name / "__init__.py").is_file():
+                sys.path.insert(0, str(search_dir.resolve()))
+            elif importlib.util.find_spec(import_name) is None:
+                raise ModuleNotFoundError(f"Upload {{import_name}} to Files/packages/ or install its wheel")
+        package_module = importlib.import_module(import_name)
+        try:
+            _fabric = importlib.import_module(f"{{import_name}}._fabric_runtime")
+        except ModuleNotFoundError as exc:
+            if exc.name != f"{{import_name}}._fabric_runtime":
+                raise
+            raise RuntimeError("Re-onboard and deploy the Fabric package, then restart the session.") from exc
+        config, receipt = _fabric.load_config(
+            package_module, config_filename={config_filename!r}, config_path=CONFIG_PATH,
+            parameter_defaults={profile_defaults!r}, parameters=globals(),
+            adapter_override=ADAPTER_OVERRIDE, run_params_json=RUN_PARAMS_JSON, as_of=AS_OF,
+        )
+        runtime = config["runtime"]
+    """).lstrip()
+    execute = dedent("""
+        try:
+            import notebookutils
+        except ImportError:
+            notebookutils = None
+        notebook_runtime = getattr(notebookutils, "runtime", None)
+        is_pipeline_run = notebook_runtime is not None and notebook_runtime.context.get("isForPipeline", False)
+        result, summary, summary_json = _fabric.execute_deployed(
+            package_module, config, receipt=receipt, diagnostics=DIAGNOSTICS,
+        )
+        print(summary_json)
+        if is_pipeline_run:
+            notebookutils.notebook.exit(summary_json)
+    """).lstrip()
+    return overview, parameters, load, execute
 
 
-_FABRIC_READABLE_OUTPUTS = dedent('''
-    def describe_outputs(records, retained_frames):
-        from collections import Counter
-
-        groups = {}
-        labels = []
-        for index, record in enumerate(records):
-            destination = record["destination"]
-            delta = record["kind"] == "delta"
-            identity = destination
-            relative = "<output>"
-            if "://" not in destination:
-                path = Path(destination)
-                try:
-                    identity = path.resolve(strict=False)
-                except (OSError, RuntimeError):
-                    identity = path.absolute()
-                if not delta:
-                    relative = output_label(destination)
-            table = record.get("table")
-            if table and any(char in table for char in "/\\\\"):
-                table = None
-            file_label = (table or "delta_table") if delta else (
-                Path(destination).name if relative == "<output>" else relative
-            )
-            display_path = (output_root / relative).as_posix() if relative != "<output>" else relative
-            if display_path.startswith("/synfs/"):
-                display_path = relative
-            display = file_label if delta else display_path
-            _, file_label, entries = groups.setdefault((delta, identity), (display, file_label, []))
-            entries.append((record, index))
-            sheet = record.get("sheet_name")
-            labels.append((file_label, sheet, sheet or file_label))
-
-        available = [
-            index for index, record in enumerate(records)
-            if record["kind"] in {"file", "delta"} and record.get("frame_key") in retained_frames
-        ]
-        counts = Counter(labels[index][2] for index in available)
-        human_frames = {}
-        frame_names = {}
-        for index in available:
-            file_label, sheet, label = labels[index]
-            base = f"{file_label}::{sheet}" if sheet and counts[label] > 1 else label
-            name = base
-            suffix = 2
-            while name in human_frames:
-                name = f"{base}#{suffix}"
-                suffix += 1
-            human_frames[name] = retained_frames[records[index]["frame_key"]]
-            frame_names[index] = name
-
-        file_count = sum(not delta for delta, _ in groups)
-        table_count = len(groups) - file_count
-        totals = f"{file_count} {'file' if file_count == 1 else 'files'}"
-        if table_count:
-            totals += f", {table_count} Delta {'table' if table_count == 1 else 'tables'}"
-        print(f"Written outputs ({totals})", file=sys.stderr)
-        allowed_formats = {"csv", "json", "parquet", "yxdb", "excel", "blob", "email_draft",
-                           "render_html", "render_xlsx", "render_pdf", "delta"}
-        def order(item):
-            (delta, _), (_, _, entries) = item
-            return any(record["consumed"] for record, _ in entries), delta
-
-        for item in sorted(groups.items(), key=order):
-            _, (display, _, entries) = item
-            status = "handoff" if order(item)[0] else "final"
-            formats = dict.fromkeys(record["format"] for record, _ in entries if record["format"] in allowed_formats)
-            tags = " ".join(f"[{fmt}]" for fmt in formats)
-            print(f"  [{status}] {display} {tags}".rstrip(), file=sys.stderr)
-            for record, index in entries:
-                if "rows" not in record:
-                    continue
-                details = f'{record["rows"]} rows x {record["cols"]} cols'
-                if sheet := record.get("sheet_name"):
-                    details = f"{sheet!r}: {details} written"
-                if index in frame_names:
-                    details += f" -> frames[{frame_names[index]!r}]"
-                print(f"    {details}", file=sys.stderr)
-        return human_frames
-
-
-    frames = {}
-    retained_frames = result.get("frames", {}) if keep_frames else {}
-    if "output_records" in result:
-        frames = describe_outputs(result["output_records"], retained_frames)
-    elif keep_frames:
-        print("This wheel does not report individual writes. Regenerate it to expose written tables as frames.",
-              file=sys.stderr)
-    if not config.get("outputs") and keep_frames:
-        frames = retained_frames
-''').strip()
-
-
-def _notebook_cells(
-    platform: str, *, workflow_name: str, import_name: str, config_filename: str,
+def _databricks_notebook_cells(
+    *, workflow_name: str, import_name: str, config_filename: str,
     wheel_filename: str | None, options: dict[str, Any],
     build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> tuple[str, str, str, str]:
+    platform = "databricks"
     profile_parameters = {
         **_PROFILE_PARAMETERS[platform],
         "INPUT_SUBDIR": "input_subdir", "OUTPUT_SUBDIR": "output_subdir", "STORAGE_MODE": "default_format",
     }
     effective_options = {**_DEFAULT_OPTIONS[platform], **_COMMON_OPTIONS, **options}
-    root_key = "files_root" if platform == "fabric" else "volume_root"
+    root_key = "volume_root"
     search_dir = effective_options[root_key].rstrip("/") + "/packages"
     defaults = {name: effective_options[key] for name, key in profile_parameters.items()}
     defaults.update(ADAPTER_OVERRIDE="", PACKAGE_SEARCH_DIR=search_dir, CONFIG_PATH="", RUN_PARAMS_JSON="{}", AS_OF="")
@@ -599,90 +575,24 @@ def _notebook_cells(
         "STORAGE_MODE": f'  # "{storage}" for files or "delta" for tables',
         "ADAPTER_OVERRIDE": f'  # Leave empty for {_ADAPTERS[platform]} or use "local_fs" for a local run',
     }
-    if platform == "fabric":
-        defaults["WHEEL_OVERRIDE"] = ""
-        defaults["RETURN_FRAMES"] = True
-        comments["WHEEL_OVERRIDE"] = "  # Optional wheel filename in PACKAGE_SEARCH_DIR or absolute wheel path"
-        comments["RETURN_FRAMES"] = "  # Retain written tables in memory for interactive runs"
-        comments["INPUT_SUBDIR"] = "  # Relative to FILES_ROOT. Do not prefix with Files/."
-        comments["OUTPUT_SUBDIR"] = (
-            "  # Relative to FILES_ROOT. Omit Files/ and use a writable sibling for a read-only Shortcut."
-        )
     parameters = "\n".join(
         f"{name} = {repr(value) if isinstance(value, bool) else json.dumps(value, ensure_ascii=False)}{comments.get(name, '')}"
         for name, value in defaults.items()
     )
-    if platform == "fabric":
-        instructions = (
-            "Attach a default Lakehouse and upload the wheel or package folder to `Files/packages/`, "
-            "or add the wheel to the Fabric Environment. Use WHEEL_OVERRIDE to select a specific uploaded wheel. "
-            "Use the parameters cell to pass values from a Data Pipeline."
-        )
-        wheel_selection = dedent('''
-            if loaded is None:
-                if WHEEL_OVERRIDE:
-                    wheel_path = search_dir / WHEEL_OVERRIDE
-                    if not wheel_path.is_file():
-                        raise FileNotFoundError(f"WHEEL_OVERRIDE wheel was not found: {wheel_path}")
-                elif wheel_path is None or not wheel_path.is_file():
-                    replacements = sorted(path for path in search_dir.glob(f"{import_name}-*.whl") if path.is_file())
-                    if len(replacements) == 1:
-                        wheel_path = replacements[0]
-                        warnings.warn(f"Using replacement wheel {wheel_path.name} for {import_name}.")
-                    elif len(replacements) > 1:
-                        names = ", ".join(path.name for path in replacements)
-                        warnings.warn(f"Multiple replacement wheels for {import_name}: {names}. Set WHEEL_OVERRIDE.")
-            elif WHEEL_OVERRIDE and loaded_build == expected_build:
-                override_path = search_dir / WHEEL_OVERRIDE
-                active_archive = getattr(getattr(loaded, "__loader__", None), "archive", None)
-                active_file = getattr(loaded, "__file__", None)
-                try:
-                    override_path = override_path.resolve(strict=False)
-                    if active_archive is not None:
-                        matches_override = Path(active_archive).resolve(strict=False) == override_path
-                    else:
-                        matches_override = active_file is not None and (
-                            Path(active_file).resolve(strict=False).is_relative_to(override_path)
-                        )
-                except (OSError, RuntimeError):
-                    matches_override = False
-                if not matches_override:
-                    warnings.warn(f"{import_name} build {loaded_build} is already loaded. "
-                                  "Restart the kernel to select WHEEL_OVERRIDE.")
-        ''')
-        bridge = ""
-        execution_setup = dedent('''
-            try:
-                import notebookutils
-            except ImportError:
-                notebookutils = None
-            notebook_runtime = getattr(notebookutils, "runtime", None)
-            is_pipeline_run = notebook_runtime is not None and notebook_runtime.context.get("isForPipeline", False)
-            requested_frames = RETURN_FRAMES
-            if isinstance(requested_frames, str):
-                requested_frames = requested_frames.strip().casefold() not in {"", "false", "0", "no"}
-            keep_frames = bool(requested_frames) and not is_pipeline_run
-        ''').lstrip()
-        configure_frames = '    run_config = {**run_config, "runtime": {**run_config["runtime"], "return_frames": keep_frames}}'
-        readable_outputs = _FABRIC_READABLE_OUTPUTS
-        exit_code = 'if is_pipeline_run:\n    notebookutils.notebook.exit(summary_json)\n'
-    else:
-        wheel_selection = ""
-        execution_setup = configure_frames = readable_outputs = ""
-        instructions = (
-            "Upload the wheel or package folder to `PACKAGE_SEARCH_DIR` on the Unity Catalog volume, "
-            "or add the wheel as a library on the job or compute. Pass job parameters through the notebook widgets."
-        )
-        bridge = dedent('''
-            if "dbutils" in globals() and hasattr(dbutils, "widgets"):
-                widget_values = dbutils.widgets.getAll()
-                for name in parameter_defaults:
-                    if name in widget_values:
-                        globals()[name] = widget_values[name]
-                    else:
-                        dbutils.widgets.text(name, globals()[name])
-        ''').lstrip() + "\n"
-        exit_code = 'if "dbutils" in globals() and hasattr(dbutils, "notebook"):\n    dbutils.notebook.exit(summary_json)\n'
+    instructions = (
+        "Upload the wheel or package folder to `PACKAGE_SEARCH_DIR` on the Unity Catalog volume, "
+        "or add the wheel as a library on the job or compute. Pass job parameters through the notebook widgets."
+    )
+    bridge = dedent('''
+        if "dbutils" in globals() and hasattr(dbutils, "widgets"):
+            widget_values = dbutils.widgets.getAll()
+            for name in parameter_defaults:
+                if name in widget_values:
+                    globals()[name] = widget_values[name]
+                else:
+                    dbutils.widgets.text(name, globals()[name])
+    ''').lstrip() + "\n"
+    exit_code = 'if "dbutils" in globals() and hasattr(dbutils, "notebook"):\n    dbutils.notebook.exit(summary_json)\n'
 
     title = " ".join(workflow_name.splitlines())
     artifact = f"wheel `{wheel_filename}` or package folder" if wheel_filename else "package folder"
@@ -707,7 +617,7 @@ def _notebook_cells(
         parameter_defaults = {defaults!r}
 
         def _report_build_mismatch(message, error_type=RuntimeError):
-            {"warnings.warn(message, stacklevel=2)" if platform == "fabric" else "raise error_type(message)"}
+            raise error_type(message)
 
     ''').lstrip() + getsource(_normalize_mount_subdir) + "\n\n" + bridge + dedent(f'''
         import_name = {import_name!r}
@@ -724,7 +634,7 @@ def _notebook_cells(
                 "Restart the kernel to select the replacement wheel."
             )
         wheel_path = search_dir / wheel_filename if wheel_filename else None
-    ''').lstrip() + wheel_selection + dedent(f'''
+    ''').lstrip() + dedent(f'''
         if loaded is None:
             if wheel_path is not None and wheel_path.is_file():
                 sys.path.insert(0, str(wheel_path.resolve()))
@@ -794,64 +704,19 @@ def _notebook_cells(
             parameters = package_cli.validate_parameters(parameters, defaults=declared)
         config["parameters"] = parameters
     ''').lstrip()
-    if platform == "fabric":
-        lifecycle = dedent('''
-            hooks = run_config.get("events", {}).get("hooks", [])
-            if hooks:
-                import logging
-
-                io_name = import_name + ".io_utils"
-                io_utils = importlib.import_module(io_name) if importlib.util.find_spec(io_name) else None
-                lifecycle = getattr(io_utils, "workflow_lifecycle", None)
-                supports_events = callable(lifecycle) and getattr(io_utils, "NON_BLOCKING_WORKFLOW_EVENTS", False)
-                configure_log = getattr(io_utils, "configure_workflow_logging", None)
-                runnable_hooks = []
-                for hook in hooks:
-                    if not supports_events or (hook.get("kind") == "logging" and not callable(configure_log)):
-                        message = (f"Skipping workflow event {hook.get('id')} ({hook.get('when')}). "
-                                   "This package does not support running this hook safely on Fabric. "
-                                   "Regenerate the package to enable the hook.")
-                        print(message, file=sys.stderr)
-                        warnings.warn(message, RuntimeWarning)
-                    else:
-                        runnable_hooks.append(hook)
-                run_config = {
-                    **run_config,
-                    "events": {**run_config["events"], "hooks": runnable_hooks},
-                    "runtime": {**run_config["runtime"], "non_blocking_events": True},
-                }
-                if runnable_hooks:
-                    logger_levels = {io_name + ".events": logging.WARNING}
-                    if any(hook.get("kind") == "logging" for hook in runnable_hooks):
-                        logger_levels["workflow.audit"] = logging.INFO
-                    handler = logging.StreamHandler()
-                    reference_files.callback(handler.close)
-                    for name, level in logger_levels.items():
-                        logger = logging.getLogger(name)
-                        reference_files.callback(setattr, logger, "handlers", logger.handlers)
-                        reference_files.callback(setattr, logger, "propagate", logger.propagate)
-                        reference_files.callback(logger.setLevel, logger.level)
-                        logger.handlers = [handler]
-                        logger.propagate = False
-                        logger.setLevel(level)
-                    emitted = reference_files.enter_context(lifecycle(run_config))
-                    if emitted is not None:
-                        lifecycle_warnings = emitted
-        ''')
-    else:
-        lifecycle = dedent('''
-            if run_config.get("events", {}).get("hooks"):
-                workflow_lifecycle = importlib.import_module(import_name + ".io_utils").workflow_lifecycle
-                emitted = reference_files.enter_context(workflow_lifecycle(run_config))
-                if emitted is not None:
-                    lifecycle_warnings = emitted
-        ''')
+    lifecycle = dedent('''
+        if run_config.get("events", {}).get("hooks"):
+            workflow_lifecycle = importlib.import_module(import_name + ".io_utils").workflow_lifecycle
+            emitted = reference_files.enter_context(workflow_lifecycle(run_config))
+            if emitted is not None:
+                lifecycle_warnings = emitted
+    ''')
     execute = dedent('''
         # Execute and audit
         from contextlib import ExitStack
         import warnings
 
-        __EXECUTION_SETUP__
+
         lifecycle_warnings = ()
         with warnings.catch_warnings(record=True) as captured, ExitStack() as reference_files:
             warnings.simplefilter("always", RuntimeWarning)
@@ -866,7 +731,7 @@ def _notebook_cells(
                         path = reference_files.enter_context(resources.as_file(package_files.joinpath(*path.parts)))
                     local_references[key] = {**entry, "path": str(path)}
                 run_config = {**config, "references": local_references}
-        __CONFIGURE_FRAMES__
+
         __LIFECYCLE__
             result = run_pipeline(run_config)
 
@@ -902,7 +767,7 @@ def _notebook_cells(
                 pass
             return "<output>"
 
-        __READABLE_OUTPUTS__
+
         summary = {
             "stages": sum(event.get("kind") == "transform" for event in audit),
             "outputs": {key: output_label(path) for key, path in output_paths.items()},
@@ -918,11 +783,7 @@ def _notebook_cells(
         }
         summary_json = json.dumps(summary, default=str)
         print(summary_json)
-    ''').lstrip().replace("__EXECUTION_SETUP__", execution_setup).replace(
-        "__CONFIGURE_FRAMES__", configure_frames,
-    ).replace("__LIFECYCLE__", indent(lifecycle.strip(), "    ")).replace(
-        "__READABLE_OUTPUTS__", readable_outputs,
-    ) + "\n" + exit_code
+    ''').lstrip().replace("__LIFECYCLE__", indent(lifecycle.strip(), "    ")) + "\n" + exit_code
     return overview, parameters, load, execute
 
 
@@ -953,9 +814,9 @@ def render_fabric_notebook(
     wheel_filename: str | None, options: dict[str, Any],
     build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> dict[str, Any]:
-    return _ipynb(_notebook_cells("fabric", workflow_name=workflow_name, import_name=import_name,
-                                  config_filename=config_filename, wheel_filename=wheel_filename, options=options,
-                                  build_digest=build_digest, clock_parameter=clock_parameter))
+    return _ipynb(_fabric_notebook_cells(
+        workflow_name=workflow_name, import_name=import_name, config_filename=config_filename, options=options,
+    ))
 
 
 def render_databricks_notebook(
@@ -963,7 +824,7 @@ def render_databricks_notebook(
     wheel_filename: str | None, options: dict[str, Any],
     build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> dict[str, Any]:
-    return _ipynb(_notebook_cells("databricks", workflow_name=workflow_name, import_name=import_name,
+    return _ipynb(_databricks_notebook_cells(workflow_name=workflow_name, import_name=import_name,
                                   config_filename=config_filename, wheel_filename=wheel_filename, options=options,
                                   build_digest=build_digest, clock_parameter=clock_parameter))
 
@@ -973,7 +834,7 @@ def render_databricks_py(
     wheel_filename: str | None, options: dict[str, Any],
     build_digest: str | None = None, clock_parameter: str | None = None,
 ) -> str:
-    markdown, *code = _notebook_cells("databricks", workflow_name=workflow_name, import_name=import_name,
+    markdown, *code = _databricks_notebook_cells(workflow_name=workflow_name, import_name=import_name,
                                       config_filename=config_filename, wheel_filename=wheel_filename, options=options,
                                       build_digest=build_digest, clock_parameter=clock_parameter)
     overview = "\n".join(["# MAGIC %md", *(f"# MAGIC {line}" if line else "# MAGIC" for line in markdown.splitlines())])
@@ -1019,11 +880,7 @@ def onboard_package(
     manifest = _json_object(manifest_path) if manifest_path.is_file() else {}
     if case_config is not None:
         _apply_case_config(config, case_config, manifest)
-    clock_parameter = manifest.get("clock_parameter") or config.get("clock_parameter")
-    if not clock_parameter:
-        defaults = config.get("parameters", {})
-        if "as_of" in defaults and not defaults["as_of"]:
-            clock_parameter = "as_of"
+    clock_parameter = _resolve_clock_parameter(manifest, config)
     config["profile"] = {"adapter": _ADAPTERS[platform], "options": options}
     if any(key.startswith("command_") and _operation_delay(entry) is not None
            for key, entry in config.get("operations", {}).items()):
@@ -1091,6 +948,8 @@ def onboard_package(
         init_path = staging / package / "__init__.py"
         if not init_path.is_file():
             init_path.write_text(_PACKAGE_INIT, encoding="utf-8")
+        if platform == "fabric":
+            shutil.copyfile(Path(__file__).with_name("_fabric_runtime.py"), staging / package / "_fabric_runtime.py")
         build_digest = _build_digest(staging / package, config)
         config["build_digest"] = build_digest
         with init_path.open("a", encoding="utf-8", newline="\n") as stream:

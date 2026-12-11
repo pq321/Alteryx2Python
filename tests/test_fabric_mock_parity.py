@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import copyfile
 import sys
 from types import SimpleNamespace
+import warnings
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -138,7 +139,7 @@ def test_four_sheet_blob_handoff_copies_fresh_workbook_in_cli_and_fabric(tmp_pat
     assert [cell["id"] for cell in cells] == ["overview", "parameters", "load", "execute"]
     namespace = {}
     exec(cells[1]["source"], namespace)
-    assert namespace["RETURN_FRAMES"] is True
+    assert namespace["DIAGNOSTICS"] is False
     namespace.update(PACKAGE_SEARCH_DIR=str((bundle / report["wheel"]).parent),
                      AS_OF="2026-12-01T09:00:00")
     exits = []
@@ -149,29 +150,55 @@ def test_four_sheet_blob_handoff_copies_fresh_workbook_in_cli_and_fabric(tmp_pat
     monkeypatch.setattr(sys, "path", list(sys.path))
     try:
         exec(cells[2]["source"], namespace)
+        package_module = namespace["package_module"]
+        run_pipeline = package_module.run_pipeline
+        private_warning = "/synfs/private-host/secret-data.csv contains confidential cell values"
+
+        def run_with_warning(config):
+            warnings.warn(private_warning, RuntimeWarning)
+            return run_pipeline(config)
+
+        monkeypatch.setattr(package_module, "run_pipeline", run_with_warning)
         capsys.readouterr()
         exec(cells[3]["source"], namespace)
         captured = capsys.readouterr()
         summary = json.loads(captured.out)
+        assert "Fabric diagnostics:" not in captured.err
+        assert private_warning not in captured.err
         listing = captured.err.split("Written outputs (2 files)\n", 1)[1]
-        assert listing.index(f"[final] {mount.as_posix()}/output/{dated_name}") < listing.index(
-            f"[handoff] {mount.as_posix()}/output/{seed.name}"
+        final, handoff, *dimensions = listing.splitlines()
+        assert final == f"  [final] {mount.as_posix()}/output/{dated_name} [blob]"
+        assert handoff == f"  [handoff] {mount.as_posix()}/output/{seed.name} [excel]"
+        assert sorted(line.strip() for line in dimensions) == sorted(
+            f"{sheet!r}: 1 rows x 1 cols written" for sheet, _ in writers.values()
         )
         assert "output_" not in listing
+        assert "-> frames[" not in listing
         assert exits == []
-        assert {name: frame.shape for name, frame in namespace["frames"].items()} == {
-            sheet: (1, 1) for sheet, _ in writers.values()
-        }
-        for sheet in namespace["frames"]:
-            assert f"{sheet!r}: 1 rows x 1 cols written -> frames[{sheet!r}]" in listing
+        assert "frames" not in namespace and namespace["result"]["frames"] == {}
 
         context["isForPipeline"] = True
+        namespace["DIAGNOSTICS"] = True
         exec(cells[3]["source"], namespace)
         captured = capsys.readouterr()
         assert json.loads(captured.out) == summary
         assert exits == [captured.out.strip()]
-        assert namespace["frames"] == namespace["result"]["frames"] == {}
+        assert "frames" not in namespace and namespace["result"]["frames"] == {}
         assert "-> frames[" not in captured.err
+        details = json.loads(captured.err.split("Fabric diagnostics: ", 1)[1])
+        assert details == {
+            "origin": {"kind": "wheel", "basename": Path(report["wheel"]).name},
+            "files_root": "<files_root>", "input_subdir": "input", "output_subdir": "output",
+            "package_build_digest": report["build_digest"], "config_build_digest": report["build_digest"],
+            "warnings": {"RuntimeWarning": 1},
+        }
+        assert "/synfs/" not in captured.err and "confidential cell values" not in captured.err
+
+        context["isForPipeline"] = False
+        for disabled in ("", "false", "0", " NO "):
+            namespace["DIAGNOSTICS"] = disabled
+            exec(cells[3]["source"], namespace)
+            assert "Fabric diagnostics:" not in capsys.readouterr().err
     finally:
         for module in tuple(sys.modules):
             if module == report["import_name"] or module.startswith(report["import_name"] + "."):
@@ -340,8 +367,8 @@ def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch, capsys
                   toml='[parameters]\namount = 2\nas_of = "app"\nas_of_2 = ""\n')
     with pytest.raises(ValueError, match=r"config.toml and config.yaml disagree in: parameters"):
         onboard_package(package, tmp_path / "invalid", platform="fabric")
-    _write_config(package, yaml={"parameters": {"amount": 1, "as_of": "app", "as_of_2": "", "upload": ""}},
-                  toml='[parameters]\namount = 1\nas_of = "app"\nas_of_2 = ""\nupload = ""\n')
+    _write_config(package, yaml={"parameters": {"amount": 1, "as_of": "app", "as_of_2": "", "as_of_3": "", "upload": ""}},
+                  toml='[parameters]\namount = 1\nas_of = "app"\nas_of_2 = ""\nas_of_3 = ""\nupload = ""\n')
     (package / "manifest.json").write_text(
         '{"clock_parameter":"as_of_2","file_parameters":["upload"]}', encoding="utf-8",
     )
@@ -349,9 +376,18 @@ def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch, capsys
     case_config.write_text('{"parameters":{"amount":"3","upload":"C:/replay/only.csv"}}', encoding="utf-8")
     bundle = tmp_path / "bundle"
     report = onboard_package(package, bundle, platform="fabric", case_config=case_config)
-    assert report["parameters"] == {"amount": "3", "as_of": "app", "as_of_2": "", "upload": ""}
-    notebook = json.loads((bundle / report["notebook"]).read_text(encoding="utf-8"))
+    assert report["parameters"] == {"amount": "3", "as_of": "app", "as_of_2": "", "as_of_3": "", "upload": ""}
+    notebook_path = bundle / report["notebook"]
+    notebook_source = notebook_path.read_text(encoding="utf-8")
+    notebook = json.loads(notebook_source)
+    assert sum(bool(line.strip()) for cell in notebook["cells"] if cell["cell_type"] == "code"
+               for line in cell["source"].splitlines()) <= 60
+    for token in ("expected_build", "RETURN_FRAMES", "WHEEL_OVERRIDE", report["build_digest"], "as_of_2"):
+        assert token not in notebook_source
     replacement_root = tmp_path / "replacement"
+    (package / "manifest.json").write_text(
+        '{"clock_parameter":"as_of_3","file_parameters":["upload"]}', encoding="utf-8",
+    )
     replacement = onboard_package(package, replacement_root, platform="fabric", input_subdir="new",
                                   case_config=case_config)
     wheel = replacement_root / replacement["wheel"]
@@ -363,35 +399,49 @@ def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch, capsys
     exec(notebook["cells"][1]["source"], namespace)
     monkeypatch.setattr(sys, "path", list(sys.path))
     name = report["import_name"]
-    namespace.update(PACKAGE_SEARCH_DIR=str(wheel.parent), CONFIG_PATH=str(config_path), FILES_ROOT=str(tmp_path),
+    namespace.update(PACKAGE_SEARCH_DIR=str(wheel.parent), FILES_ROOT=str(tmp_path),
                      RUN_PARAMS_JSON='{"amount":"7"}', AS_OF="2026-12-01T09:00:00")
     try:
-        with pytest.warns(UserWarning) as reported:
-            exec(notebook["cells"][2]["source"], namespace)
-        messages = [str(warning.message) for warning in reported]
-        assert any(f"Using replacement wheel {wheel.name}" in message for message in messages)
-        assert any(f"Loaded {name} build '{replacement['build_digest']}'" in message for message in messages)
-        assert any("Config build 'custom-config-build'" in message for message in messages)
+        exec(notebook["cells"][2]["source"], namespace)
+        assert Path(namespace["package_module"].__loader__.archive) == wheel
+        assert namespace["config"]["profile"]["options"]["input_subdir"] == "new"
         exec(notebook["cells"][3]["source"], namespace)
         summary = json.loads(capsys.readouterr().out)
         assert summary["build_digest"] == replacement["build_digest"]
-        assert summary["expected_build_digest"] == report["build_digest"]
-        assert summary["config"]["build_digest"] == "custom-config-build"
+        assert "expected_build_digest" not in summary
+        assert summary["config"] == {
+            "filename": "config.fabric.yaml", "source": "package", "build_digest": replacement["build_digest"],
+            "sha256": hashlib.sha256((replacement_root / replacement["config"]).read_bytes()).hexdigest(),
+        }
         assert namespace["config"]["parameters"] == {
-            "amount": 7, "as_of": "app", "as_of_2": namespace["AS_OF"], "upload": "",
+            "amount": 7, "as_of": "app", "as_of_2": "", "as_of_3": namespace["AS_OF"], "upload": "",
         }
         assert namespace["runtime"]["as_of"] == namespace["AS_OF"]
-        namespace.update(RUN_PARAMS_JSON='{"extra": 1}', CONFIG_PATH="")
-        with pytest.warns(UserWarning) as reported, pytest.raises(ValueError, match="Unknown RUN_PARAMS_JSON.*extra"):
+
+        namespace.update(CONFIG_PATH=str(config_path), AS_OF="", RUN_PARAMS_JSON='{"as_of_3":"2026-12-02"}')
+        exec(notebook["cells"][2]["source"], namespace)
+        assert namespace["runtime"]["as_of"] == "2026-12-02"
+        assert namespace["receipt"] == {
+            "filename": "config.fabric.yaml", "source": "explicit", "build_digest": "custom-config-build",
+            "sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
+        }
+        assert json.loads(json.dumps(namespace["config"])) == namespace["config"]
+        namespace.update(RUN_PARAMS_JSON='{"extra": 1}')
+        with pytest.raises(ValueError, match="Unknown RUN_PARAMS_JSON.*extra"):
             exec(notebook["cells"][2]["source"], namespace)
-        assert any(replacement["build_digest"] in str(w.message) and "Restart the kernel" in str(w.message)
-                   for w in reported)
     finally:
         for module in tuple(sys.modules):
             if module == name or module.startswith(name + "."):
                 sys.modules.pop(module)
-    (bundle / "deployment.json").write_text(json.dumps({**report, "wheel": str(wheel)}), encoding="utf-8")
+    assert notebook_path.read_text(encoding="utf-8") == notebook_source
+    deployment_path = bundle / "deployment.json"
+    deployment_path.write_text(json.dumps({**report, "wheel": str(wheel)}), encoding="utf-8")
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     with pytest.raises(RuntimeError, match="Fabric deployment build mismatch"):
+        verify_fabric_deployment(bundle, inputs)
+    deployment_path.write_text(json.dumps(report), encoding="utf-8")
+    notebook["cells"][2]["source"] += "\nexpected_build = None\n"
+    notebook_path.write_text(json.dumps(notebook), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"Fabric deployment build mismatch: .*'notebook': None"):
         verify_fabric_deployment(bundle, inputs)

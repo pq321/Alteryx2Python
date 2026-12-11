@@ -174,6 +174,13 @@ def test_notebook_outputs_match_standalone_bytes(tmp_path, import_paths, platfor
             assert (output_dir / report["package"] / path).read_bytes() == content
             assert archive.read(f"{report['import_name']}/{path.as_posix()}") == content
         assert archive.read(f"{report['import_name']}/{config_path.name}") == config_path.read_bytes()
+        if platform == "fabric":
+            runtime_member = f"{report['import_name']}/_fabric_runtime.py"
+            runtime_bytes = (output_dir / report["package"] / "_fabric_runtime.py").read_bytes()
+            assert archive.read(runtime_member) == runtime_bytes
+            record = next(name for name in archive.namelist() if name.endswith(".dist-info/RECORD"))
+            assert any(row[0] == runtime_member for row in csv.reader(archive.read(record).decode().splitlines()))
+            assert not (package / "_fabric_runtime.py").exists()
     assert (output_dir / report["package"] / config_path.name).read_bytes() == config_path.read_bytes()
 
     inputs = tmp_path / "inputs"

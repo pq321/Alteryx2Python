@@ -224,10 +224,11 @@ for cell in cells:
         module = sys.modules[namespace["import_name"]]
         builds = {
             "deployment": request["build_digest"],
-            "notebook": namespace["expected_build"],
             "package": getattr(module, "__deployment_build__", None),
             "config": namespace["config"].get("build_digest"),
         }
+        if "expected_build" in namespace:
+            builds["notebook"] = namespace["expected_build"]
         if not builds["deployment"] or any(build != builds["deployment"] for build in builds.values()):
             raise RuntimeError(f"Fabric deployment build mismatch: {builds}")
         if not Path(module.__file__).parents[1].samefile(request["wheel"]):

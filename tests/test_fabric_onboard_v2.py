@@ -5,7 +5,6 @@ import importlib
 import json
 import os
 import sys
-import warnings
 from pathlib import Path
 import traceback
 from xml.etree import ElementTree as ET
@@ -246,6 +245,32 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
     assert "writable sibling" in parameter_cell["source"]
     namespace["PACKAGE_SEARCH_DIR"] = str((deployment / (report["wheel"] or report["package"])).parent)
     namespace["OUTPUT_SUBDIR"] = "Files/EUC-42028-output"
+    name = report["import_name"]
+    if batch:
+        legacy = tmp_path / "legacy" / name
+        legacy.mkdir(parents=True)
+        (legacy / "__init__.py").touch()
+        with monkeypatch.context() as context:
+            context.setattr(sys, "path", list(sys.path))
+            legacy_namespace = {**namespace, "PACKAGE_SEARCH_DIR": str(legacy.parent)}
+            try:
+                with pytest.raises(RuntimeError, match=r"Re-onboard and deploy the Fabric package, then restart the session\."):
+                    exec(load_cell["source"], legacy_namespace)
+                (legacy / "_fabric_runtime.py").write_text("import missing_fabric_runtime_test_dependency\n", encoding="utf-8")
+                importlib.invalidate_caches()
+                with pytest.raises(ModuleNotFoundError) as exc:
+                    exec(load_cell["source"], legacy_namespace)
+                assert exc.value.name == "missing_fabric_runtime_test_dependency"
+            finally:
+                sys.modules.pop(name, None)
+    else:
+        wheel = (deployment / report["wheel"]).resolve()
+        second = wheel.with_name(f"{name}-replacement.whl")
+        second.touch()
+        with pytest.raises(RuntimeError) as exc:
+            exec(load_cell["source"], namespace)
+        assert str(exc.value) == f"Multiple wheels for {name}: {', '.join(sorted([wheel.name, second.name]))}"
+        second.unlink()
     exec(load_cell["source"], namespace)
     config = namespace["config"]
     options = config["profile"]["options"]
@@ -254,7 +279,14 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
     assert Path(config["runtime"]["input_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028/input"
     assert Path(config["runtime"]["output_dir"]).as_posix() == "/lakehouse/default/Files/EUC-42028-output"
     if batch:
+        assert report["wheel"] is None
+        assert Path(namespace["_fabric"].__file__).parent == deployment / report["package"]
         return
+    second.touch()
+    loaded = namespace["package_module"]
+    exec(load_cell["source"], namespace)
+    assert namespace["package_module"] is loaded
+    assert Path(loaded.__loader__.archive) == wheel
 
     for value, expected in [
         ("/lakehouse/default/Files/EUC-42028-output", "EUC-42028-output"),
@@ -270,41 +302,37 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
     alias = tmp_path / "lakehouse" / "output"
     canonical = tmp_path / "synfs" / "output"
     outside = tmp_path / "private.csv"
-    override = alias / "selected.whl"
-    wheel = (deployment / report["wheel"]).resolve()
     resolve = Path.resolve
-    mount_resolutions = {alias: canonical, alias / "escape.csv": outside, override: wheel}
+    mount_resolutions = {alias: canonical, alias / "escape.csv": outside}
 
     def resolve_mount(path, *args, **kwargs):
         assert path != Path("main.default.result")
         return mount_resolutions[path] if path in mount_resolutions else resolve(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", resolve_mount)
-    loaded = namespace["package_module"]
-    assert Path(loaded.__loader__.archive) == wheel
-    monkeypatch.setattr(loaded, "__file__", None)
-    namespace["WHEEL_OVERRIDE"] = str(override)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        exec(load_cell["source"], namespace)
-    monkeypatch.setattr(loaded, "__loader__", None)
-    with pytest.warns(UserWarning, match="Restart the kernel to select WHEEL_OVERRIDE"):
-        exec(load_cell["source"], namespace)
-
     namespace["runtime"]["output_dir"] = str(alias)
-    namespace["RETURN_FRAMES"] = True
-    namespace["run_pipeline"] = lambda _: {"outputs": {
+    namespace["runtime"]["return_frames"] = True
+    outputs = {
         "report": canonical / "report.csv",
         "outside": outside,
         "escape": alias / "escape.csv",
         "traversal": alias / ".." / "private.csv",
         "table": "main.default.result",
         "empty": None,
-    }}
+    }
+
+    def run_pipeline(config):
+        assert config["runtime"]["return_frames"] is False
+        return {"outputs": outputs, "output_records": [
+            {"destination": str(outputs["escape"]), "kind": "file", "format": "csv", "consumed": False},
+        ]}
+
+    monkeypatch.setattr(loaded, "run_pipeline", run_pipeline)
     exec(execute_cell["source"], namespace)
     captured = capsys.readouterr()
-    assert "This wheel does not report individual writes" in captured.err
-    assert namespace["frames"] == {}
+    assert "[final] <output> [csv]" in captured.err
+    assert "escape.csv" not in captured.err
+    assert namespace["runtime"]["return_frames"] is True
     assert json.loads(captured.out)["outputs"] == {
         "report": "report.csv", "outside": "<output>", "escape": "<output>", "traversal": "<output>",
         "table": "<output>", "empty": None,
