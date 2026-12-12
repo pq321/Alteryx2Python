@@ -340,7 +340,7 @@ def _slot(node, dest, positions):
     if tool == "Formula" and path == ("FormulaFields", "FormulaField") and attr == "expression":
         return ("formula_fields", positions[-1], "expression"), "expression"
     if tool == "Filter" and path in {("Simple", "Operands", "Operand"), ("Operands", "Operand")} and not attr:
-        config = node.config.get("normalized", node.config)
+        config = node.normalized_config
         if tuple(config.get("simple_operand_path", ())) != path:
             raise UnsupportedLowering(f"Action does not target the active Simple Filter operand: {dest.path}")
         return ("simple_operand",), "simple_operand"
@@ -386,19 +386,19 @@ def _slot(node, dest, positions):
     if tool == "Directory" and first in {"Directory", "FileSpec", "IncludeSubDirs"} and len(path) == 1:
         return ({"Directory": "directory", "FileSpec": "file_spec", "IncludeSubDirs": "include_subdirs"}[first],), "option"
     if tool == "LockInInput" and path == ("Query",) and not attr:
-        config = node.config.get("normalized", node.config)
+        config = node.normalized_config
         return (("query",) if "query" in config else ("Query",)), "scalar"
     if tool == "RunCommand" and first in {"ProgramName", "Arguments", "WorkingDir"} and len(path) == 1 and not attr:
         return ({"ProgramName": "program_name", "Arguments": "arguments", "WorkingDir": "working_dir"}[first],), "command"
     if tool == "BlobConvert" and len(path) == 1 and not attr:
-        config = node.config.get("normalized", node.config)
+        config = node.normalized_config
         prefix = "to_" if config.get("to_blob") else "from_"
         if first.startswith(prefix):
             key = {"Field": "field", "Mode": "mode", "textCodePage": "text_code_page"}.get(first.removeprefix(prefix))
             if key:
                 return (key,), "option"
     if tool == "Sample" and path == ("Value",) and not attr:
-        config = node.config.get("normalized", node.config)
+        config = node.normalized_config
         active = {"First": "NNumber", "NPercent": "NPercent"}.get(config.get("mode"))
         if active and dest.index[-1] == ("name", active):
             return ("n",), "option"

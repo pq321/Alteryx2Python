@@ -35,7 +35,6 @@ from alteryx2python.tools.dbfileinput import (
 from alteryx2python.tools.dbfileoutput import (
     _format_option,
     delimited_output_options,
-    _line_ending,
     _max_records,
     xlsx_output_options,
     excel_preserve_format,
@@ -301,11 +300,11 @@ def validate_delivery_config(node, cfg, delivery_profile):
     if cfg.get("unsupported_options"):
         defects.append({"code": "unsupported_email_options",
                         "detail": f"Email configuration needs a template: {cfg['unsupported_options']}"})
-    for field in ("from", "to", "cc", "bcc", "subject", "body"):
-        if field == "body" and not cfg.get("body_enabled", True):
+    for key in ("from", "to", "cc", "bcc", "subject", "body"):
+        if key == "body" and not cfg.get("body_enabled", True):
             continue
-        if cfg.get(f"{field}_is_field") and not str(cfg.get(field) or "").strip():
-            defects.append({"code": "missing_email_field", "detail": f"Email {field} field name is empty"})
+        if cfg.get(f"{key}_is_field") and not str(cfg.get(key) or "").strip():
+            defects.append({"code": "missing_email_field", "detail": f"Email {key} field name is empty"})
     if not cfg.get("from") or not any(cfg.get(field) for field in ("to", "cc", "bcc")):
         defects.append({"code": "missing_email_address", "detail": "Email requires a sender and at least one recipient"})
     if delivery_profile != delivery.PROFILE:
@@ -482,7 +481,7 @@ def extract_config(
         return seen
 
     def configured_file(node):
-        cfg = node.config.get("normalized", node.config)
+        cfg = node.normalized_config
         filename_mode = cfg.get("multi_file_type", "").casefold() == "filename"
         if node.node_id in file_param_by_node or (cfg.get("multi_file") and not filename_mode):
             return None
@@ -494,7 +493,7 @@ def extract_config(
 
     # 3. Extract I/O & Reference nodes
     for node in workflow.nodes:
-        cfg = node.config.get("normalized", node.config)
+        cfg = node.normalized_config
         kind = node.tool_type
 
         if kind == "DbFileInput":
@@ -741,7 +740,7 @@ def extract_config(
             if not capability.supported:
                 raise UnsupportedLowering(capability.reason_detail)
             suffix, format_name = capability.suffix, capability.format_name
-            explicit_options = "FormatSpecificOptions" in node.config.get("raw", {})
+            explicit_options = "FormatSpecificOptions" in node.raw_config
             out_entry = {"path": p.as_posix(), "filename": p.name, "format": format_name}
             if format_name == "excel":
                 if node.node_id in file_param_by_node and node.node_id in raw_xml_files:

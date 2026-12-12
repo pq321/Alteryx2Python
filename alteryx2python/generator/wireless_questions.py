@@ -32,7 +32,7 @@ def expression_slots(node):
             for index, item in enumerate(config):
                 yield from walk(item, (*path, index))
 
-    yield from walk(node.config.get("normalized", node.config))
+    yield from walk(node.normalized_config)
 
 
 def bind_formula_questions(workflow, expressions, parameters, *, analysis=None):

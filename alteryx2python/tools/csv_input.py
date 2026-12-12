@@ -210,3 +210,14 @@ def read_csv_input(path, *, header=0, **options):
     if header is None:
         frame.columns = [f"Field_{index}" for index in range(1, len(frame.columns) + 1)]
     return frame
+
+
+def read_csv_text_table(path, *, field_length, **options):
+    if field_length is None:
+        return read_csv_input(path, **options)
+    frame = read_csv_input(path, dtype=str, **options)
+    output = frame.apply(lambda column: column.str.slice(stop=field_length))
+    output.attrs["alteryx_schema"] = [
+        {"name": name, "type": "V_WString", "size": field_length} for name in output.columns
+    ]
+    return output

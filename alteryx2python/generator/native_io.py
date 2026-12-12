@@ -275,7 +275,12 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
         path = _portable_input(raw, config.get("base_dir"), explicit_binding=explicit_binding)
         lines = [f"path = Path({path!r})" if not explicit_binding and _path(path).anchor else f"path = input_dir / {path!r}"]
     name_mode, recursive = input_file_options(config)
-    read_files = compiler.linker.function(read_input_files) if compiler is not None else "read_input_files"
+    # A fixed literal CSV needs no wildcard expansion, filename enrichment or union.
+    direct_csv = csv and compiler is not None and not parameter and name_mode == "none" and not any(
+        char in raw for char in "*?"
+    )
+    if not direct_csv:
+        read_files = compiler.linker.function(read_input_files) if compiler is not None else "read_input_files"
     arguments = f"name_mode={name_mode!r}, recursive={recursive!r}"
     limit = _record_limit(config)
     if yxdb:
@@ -311,6 +316,8 @@ def _input(config: dict, raw: str, selector: str | None, compiler) -> list[str]:
         if spec.subtype == "xls97":
             options["allow_legacy_xls"] = True
     reader_options = ", ".join(f"{key}={value!r}" for key, value in options.items())
+    if direct_csv:
+        return lines + [f"return {reader}(path, {reader_options})"]
     return lines + [f"return {read_files}(path, {reader}, {arguments}, {reader_options})"]
 
 

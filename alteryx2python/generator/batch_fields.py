@@ -75,7 +75,7 @@ def prepare_field_batch(workflow, root, answers, controls):
     # The control payload is a field list, not an alternate answer to probe.
     prepared = prepare_workflow(workflow, answers, static=True, analysis=analysis)
     node = next(item for item in prepared.nodes if item.node_id == formula)
-    cfg = node.config.get("normalized", node.config)
+    cfg = node.normalized_config
     if (cfg.get("copy_output") or cfg.get("change_field_type")
             or cfg.get("field_type", "").casefold() != "all"):
         return None
@@ -194,7 +194,7 @@ def prepare_schema_batch(workflow, root, answers, controls):
     prepared = prepare_workflow(workflow, answers, native_value_targets=True, static=True, analysis=analysis)
     for node in prepared.nodes:
         node_id = node.node_id
-        cfg = node.config.get("normalized", node.config)
+        cfg = node.normalized_config
         if node_id in selections:
             node.metadata["batch_select_fields"] = selections[node_id]
         if node_id in fields:

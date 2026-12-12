@@ -492,7 +492,7 @@ def _metadata_for_node(node: "NodeIR", context: "WorkflowContext") -> "ToolMetad
 
 
 def _normalized_config(node: "NodeIR") -> dict[str, object]:
-    normalized = node.config.get("normalized", node.config)
+    normalized = node.normalized_config
     if not isinstance(normalized, dict):
         return {}
     if node.tool_type == "AppendFields" and "order_changed" not in normalized:

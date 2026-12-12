@@ -2,28 +2,42 @@
 from __future__ import annotations
 
 import ast
-from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
 import hashlib
 import inspect
 import json
 import keyword
-from pathlib import Path
 import re
 import textwrap
+from copy import deepcopy
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from alteryx2python.expressions.errors import UnsupportedExpressionError
-from alteryx2python.generator.package_compiler import (
-    BindingSourceLinker, action_configuration, emit_action_code, lower_action_sqlite, lower_action_tabular,
+from alteryx2python.generator.binding_lowering import (
+    BindingSourceLinker,
+    action_configuration,
+    emit_action_code,
+    lower_action_sqlite,
+    lower_action_tabular,
     python_anchor_aliases,
 )
-from alteryx2python.generator.source_linker import UnsupportedLowering, strip_annotations, RemoveTracing, simplify_template
-from alteryx2python.generator.vectorized_lowering import expression_literal
+from alteryx2python.generator.expression_layout import row_helper
+from alteryx2python.generator.scalar import render_scalar, row_references
+from alteryx2python.generator.source_linker import (
+    RemoveTracing,
+    UnsupportedLowering,
+    simplify_template,
+    strip_annotations,
+)
 from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
-from alteryx2python.tools.crew_macros import BARRIER_TYPES, barrier_routes, ensure_fields, ordered_anchors
+from alteryx2python.tools.crew_macros import (
+    BARRIER_TYPES,
+    barrier_routes,
+    ensure_fields,
+    ordered_anchors,
+)
 from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
-
 
 TEMPLATE_VERSION = 'readable-python/2.2.0'
 # Each entry uses the checked-in implementation as a versioned source template.
@@ -55,7 +69,13 @@ def _literal(value):
 
 def _series_predicate(expression, frame, string_parameters=None):
     """Lower scalar predicates with equivalent Series behavior for known dtypes."""
-    from alteryx2python.expressions.ast import BinaryExpression, FieldReference, FunctionExpression, LiteralExpression, UnaryExpression
+    from alteryx2python.expressions.ast import (
+        BinaryExpression,
+        FieldReference,
+        FunctionExpression,
+        LiteralExpression,
+        UnaryExpression,
+    )
     from alteryx2python.generator.parameters import ParameterExpression
 
     fields = {}
@@ -272,73 +292,22 @@ class ReadablePythonGenerator:
         self.effect_batches = {}
 
     def expression(self, expression, literal_names=None):
-        from alteryx2python.generator.parameters import ParameterExpression
-        from alteryx2python.expressions.ast import (LiteralExpression, FieldReference, BinaryExpression,
-            ConditionalExpression, UnaryExpression, FunctionExpression)
-        from alteryx2python.expressions.functions import FUNCTION_REGISTRY
-        from alteryx2python.expressions.numeric import add_nullable, arithmetic_operand, compare_values, divide, modulo
-
-        def render(child):
-            return self.expression(child, literal_names)
-
-        if isinstance(expression, ParameterExpression):
-            return self.parameter_names[expression.name]
-        if isinstance(expression, LiteralExpression):
-            return (literal_names or {}).get(id(expression), expression_literal(expression.value))
-        if isinstance(expression, FieldReference):
-            constant = expression.name.strip('%')
+        def field(name):
+            constant = name.strip('%')
             parameters = getattr(self, 'current_parameter_names', {})
             if constant.startswith('Question.') and constant[9:] in parameters:
-                return f'row.get({expression.name!r}, {parameters[constant[9:]]})'
+                return f'row.get({name!r}, {parameters[constant[9:]]})'
             values = getattr(self, 'current_constants', {})
             if constant in values:
                 if self.reusable:
                     raise UnsupportedLowering(f'Workflow variable needs an explicit transform argument: {constant}')
                 import hashlib
-                name = identifier(constant).upper() + '_' + hashlib.sha256(repr(values[constant]).encode()).hexdigest()[:8].upper()
-                self.linker.definitions[name] = f'{name} = {values[constant]!r}'
-                return f'row.get({expression.name!r}, {name})'
-            return f'row[{expression.name!r}]'
-        if isinstance(expression, ConditionalExpression):
-            return f'({render(expression.true_value)} if bool({render(expression.condition)}) else {render(expression.false_value)})'
-        if isinstance(expression, UnaryExpression) and expression.operator == '!':
-            return f'(not bool({render(expression.operand)}))'
-        if isinstance(expression, UnaryExpression) and expression.operator == '-':
-            return f'(-{self.linker.function(arithmetic_operand)}({render(expression.operand)}))'
-        if isinstance(expression, FunctionExpression):
-            function = FUNCTION_REGISTRY.get(expression.name.upper())
-            if function is None:
-                raise UnsupportedLowering(f'Unknown expression function: {expression.name}')
-            name = self.linker.function(function)
-            if expression.name.upper() in {'DATETIMENOW', 'DATETIMETODAY', 'DATETIMESTART'}:
-                if expression.args:
-                    raise UnsupportedLowering(f'{expression.name} takes no arguments')
-                if self.reusable:
-                    self.reusable.needs_clock = True
-                return f'{name}(as_of)'
-            return f'{name}(' + ', '.join(render(arg) for arg in expression.args) + ')'
-        if isinstance(expression, BinaryExpression):
-            left, right = render(expression.left), render(expression.right)
-            operator = expression.operator
-            if operator in {'AND', 'OR'}:
-                return f'(bool({left}) {operator.lower()} bool({right}))'
-            if operator == '+':
-                return f'{self.linker.function(add_nullable)}({left}, {right})'
-            if operator == '%':
-                return f'{self.linker.function(modulo)}({left}, {right})'
-            if operator == '/':
-                return f'{self.linker.function(divide)}({left}, {right})'
-            if operator in {'-', '*', '^'}:
-                operand = self.linker.function(arithmetic_operand)
-                power = '**' if operator == '^' else operator
-                if not isinstance(expression.left, LiteralExpression) or expression.left.value is None:
-                    left = f'{operand}({left})'
-                if not isinstance(expression.right, LiteralExpression) or expression.right.value is None:
-                    right = f'{operand}({right})'
-                return f'({left} {power} {right})'
-            if operator in {'=', '==', '!=', '>', '>=', '<', '<='}:
-                return f'{self.linker.function(compare_values)}({left}, {right}, {operator!r})'
-        raise UnsupportedLowering(f'Unsupported expression AST: {type(expression).__name__}')
+                symbol = identifier(constant).upper() + '_' + hashlib.sha256(repr(values[constant]).encode()).hexdigest()[:8].upper()
+                self.linker.definitions[symbol] = f'{symbol} = {values[constant]!r}'
+                return f'row.get({name!r}, {symbol})'
+            return f'row[{name!r}]'
+
+        return render_scalar(self, expression, self.parameter_names, field, literal_names=literal_names, legacy=True)
 
     def _expand_macros(self, workflow, stack=()):
         from alteryx2python.app_bindings import decode_macro_caller_values
@@ -351,7 +320,7 @@ class ReadablePythonGenerator:
         for parent in list(result.nodes):
             if not parent.tool_type.startswith('Macro_'):
                 continue
-            config = parent.config.get('normalized', parent.config)
+            config = parent.normalized_config
             raw = config.get('macro_path', '')
             embedded = workflow.metadata.get('embedded_macros', {})
             bindings = workflow.metadata.get('embedded_macro_bindings', {})
@@ -454,6 +423,7 @@ class ReadablePythonGenerator:
         kind = node.tool_type
         if kind in {'WaitASecond', 'WaitSeconds', 'CReWWaitASecond'}:
             import math
+
             from alteryx2python.tools.wait import wait_for_frame
 
             seconds = float(config.get('seconds', 1))
@@ -519,64 +489,13 @@ class ReadablePythonGenerator:
                 '    for row in output.to_dict("records"):', '        row["_CurrentField_"] = row[field]',
                 f'        values.append({expression})', '    output[output_field] = values', 'return output']
         if kind == 'MultiRowFormula':
-            from alteryx2python.tools.multirowformula import _empty_row_values, _empty_value_for, _target_field, other_rows_mode
-            from alteryx2python.expressions.ast import FieldReference
-            from dataclasses import fields, is_dataclass
-            target = _target_field(config)
-            parsed = parse_expression(config['expression'])
-            expression = self.expression(parsed)
-            groups, dtype = config.get('group_by_fields', []), config.get('create_field_type', '')
-            references = {}
-            def collect(value):
-                if isinstance(value, FieldReference):
-                    matched = re.fullmatch(r'Row(-?\d+):(.+)', value.name)
-                    if matched and 0 < abs(int(matched[1])) <= int(config.get('num_rows', 1)):
-                        references[value.name] = (int(matched[1]), matched[2])
-                elif is_dataclass(value):
-                    for field in fields(value):
-                        collect(getattr(value, field.name))
-                elif isinstance(value, list):
-                    for item in value:
-                        collect(item)
-            collect(parsed)
-            group_key = f'tuple(row.get(field) for field in {groups!r})' if groups else '()'
-            other_rows = other_rows_mode(config)
-            empty = other_rows == 'Empty'
-            lines = [f'rows = {frame}.copy().to_dict("records")']
-            if empty and references:
-                lines.append(f'boundary = {self.linker.function(_empty_row_values)}({frame})')
-            if not config.get('update_field'):
-                initial = _empty_value_for(dtype)
-                lines += ['for row in rows:', f'    row[{target!r}] = {initial!r}']
-                if empty and references:
-                    lines.append(f'boundary[{target!r}] = {initial!r}')
-            lines += ['positions_by_group = {}', 'for index, row in enumerate(rows):',
-                f'    positions_by_group.setdefault({group_key}, []).append(index)',
-                'for positions in positions_by_group.values():', '    for position, index in enumerate(positions):']
-            loop = ['    record = rows[index]', '    row = dict(record)']
-            for reference, (offset, field) in references.items():
-                fallback = '(positions[0] if relative < 0 else positions[-1])' if other_rows == 'Nearest' else 'None'
-                boundary_value = f'boundary.get({field!r})' if empty else 'None'
-                loop += [f'    relative = position + {offset}', f'    neighbor = positions[relative] if 0 <= relative < len(positions) else {fallback}',
-                         f'    row[{reference!r}] = {boundary_value} if neighbor is None else rows[neighbor].get({field!r})']
-            conversion = ('bool' if dtype.lower() == 'bool' else 'int' if dtype.lower() in {'byte','int16','int32','int64'} else 'float' if dtype.lower() in {'fixeddecimal','double','float'} else None)
-            computed = f'computed if computed is None or pd.isna(computed) else {conversion}(computed)' if conversion else 'computed'
-            loop += ['    try:', f'        computed = {expression}', '    except TypeError:', '        computed = None',
-                     f'    record[{target!r}] = {computed}']
-            tail = [
-                f'output = {frame}.copy()',
-                f'output[{target!r}] = pd.Series([row[{target!r}] for row in rows], index=output.index, dtype=object)',
-            ]
-            if not config.get('update_field') and dtype and (config.get('create_field_size') or dtype != 'FixedDecimal'):
-                from alteryx2python.generator.native_fields import coerce, declaration
-                from alteryx2python.tools.field_contracts import STRING_TYPES
+            from alteryx2python.generator.stateful_lowering import lower_multirow_scalar
 
-                contract_size = config.get('create_field_size') if dtype in STRING_TYPES | {'FixedDecimal'} else None
-                tail += [
-                    f'output[{target!r}] = {coerce(self, f"output[{target!r}]", dtype, contract_size)}',
-                    declaration(self, 'output', target, dtype, contract_size),
-                ]
-            return lines + ['    ' + line for line in loop] + tail + ['return output']
+            parsed = self.parameter_expressions.get((node.node_id, ('expression',)))
+            if parsed is None:
+                parsed = parse_expression(config['expression'])
+            refs = row_references(parsed, int(config.get('num_rows', 1)))
+            return lower_multirow_scalar(self.linker, frame, config, refs, self.expression(parsed))
         if kind == 'Formula':
             lines = [f'output = {frame}.copy()']
             for index, field in enumerate(config.get('formula_fields', [])):
@@ -585,9 +504,16 @@ class ReadablePythonGenerator:
                     expression = self.expression(parsed)
                     from alteryx2python.expressions.ast import LiteralExpression
                     from alteryx2python.generator.parameters import ParameterExpression
+                    if len(expression) > 80 and not isinstance(parsed, (LiteralExpression, ParameterExpression)):
+                        helper = f"_calc_{identifier(field['field'])}"
+                        lines.extend(row_helper(helper, expression))
+                        expression = f"{helper}(row)"
                     values = f'[{expression}] * len(output)' if isinstance(parsed, (LiteralExpression, ParameterExpression)) else f'[{expression} for row in output.to_dict("records")]'
                     if field.get('type'):
-                        from alteryx2python.generator.native_fields import coerce, declaration
+                        from alteryx2python.generator.native_fields import (
+                            coerce,
+                            declaration,
+                        )
                         values = f'pd.Series({values}, index=output.index, dtype=object)'
                     lines.append(f'output[{field["field"]!r}] = {values}')
                     if field.get('type'):
@@ -603,6 +529,10 @@ class ReadablePythonGenerator:
             vector = _series_predicate(parsed, frame, string_parameters)
             literals = vector[2] if vector else {}
             expression = self.expression(parsed, {key: name for key, (name, _) in literals.items()})
+            helper_lines = []
+            if len(expression) > 60:
+                helper_lines = row_helper("_matches", expression)
+                expression = "_matches(row)"
             scalar = f'mask = pd.Series([bool({expression}) for row in {frame}.to_dict("records")], index={frame}.index, dtype=bool)'
             if vector:
                 guard, predicate, _ = vector
@@ -610,7 +540,7 @@ class ReadablePythonGenerator:
                 lines.extend([f'if {guard}:', f'    mask = {predicate}', 'else:', f'    {scalar}'])
             else:
                 lines = [scalar]
-            return [*lines, f'return {frame}.loc[mask].copy(), {frame}.loc[~mask].copy()']
+            return [*helper_lines, *lines, f'return {frame}.loc[mask].copy(), {frame}.loc[~mask].copy()']
         if kind == 'BlockUntilDone':
             return [f'return {frame}.copy(), {frame}.copy(), {frame}.copy()']
         if kind in BARRIER_TYPES:
@@ -684,7 +614,10 @@ class ReadablePythonGenerator:
             function = self.linker.function(stream_out_frame)
             return [f'return {function}({frame}, {fields!r}, {directions!r})']
         if kind in {'PortfolioComposerTable', 'PortfolioComposerText', 'PortfolioComposerLayout', 'AlteryxReportChartGui'}:
-            from alteryx2python.tools.report_fragments import report_operation, report_text
+            from alteryx2python.tools.report_fragments import (
+                report_operation,
+                report_text,
+            )
 
             try:
                 operation, options = report_operation(kind, config)
@@ -715,7 +648,9 @@ class ReadablePythonGenerator:
                               '    email_outputs[os.path.normcase(os.path.normpath(entry["path"]))] = next(iter(paths))'])
             return [*lines, 'return None']
         if kind == 'Email':
-            from alteryx2python.generator.config_extractor import validate_delivery_config
+            from alteryx2python.generator.config_extractor import (
+                validate_delivery_config,
+            )
 
             validation = validate_delivery_config(kind, config, self.profile)
             if validation["requires_profile"]:
@@ -737,7 +672,7 @@ class ReadablePythonGenerator:
         from alteryx2python.app_bindings import apply_macro_input_field_map
 
         child, controls, decoded, boundaries, stack = self.effect_batches[id(node)]
-        node_cfg = node.config.get("normalized", node.config)
+        node_cfg = node.normalized_config
         control_anchor = node_cfg.get("control_anchor") or ("Control" if "Control" in arguments else controls[0])
         if control_anchor not in arguments:
             raise UnsupportedLowering(f"Batch macro control input is missing: {control_anchor}")
@@ -754,7 +689,7 @@ class ReadablePythonGenerator:
             if value is None:
                 raise UnsupportedLowering(f"Batch macro data input is missing: {name}")
             if field_map := decoded.input_field_maps.get(name):
-                declared = boundary.config.get("normalized", boundary.config).get("fields", ())
+                declared = boundary.normalized_config.get("fields", ())
                 mapper = self.linker.function(apply_macro_input_field_map)
                 value = f"{mapper}({value}, {field_map!r}, {declared!r})"
             param = "macro_input_" + boundary.node_id
@@ -763,6 +698,7 @@ class ReadablePythonGenerator:
         artifact = ReadablePythonGenerator().generate(
             child, answers=decoded.answers, delivery_profile=self.profile, _macro_inputs=macro_inputs,
             _macro_stack=stack, _dynamic_questions=set(controls),
+            optimization_level=self.optimization_level, semantics=self.semantics,
         )
         control_names = {param["name"]: param["python_name"] for param in artifact.manifest["parameters"]}
         control_columns = [decoded.control_fields.get(name) for name in controls]
@@ -797,16 +733,27 @@ class ReadablePythonGenerator:
 
     def generate(self, workflow, *, answers=None, constants=None, parameter_mode='dynamic', delivery_profile=None,
                  log_event_ids=(), input_bindings=None, collect_expression_issues=False,
+                 optimization_level=2, semantics="strict",
                  _macro_inputs=None, _macro_stack=(), _dynamic_questions=None):
         # Generator instances are reusable without leaking previous helpers/configuration.
         self.__init__()
         self.profile = delivery_profile
-        from alteryx2python.generator.parameters import prepare_parameters, ParameterExpression
+        from alteryx2python.generator.parameters import (
+            ParameterExpression,
+            action_bindings_by_node, bind_target_inputs, prepare_parameters, validate_target_options,
+        )
         from alteryx2python.runtime.executor import (
-            _edge_connection_name, _next_input_anchor_name, _normalized_config, _topological_order, cancels_on_error,
+            _edge_connection_name,
+            _next_input_anchor_name,
+            _normalized_config,
+            _topological_order,
+            cancels_on_error,
         )
         from alteryx2python.runtime.scheduling import container_guards
         from alteryx2python.tools.registry import TOOL_REGISTRY
+        validate_target_options(optimization_level, semantics)
+        self.optimization_level = optimization_level
+        self.semantics = semantics
         original = deepcopy(workflow)
         if parameter_mode in {'dynamic', 'reusable'}:
             prepared, self.parameter_expressions, self.parameters = prepare_parameters(
@@ -817,7 +764,11 @@ class ReadablePythonGenerator:
         else:
             raise ValueError(f'Unknown parameter mode: {parameter_mode}')
         if parameter_mode == 'reusable':
-            from alteryx2python.generator.reusable import ReusablePipeline, active_transform_graph, validate_runtime_variables
+            from alteryx2python.generator.reusable import (
+                ReusablePipeline,
+                active_transform_graph,
+                validate_runtime_variables,
+            )
 
             prepared, omitted = active_transform_graph(prepared)
             unbound = prepared
@@ -829,14 +780,7 @@ class ReadablePythonGenerator:
         if input_bindings:
             if parameter_mode == 'reusable':
                 raise UnsupportedLowering('Pass input paths when running the reusable script')
-            from alteryx2python.input_bindings import apply_input_bindings
-
-            apply_input_bindings(prepared, input_bindings)
-            for key in ('parameter_bindings', 'action_bindings'):
-                prepared.metadata[key] = [
-                    item for item in prepared.metadata.get(key, [])
-                    if item['kind'] != 'file' or item['node_id'] not in input_bindings
-                ]
+            bind_target_inputs(prepared, input_bindings)
         reserved_parameters = {'input_dir', 'output_dir', 'allowed_commands', 'event_working_dir', 'command_working_dir',
             'checkpoints', 'config', 'inputs', 'context', 'pd', 'math', 'warnings', 're', 'html', 'os', 'hashlib', 'mimetypes', 'shlex', 'shutil',
             'subprocess', 'argparse', 'logging', 'log_run', 'workflow_error', 'workflow_log', 'as_of', 'deferred_messages',
@@ -858,20 +802,15 @@ class ReadablePythonGenerator:
             parameter['python_name'] = name
             self.parameter_names[parameter['name']] = name
         workflow = self._expand_macros(prepared, _macro_stack)
-        bindings_by_id = {}
         self.parameter_names['__as_of__'] = 'as_of'
-        for binding in prepared.metadata.get('action_bindings', ()):
-            if binding['kind'] != 'expression':
-                bindings_by_id.setdefault(binding['node_id'], []).append(binding)
-        dynamic_containers = {node_id for node_id, bindings in bindings_by_id.items()
-                              if any(binding['kind'] == 'disabled' for binding in bindings)}
+        bindings_by_id, dynamic_containers = action_bindings_by_node(prepared)
         has_email = any(node.tool_type in {'Email', 'MacroBatchEffect'} for node in workflow.nodes)
         from alteryx2python.runtime.executor import workflow_uses_amp
 
         sort_summary_groups = not workflow_uses_amp(prepared.source_xml)
         for node in workflow.nodes:
             if node.node_id in dynamic_containers:
-                node.config.get('normalized', node.config)['disabled'] = False
+                node.normalized_config['disabled'] = False
         by_id = {node.node_id: node for node in workflow.nodes}
         has_messages = any(node.tool_type == 'Message' for node in workflow.nodes)
         stop_on_error = cancels_on_error(prepared.source_xml)
@@ -883,7 +822,7 @@ class ReadablePythonGenerator:
             raise UnsupportedLowering('Reusable single-file export cannot preserve AppendFields output writes with CancelOnError=False. Use package export.')
         continue_after_command_error = not stop_on_error and any(node.tool_type == 'RunCommand' for node in workflow.nodes)
         continue_after_message_error = not stop_on_error and any(
-            node.tool_type == 'Message' and (node.config.get('normalized', node.config).get('type') or '').lower() in {'error', 'errorstop'}
+            node.tool_type == 'Message' and (node.normalized_config.get('type') or '').lower() in {'error', 'errorstop'}
             for node in workflow.nodes
         )
         possibly_missing_outputs = set()
@@ -895,8 +834,8 @@ class ReadablePythonGenerator:
             source, sink = by_id[edge.source_node_id], by_id[edge.target_node_id]
             if source.tool_type != 'Summarize' or sink.tool_type != 'Sort' or {source.node_id, sink.node_id} & bindings_by_id.keys():
                 continue
-            source_config = source.config.get('normalized', source.config)
-            sink_config = sink.config.get('normalized', sink.config)
+            source_config = source.normalized_config
+            sink_config = sink.normalized_config
             group_fields = [field for field in source_config.get('summarize_fields', []) if field['action'] == 'GroupBy']
             groups = [field['field'] for field in group_fields]
             columns = [field.get('rename') or field['field'] for field in source_config.get('summarize_fields', [])]
@@ -1066,13 +1005,15 @@ class ReadablePythonGenerator:
                         self.reusable.needs_clock = True
                 from alteryx2python.generator.native_io import lower_io
                 self.current_constants = node.metadata.get('workflow_constants', prepared.metadata.get('workflow_constants', {}))
-                from alteryx2python.generator.native_tabular import lower_tabular
                 from alteryx2python.generator.native_relational import lower_relational
                 from alteryx2python.generator.native_reshape import lower_reshape
+                from alteryx2python.generator.native_tabular import lower_tabular
                 aliases = {}
                 if node.tool_type == 'JupyterCode':
                     from alteryx2python.generator.python_tool import (
-                        lower_python_script, saved_python_script, skipped_python_outputs,
+                        lower_python_script,
+                        saved_python_script,
+                        skipped_python_outputs,
                     )
 
                     connected = {edge.source_anchor for edge in workflow.edges if edge.source_node_id == node_id}
@@ -1137,7 +1078,9 @@ class ReadablePythonGenerator:
                                 expression += f' + {separator + selector!r}'
                             overrides['file'] = ast.parse(expression, mode='eval').body
                         else:
-                            from alteryx2python.generator.native_io import _portable_input
+                            from alteryx2python.generator.native_io import (
+                                _portable_input,
+                            )
 
                             configured_path = _portable_input(
                                 path, config.get('base_dir'), explicit_binding=bool(config.get('explicit_input_binding')),
@@ -1192,7 +1135,9 @@ class ReadablePythonGenerator:
                             calls.append('        ' + ', '.join(node_vars) + ' = ' + name + '('
                                          + ', '.join(value for value in [empty_args, kwargs] if value) + ')')
                         else:
-                            from alteryx2python.generator.native_fields import empty_frame
+                            from alteryx2python.generator.native_fields import (
+                                empty_frame,
+                            )
                             for variable in node_vars:
                                 calls.extend('        ' + line for line in empty_frame(self, node.tool_type, config, empty, node.expected_output_schema, variable))
                 else:
@@ -1283,10 +1228,23 @@ class ReadablePythonGenerator:
             elif item['kind'] == 'Date':
                 self.linker.imports.add('from datetime import date')
             pipeline += textwrap.indent('\n'.join(validation_lines(item, name)), '    ') + '\n'
-        from alteryx2python.workflow_events import workflow_events, attachment_bindings, attachment_output, bind_logging_events
-        from alteryx2python.workflow_logging import configure_workflow_logging, start_workflow_log, emit_workflow_log
-        from alteryx2python.tools.delivery import run_checked_command, deliver_event_email, PROFILE
-        from alteryx2python.runtime.variables import resolve_variable_tokens, TOKEN
+        from alteryx2python.runtime.variables import TOKEN, resolve_variable_tokens
+        from alteryx2python.tools.delivery import (
+            PROFILE,
+            deliver_event_email,
+            run_checked_command,
+        )
+        from alteryx2python.workflow_events import (
+            attachment_bindings,
+            attachment_output,
+            bind_logging_events,
+            workflow_events,
+        )
+        from alteryx2python.workflow_logging import (
+            configure_workflow_logging,
+            emit_workflow_log,
+            start_workflow_log,
+        )
         raw_events = bind_logging_events(workflow_events(original.source_xml), log_event_ids)
         has_log = any(event.get('kind') == 'logging' for event in raw_events)
         event_constants = prepared.metadata.get('workflow_constants', {})
@@ -1318,7 +1276,9 @@ class ReadablePythonGenerator:
                         call = (f'{function}(log_run, {Path(original.source_file).stem!r}, {event["id"]!r}, '
                                 f'input_dir, len(workflow_warnings), {int(not success)}, {error})')
                     elif event.get('kind') == 'email':
-                        from alteryx2python.generator.config_extractor import validate_event_email
+                        from alteryx2python.generator.config_extractor import (
+                            validate_event_email,
+                        )
 
                         validation = validate_event_email(event, delivery_profile)
                         if validation["requires_profile"]:
@@ -1337,7 +1297,7 @@ class ReadablePythonGenerator:
                             path = 'input_dir / (' + value + ')'
                             if dynamic:
                                 for sink in workflow.nodes:
-                                    settings = sink.config.get('normalized', sink.config)
+                                    settings = sink.normalized_config
                                     if sink.tool_type == 'DbFileOutput':
                                         source = repr(str(settings.get('file', '')).partition('|||')[0])
                                         binding = next((binding for binding in prepared.metadata.get('parameter_bindings', [])
@@ -1408,7 +1368,8 @@ class ReadablePythonGenerator:
         entry_points = self.reusable.render(calls, self.parameters, self.linker) if self.reusable else pipeline + main
         source = header + self.linker.render() + '\n\n' + '\n\n'.join(self.functions) + entry_points
         from alteryx2python.generator.business_source import assemble
-        source, verification_source = assemble(source, self.mapping, native_python_functions)
+        source, verification_source = assemble(
+            source, self.mapping, native_python_functions, optimize=optimization_level == 2)
         parsed_source = ast.parse(source)
         from alteryx2python.generator.business_source import validate_business_source
         validate_business_source(parsed_source, native_python_functions)
@@ -1426,6 +1387,7 @@ class ReadablePythonGenerator:
             'workflow_id': original.workflow_id, 'source_sha256': original.source_hash,
             'generated_sha256': hashlib.sha256(source.encode()).hexdigest(),
             'delivery_profile': delivery_profile, 'bound_answers': {} if self.reusable else prepared.metadata.get('answers', {}),
+            'optimization_level': optimization_level, 'semantics': semantics,
             'parameter_mode': parameter_mode, 'constant_overrides': constants or {},
             'native_equivalence': 'unverified', 'python_differential': 'unverified',
             'helper_sha256': self.linker.digests, 'nodes': self.mapping}
@@ -1439,16 +1401,21 @@ class ReadablePythonGenerator:
             manifest['reusable'] = self.reusable.manifest()
         manifest['verification_sha256'] = hashlib.sha256(verification_source.encode()).hexdigest()
         manifest['compiler_sha256'] = {name:hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                                       for name in ('readable.py','source_linker.py','parameters.py', 'native_io.py', 'native_tabular.py', 'native_relational.py', 'native_reshape.py', 'native_fields.py', 'business_source.py', 'reusable.py', 'partial_eval.py', 'python_tool.py')}
+                                       for name in ('readable.py', 'binding_lowering.py', 'scalar.py', 'expression_layout.py', 'source_linker.py','parameters.py', 'native_io.py', 'native_tabular.py', 'native_relational.py', 'native_reshape.py', 'native_fields.py', 'business_source.py', 'reusable.py', 'partial_eval.py', 'python_tool.py')}
         package = Path(__file__).resolve().parents[1]
         compiler_paths = {Path(__file__).with_name(name).resolve() for name in manifest['compiler_sha256']}
         manifest['semantic_sha256'] = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                                        for path in sorted(package.rglob('*.py')) if path.resolve() not in compiler_paths}
-        from alteryx2python.tools.field_contracts import DEFAULT_SIZES, INTEGER_BYTES, STRING_TYPES
+        from alteryx2python.tools.field_contracts import (
+            DEFAULT_SIZES,
+            INTEGER_BYTES,
+            STRING_TYPES,
+        )
         from alteryx2python.tools.rank import RANK_METHODS
         manifest['semantic_constants'] = {'field_default_sizes': dict(DEFAULT_SIZES), 'integer_bytes': dict(INTEGER_BYTES),
                                           'string_types': sorted(STRING_TYPES), 'rank_methods': dict(RANK_METHODS)}
-        import pandas as pd
         import platform
+
+        import pandas as pd
         manifest['compiler_environment'] = {'python': platform.python_version(), 'pandas': pd.__version__}
         return ReadableArtifact(source, manifest, original, verification_source)

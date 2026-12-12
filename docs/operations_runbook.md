@@ -135,7 +135,7 @@ python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
 
 | Option | Values | When to Use |
 | --- | --- | --- |
-| `--format` | `auto` (default), `package`, `single-file` | Use `package` for production delivery and Fabric/Databricks onboarding (outputs `pipeline.py`, `transforms.py`, `io_utils.py`, `runner.py`, `cli.py`, `__main__.py`, `config.toml`, `config.yaml`, `manifest.json`). Use `single-file` only for a quick single `.py` file (`--output my_script.py`). |
+| `--format` | `auto` (default), `package`, `single-file` | Use `package` for production delivery and Fabric/Databricks onboarding (outputs `pipeline.py`, `transforms.py`, `io_utils.py`, `runner.py`, `settings.py`, `cli.py`, `__main__.py`, `config.toml`, `config.yaml`, `manifest.json`). Use `single-file` only for a quick single `.py` file (`--output my_script.py`). |
 | `--optimization-level`, `-O` | `2` (default), `0` | `2` = optimized delivery package (fused stages, cleaner code). `0` = unoptimized node-traceable debug package preserving every tool boundary. |
 | `--semantics` | `strict` (default), `modern` | `strict` enforces Alteryx fixed string widths/ANSI behavior. `modern` preserves full Unicode width and logs warnings instead of truncating. |
 | `--delivery-profile` | `xlsx-table-v1`, `html-draft-v1`, `html-smtp-v1` | **Required** if the workflow uses `PortfolioComposerRender` (`xlsx-table-v1`) or `Email` (`html-draft-v1` for local `.eml` drafts, `html-smtp-v1` for live SMTP). |
@@ -182,18 +182,23 @@ MyWorkflow_pkg/
 ├── __init__.py        # Exposes transform() and run_pipeline()
 ├── __main__.py        # Delegates `python <package_dir>` to cli.py:main()
 ├── cli.py             # Standalone CLI entrypoint (argparse + --interactive + --config)
+├── settings.py        # Configuration parser and shared CLI/Fabric parameter validation
 ├── pipeline.py        # High-level workflow orchestration (dataflow stages)
 ├── transforms.py      # Per-stage pandas/Python transformation functions
 ├── io_utils.py        # Self-contained CSV/Excel/YXDB/Blob/event I/O helpers
 ├── runner.py          # Runtime wiring connecting config, I/O, and pipeline
 ├── audit_utils.py     # Stdlib structured execution logger
 ├── config.toml        # Human-editable runtime paths & App parameters
-├── config.yaml        # JSON-compatible YAML config used by Fabric/Databricks notebooks
+├── config.yaml        # Compatibility snapshot of the initial settings
 ├── manifest.json      # Node map, parameters, compiler/semantic hashes
 └── references/        # Embedded TextInput reference tables (if any)
 ```
 
 ---
+
+Edit `config.toml` before running a package or onboarding it. The CLI and onboard command use this file when the manifest declares it. You can omit `config.yaml` for these packages. Legacy packages that declare no primary file still require matching settings when both files are present.
+
+The generated YAML files use JSON syntax and require no additional dependency. Install `PyYAML` in the environment reading a custom YAML file if you use YAML-specific syntax. This applies to the standalone CLI, the onboard command and the Fabric notebook.
 
 ## 4. Scenario 2: Batch Convert Multiple Workflows, Folders, or YXZP Archives
 
@@ -531,7 +536,7 @@ python -m alteryx2python onboard $package `
   --output-subdir "<workflow-slug>/output" `
   --storage-mode files
 ```
-*(Use `--storage-mode delta` if writing to Lakehouse Delta Tables under `/lakehouse/default/Tables` instead of files under `/lakehouse/default/Files`.)*
+Use `--storage-mode delta` to route supported tabular data to Lakehouse tables. Excel workbooks, reports, email drafts, binary files and packaged reference tables keep their file formats. A tabular entry can set `storage = "files"` to keep file delivery.
 
 **For a batch of packages (from `batch-convert`):**
 
@@ -611,17 +616,19 @@ You can also pass a Fabric deployment directory containing its wheel and noteboo
 Edit Cell 2 (tagged `parameters`) in the notebook:
 
 ```python
-FILES_ROOT = "/lakehouse/default/Files"
-TABLES_ROOT = "/lakehouse/default/Tables"
-INPUT_SUBDIR = "<workflow-slug>/input"
-OUTPUT_SUBDIR = "<workflow-slug>/output"
-STORAGE_MODE = "files"       # "files" for Lakehouse Files or "delta" for Delta Tables
+FILES_ROOT = None           # Inherit the deployed Files root
+TABLES_ROOT = None          # Inherit the deployed Tables root
+INPUT_SUBDIR = None         # Example override "my-workflow/input"
+OUTPUT_SUBDIR = None        # Example override "my-workflow/output"
+STORAGE_MODE = None         # Override with "files" or "delta"
 ADAPTER_OVERRIDE = ""        # Leave empty for fabric_onelake (use "local_fs" only for local testing)
 PACKAGE_SEARCH_DIR = "/lakehouse/default/Files/packages"
-CONFIG_PATH = "/lakehouse/default/Files/<workflow-slug>/config.fabric.yaml"
+CONFIG_PATH = ""            # Use the bundled configuration
 RUN_PARAMS_JSON = "{}"       # For .yxwz Analytic Apps, pass JSON parameters here
 AS_OF = ""                   # Optional fixed timestamp "YYYY-MM-DD HH:MM:SS"
 ```
+
+Leave the five storage parameters as Python `None` to inherit the selected configuration. An explicit value wins even if it matches the original build default. From a Data Pipeline, omit parameters you want to inherit. To edit a deployment, copy `config.fabric.yaml` and set `CONFIG_PATH` to that copy.
 
 Both subdirectories are relative to `FILES_ROOT`. Enter `<workflow-slug>/input` without a `Files/` prefix. If the input is a read-only OneLake Shortcut, point `OUTPUT_SUBDIR` to a writable sibling folder.
 

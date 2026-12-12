@@ -13,7 +13,7 @@ from alteryx2python.file_capabilities import option_has_content, resolve_file_ca
 from alteryx2python.file_capabilities import split_file_selection as _split_alteryx_file_reference
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.csv_input import input_field_names, read_csv_input
+from alteryx2python.tools.csv_input import input_field_names, read_csv_input, read_csv_text_table
 from alteryx2python.tools.flat_ascii import flat_layout_xml, read_flat_ascii
 from alteryx2python.tools.table_files import add_input_filename, excel_calendar_format, wildcard_files
 from alteryx2python.tools.union import stack_union_rows
@@ -135,17 +135,6 @@ def _read_csv(path: Path, config: dict[str, Any], *, text_fields=False) -> pd.Da
         **csv_input_options(config),
         **options,
     )
-
-
-def read_csv_text_table(path, *, field_length, **options):
-    if field_length is None:
-        return read_csv_input(path, **options)
-    frame = read_csv_input(path, dtype=str, **options)
-    output = frame.apply(lambda column: column.str.slice(stop=field_length))
-    output.attrs["alteryx_schema"] = [
-        {"name": name, "type": "V_WString", "size": field_length} for name in output.columns
-    ]
-    return output
 
 
 def excel_selection_options(selector, options, *, allow_bare=False):

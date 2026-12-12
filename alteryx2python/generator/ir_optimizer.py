@@ -105,17 +105,6 @@ def _slug(value: str) -> str:
     return cleaned or "macro"
 
 
-def _norm_cfg(node: NodeIR) -> dict[str, Any]:
-    return node.config.get("normalized", node.config)
-
-
-def _set_norm_cfg(node: NodeIR, updated: dict[str, Any]) -> None:
-    if "normalized" in node.config and isinstance(node.config["normalized"], dict):
-        node.config["normalized"] = updated
-    else:
-        node.config = updated
-
-
 def _rebuild_edge_lists(workflow: WorkflowIR) -> None:
     incoming: dict[str, list[str]] = {node.node_id: [] for node in workflow.nodes}
     outgoing: dict[str, list[str]] = {node.node_id: [] for node in workflow.nodes}
@@ -131,10 +120,10 @@ def _rebuild_edge_lists(workflow: WorkflowIR) -> None:
 
 def _container_scope(node: NodeIR, by_id: dict[str, NodeIR]) -> tuple[str, ...]:
     chain: list[str] = []
-    current = node.config.get("container_id") or _norm_cfg(node).get("container_id")
+    current = node.config.get("container_id") or node.normalized_config.get("container_id")
     while current and current in by_id:
         container = by_id[current]
-        cfg = _norm_cfg(container)
+        cfg = container.normalized_config
         is_dynamic = bool(container.metadata.get("disabled_parameter") or container.metadata.get("disabled_binding"))
         is_disabled = bool(cfg.get("disabled"))
         if container.tool_type == "ControlContainer" or is_dynamic or is_disabled:
@@ -248,7 +237,7 @@ def _known_output_columns(
     require_closed: bool = False,
 ) -> set[str] | None:
     """Find known names, requiring the complete runtime field set when requested."""
-    cfg = _norm_cfg(node)
+    cfg = node.normalized_config
     if not require_closed and node.tool_type == "TextInput":
         cols = {str(field) for field in cfg.get("fields", [])}
         return cols or None
@@ -318,7 +307,7 @@ def _columns_provably_dropped_before_sinks(
             return
         visited.add(state)
         node = by_id[node_id]
-        cfg = _norm_cfg(node)
+        cfg = node.normalized_config
         kind = node.tool_type
 
         if kind == "Select":
@@ -407,7 +396,7 @@ class _IROptimizer:
             for element in ET.fromstring(base.source_xml).iter("Node"):
                 if (boundary := boundaries.get(element.get("ToolID"))) is not None:
                     if name := element.findtext("Properties/Configuration/Name"):
-                        _norm_cfg(boundary).setdefault("name", name)
+                        boundary.normalized_config.setdefault("name", name)
         self.workflow.metadata["configuration_applied"] = True
         self.parameters: list[dict[str, Any]] = deepcopy(list(parameters or []))
         self.parameter_bindings: list[dict[str, Any]] = deepcopy(
@@ -521,20 +510,20 @@ class _IROptimizer:
             if evaluation is None:
                 continue
             table, producers = evaluation
-            replacement = single_replacement_expression(table, _norm_cfg(node))
+            replacement = single_replacement_expression(table, node.normalized_config)
             if replacement is None:
                 continue
             expression, assignment = replacement
             upstream = by_id[next(edge.source_node_id for edge in routes if edge.target_anchor == "Input")]
             columns = _known_output_columns(upstream, by_id, incoming) or set()
             if upstream.tool_type == "RecordID":
-                columns.add(str(_norm_cfg(upstream).get("field_name", "RecordID")))
+                columns.add(str(upstream.normalized_config.get("field_name", "RecordID")))
             if not {name.casefold() for name in _referenced_fields(expression)} <= {name.casefold() for name in columns}:
                 continue
             node.tool_type = node.tool_name = "Formula"
             node.input_anchors = [AnchorIR("Input", "input")]
             node.output_anchors = [AnchorIR("Output", "output")]
-            _set_norm_cfg(node, {"formula_fields": [assignment]})
+            node.normalized_config = {"formula_fields": [assignment]}
             for producer in producers:
                 removed.add(producer)
                 self._record_elimination(producer, node.node_id, "eliminated", "bound_static_replacement_rule")
@@ -559,14 +548,14 @@ class _IROptimizer:
         rewrites: dict[str, str] = {}
 
         for sample in self.workflow.nodes:
-            cfg = _norm_cfg(sample)
+            cfg = sample.normalized_config
             sample_edges = incoming.get(sample.node_id, [])
             if (sample.tool_type != "Sample" or cfg.get("mode") != "First" or cfg.get("n") != 1
                     or cfg.get("group_fields") or len(sample_edges) != 1
                     or sample_edges[0].target_anchor != "Input" or sample_edges[0].source_anchor != "Output"):
                 continue
             union = by_id[sample_edges[0].source_node_id]
-            union_cfg = _norm_cfg(union)
+            union_cfg = union.normalized_config
             branches = incoming.get(union.node_id, [])
             connections = {_edge_connection_name(edge): edge for edge in branches}
             order = union_cfg.get("output_order", [])
@@ -582,7 +571,7 @@ class _IROptimizer:
                 continue
             if any(node.metadata.get("ordered_macro_outputs") for node in nodes):
                 continue
-            fields = _norm_cfg(count).get("summarize_fields", [])
+            fields = count.normalized_config.get("summarize_fields", [])
             if (count.tool_type != "Summarize" or len(fields) != 1 or fields[0].get("action") != "Count"
                     or len(incoming.get(count.node_id, [])) != 1
                     or zero.tool_type != "TextInput" or incoming.get(zero.node_id)
@@ -591,7 +580,7 @@ class _IROptimizer:
             name = fields[0].get("rename") or fields[0].get("field")
             if not name:
                 continue
-            zero_cfg = _norm_cfg(zero)
+            zero_cfg = zero.normalized_config
             if zero_cfg.get("fields") != [name] or zero_cfg.get("rows") != [["0"]]:
                 continue
             if union_cfg.get("mode") != "Manual" or union_cfg.get("manual_inputs") != {
@@ -605,7 +594,7 @@ class _IROptimizer:
             if len(outgoing.get(count.node_id, [])) != 1:
                 continue
             count.expected_output_schema = deepcopy(sample.expected_output_schema or union.expected_output_schema)
-            _set_norm_cfg(count, {**_norm_cfg(count), "_ordered_count_fallback": True})
+            count.normalized_config = {**count.normalized_config, "_ordered_count_fallback": True}
             rewrites[sample.node_id] = count.node_id
             for node in (zero, union, sample):
                 removed.add(node.node_id)
@@ -685,7 +674,7 @@ class _IROptimizer:
         counts_by_path: dict[str, int] = {}
 
         for node in macro_nodes:
-            cfg = _norm_cfg(node)
+            cfg = node.normalized_config
             raw = str(cfg.get("macro_path", ""))
             base_dir = cfg.get("base_dir") or (Path(self.workflow.source_file).parent if self.workflow.source_file else ".")
             path = resolve_macro_path(raw, base_dir, embedded, bindings=bindings)
@@ -723,7 +712,7 @@ class _IROptimizer:
             parsed_child = XmlWorkflowParser().parse_xml(xml, path)
             parsed_child.metadata["embedded_macros"] = embedded
             parsed_child.metadata["embedded_macro_bindings"] = bindings
-            decoded = decode_macro_caller_values(_extract_macro_caller_answers(_norm_cfg(parent)), parsed_child)
+            decoded = decode_macro_caller_values(_extract_macro_caller_answers(parent.normalized_config), parsed_child)
             caller_answers = decoded.answers
             effects = summarize_macro_effects(parsed_child, embedded, bindings=bindings, stack=(*self._macro_stack, str(path)))
             parent.metadata["macro_effects"] = asdict(effects)
@@ -768,7 +757,7 @@ class _IROptimizer:
                 kind = "batch" if batch_el is not None else "iterative"
                 control_names = tuple(q.name for q in question_manifest(root) if q.kind == "ControlParam")
                 group_by = {}
-                control_anchor = _norm_cfg(parent).get("control_anchor")
+                control_anchor = parent.normalized_config.get("control_anchor")
                 if batch_el is not None and decoded.macro_settings.get("BatchMacroGroupBy"):
                     from alteryx2python.tools.macro_engine import parse_batch_group_by
 
@@ -881,8 +870,8 @@ class _IROptimizer:
                 parent.metadata["macro_control_fields"] = decoded.control_fields
                 if group_by:
                     parent.metadata["macro_group_by"] = group_by
-                if "control_field" in _norm_cfg(parent) and len(control_names) == 1:
-                    parent.metadata["macro_control_fields"][control_names[0]] = _norm_cfg(parent)["control_field"]
+                if "control_field" in parent.normalized_config and len(control_names) == 1:
+                    parent.metadata["macro_control_fields"][control_names[0]] = parent.normalized_config["control_field"]
                 parent.output_anchors = [AnchorIR(name, "output") for name in self.loop_macros[macro_key].output_anchors]
                 self.provenance[parent.node_id] = {
                     "status": "loop_macro_call",
@@ -972,7 +961,7 @@ class _IROptimizer:
         macro_path: str,
     ) -> None:
         prefix = f"{parent.node_id}__"
-        parent_container = parent.config.get("container_id") or _norm_cfg(parent).get("container_id")
+        parent_container = parent.config.get("container_id") or parent.normalized_config.get("container_id")
         incoming = [e for e in self.workflow.edges if e.target_node_id == parent.node_id]
         outgoing = [e for e in self.workflow.edges if e.source_node_id == parent.node_id]
         self.workflow.edges = [
@@ -994,7 +983,7 @@ class _IROptimizer:
         # Map each MacroInput directly from outer incoming edge to inner target nodes when connected
         input_source_map: dict[str, tuple[str, str]] = {}
         for m_in in macro_inputs:
-            in_name = boundary_names.get(m_in.source_tool_id or m_in.node_id) or _norm_cfg(m_in).get("name") or "Input"
+            in_name = boundary_names.get(m_in.source_tool_id or m_in.node_id) or m_in.normalized_config.get("name") or "Input"
             matches = [e for e in incoming if e.target_anchor == in_name]
             if not matches and len(incoming) == 1 and len(macro_inputs) == 1:
                 matches = incoming
@@ -1007,7 +996,7 @@ class _IROptimizer:
         # Map each MacroOutput's upstream source to outer outgoing consumers
         output_source_map: dict[str, tuple[str, str]] = {}
         for m_out in macro_outputs:
-            out_name = boundary_names.get(m_out.source_tool_id or m_out.node_id) or _norm_cfg(m_out).get("name") or "Output"
+            out_name = boundary_names.get(m_out.source_tool_id or m_out.node_id) or m_out.normalized_config.get("name") or "Output"
             up_edges = child_in_edges.get(m_out.node_id, [])
             if len(up_edges) == 1:
                 up = up_edges[0]
@@ -1033,7 +1022,7 @@ class _IROptimizer:
                     cloned.metadata["trace_anchor_aliases"] = aliases
             if first_inlined_id is None:
                 first_inlined_id = cloned.node_id
-            cfg = _norm_cfg(cloned)
+            cfg = cloned.normalized_config
             if cloned.config.get("container_id"):
                 cloned.config["container_id"] = prefix + str(cloned.config["container_id"])
             elif parent_container:
@@ -1134,7 +1123,7 @@ class _IROptimizer:
             if _container_scope(source_node, by_id) != _container_scope(append_node, by_id):
                 continue
 
-            append_cfg = _norm_cfg(append_node)
+            append_cfg = append_node.normalized_config
             try:
                 cartesian_mode(append_cfg)
             except ValueError:
@@ -1150,7 +1139,7 @@ class _IROptimizer:
             ):
                 continue
 
-            src_cfg = _norm_cfg(source_node)
+            src_cfg = source_node.normalized_config
             col_names = [str(f) for f in src_cfg.get("fields", [])]
             rows = src_cfg.get("rows", [])
             if (
@@ -1250,7 +1239,7 @@ class _IROptimizer:
                 append_node.tool_name = "Formula"
                 append_node.input_anchors = [AnchorIR("Input", "input")]
                 append_node.output_anchors = [AnchorIR("Output", "output")]
-                _set_norm_cfg(append_node, {"formula_fields": formula_fields})
+                append_node.normalized_config = {"formula_fields": formula_fields}
                 for idx, col_name in enumerate(surviving_cols):
                     self.parameter_expressions[(append_node.node_id, ("formula_fields", idx, "expression"))] = col_to_param[col_name]
                 self.workflow.edges = [
@@ -1308,7 +1297,7 @@ class _IROptimizer:
                 return
             visited.add(key)
             node = by_id[node_id]
-            cfg = _norm_cfg(node)
+            cfg = node.normalized_config
             next_active = dict(active)
 
             if node.tool_type == "Formula":
@@ -1364,20 +1353,20 @@ class _IROptimizer:
         removable_containers: set[str] = set()
         for node in self.workflow.nodes:
             if node.tool_type == "ToolContainer":
-                cfg = _norm_cfg(node)
+                cfg = node.normalized_config
                 if not cfg.get("disabled") and node.node_id not in self._dynamic_nodes and not node.metadata.get("disabled_parameter"):
                     removable_containers.add(node.node_id)
 
         if removable_containers:
             for node in self.workflow.nodes:
-                cid = node.config.get("container_id") or _norm_cfg(node).get("container_id")
+                cid = node.config.get("container_id") or node.normalized_config.get("container_id")
                 while cid in removable_containers:
                     parent_c = by_id[cid]
-                    cid = parent_c.config.get("container_id") or _norm_cfg(parent_c).get("container_id")
+                    cid = parent_c.config.get("container_id") or parent_c.normalized_config.get("container_id")
                 if "container_id" in node.config:
                     node.config["container_id"] = cid
-                if isinstance(_norm_cfg(node), dict) and "container_id" in _norm_cfg(node):
-                    _norm_cfg(node)["container_id"] = cid
+                if isinstance(node.normalized_config, dict) and "container_id" in node.normalized_config:
+                    node.normalized_config["container_id"] = cid
 
         kept_nodes: list[NodeIR] = []
         removed_ids: set[str] = set()
@@ -1395,7 +1384,7 @@ class _IROptimizer:
                 self._record_elimination(node.node_id, None, "eliminated", "enabled_tool_container")
                 changed = True
             elif node.tool_type == "Email" and any(
-                _norm_cfg(by_id[parent]).get("disabled") and parent not in self._dynamic_nodes and not by_id[parent].metadata.get("disabled_parameter")
+                by_id[parent].normalized_config.get("disabled") and parent not in self._dynamic_nodes and not by_id[parent].metadata.get("disabled_parameter")
                 for parent in _container_scope(node, by_id)
             ):
                 # A statically disabled SMTP sink does not need a delivery profile.
@@ -1431,7 +1420,7 @@ class _IROptimizer:
             outs = outgoing.get(node.node_id, [])
             if len(inc) != 1 or not outs:
                 continue
-            if not node.expected_output_schema and _is_identity_select(_norm_cfg(node)):
+            if not node.expected_output_schema and _is_identity_select(node.normalized_config):
                 up = inc[0]
                 if _container_scope(by_id[up.source_node_id], by_id) != _container_scope(node, by_id):
                     continue
@@ -1529,13 +1518,13 @@ class _IROptimizer:
                 continue
 
             composed = _compose_select_configs(
-                {**_norm_cfg(first), "expected_output_schema": first.expected_output_schema},
-                _norm_cfg(second),
+                {**first.normalized_config, "expected_output_schema": first.expected_output_schema},
+                second.normalized_config,
             )
             if composed is None:
                 continue
 
-            _set_norm_cfg(first, composed)
+            first.normalized_config = composed
             first.expected_output_schema = deepcopy(second.expected_output_schema)
             bridge_edge_id = outs[0].edge_id
             self.workflow.edges = [
@@ -1576,12 +1565,12 @@ class _IROptimizer:
                 continue
             consts1 = first.metadata.get("workflow_constants") or self.workflow.metadata.get("workflow_constants") or {}
             consts2 = second.metadata.get("workflow_constants") or self.workflow.metadata.get("workflow_constants") or {}
-            if not _compatible_formula_constants(_norm_cfg(first), _norm_cfg(second), consts1, consts2):
+            if not _compatible_formula_constants(first.normalized_config, second.normalized_config, consts1, consts2):
                 continue
             if consts1 or consts2:
                 first.metadata["workflow_constants"] = {**consts1, **consts2}
 
-            cfg1, cfg2 = _norm_cfg(first), _norm_cfg(second)
+            cfg1, cfg2 = first.normalized_config, second.normalized_config
             fields1 = list(cfg1.get("formula_fields", []))
             fields2 = list(cfg2.get("formula_fields", []))
             offset = len(fields1)
@@ -1622,7 +1611,7 @@ class _IROptimizer:
             outs = outgoing.get(node.node_id, [])
             if not outs:
                 continue
-            cfg = _norm_cfg(node)
+            cfg = node.normalized_config
             if node.tool_type == "Select" and node.node_id not in self._dynamic_nodes and not self._dynamic_nodes.intersection(by_id):
                 s_fields = cfg.get("select_fields", [])
                 selected_explicit = [
@@ -1666,7 +1655,7 @@ def _columns_read_before_drop(
             return
         visited.add(node_id)
         node = by_id[node_id]
-        cfg = _norm_cfg(node)
+        cfg = node.normalized_config
         kind = node.tool_type
 
         if kind == "Select":

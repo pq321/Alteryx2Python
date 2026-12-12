@@ -65,7 +65,7 @@ def summarize_macro_effects(workflow, embedded=None, *, bindings=None, stack=(),
     has_disabled_python = False
     validations = {"ActionError"} if has_interface_validation(workflow) else set()
     for node in workflow.nodes:
-        cfg = node.config.get("normalized", node.config)
+        cfg = node.normalized_config
         disabled = ((node.tool_type == "JupyterCode" or node.tool_type.startswith("Macro_"))
                     and not effect_is_enabled(node, by_id, workflow.edges, dynamic_containers=dynamic))
         if node.tool_type == "JupyterCode" and disabled:
@@ -105,7 +105,7 @@ def macro_call_effects(node, embedded, *, bindings=None, stack=(), cache=None):
     from alteryx2python.generator.macro_sources import resolve_macro_path
     from alteryx2python.parser.xml_parser import XmlWorkflowParser
 
-    cfg = node.config.get("normalized", node.config)
+    cfg = node.normalized_config
     raw = cfg.get("macro_path")
     path = resolve_macro_path(raw, cfg.get("base_dir", "."), embedded, bindings=bindings) if raw else None
     if path is None or str(path) in stack:

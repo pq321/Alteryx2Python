@@ -97,7 +97,7 @@ def _add_row_references(
 
 def multirow_frame(
     input_frame, target_field, evaluate_row, *, group_by_fields, num_rows,
-    other_rows, update_field, create_type, create_size,
+    other_rows, update_field, create_type, create_size, previous=None,
 ):
     """Evaluate neighbors within each group in stable ascending group order."""
     ensure_fields_exist(input_frame, group_by_fields)
@@ -124,13 +124,18 @@ def multirow_frame(
         else {}
     )
 
+    previous_rows = previous.to_dict("records") if previous is not None else None
     for positions in positions_by_group.values():
         for group_index, index in enumerate(positions):
             row = rows[index]
             row_context = dict(row)
-            _add_row_references(
-                row_context, rows, group_index, positions, num_rows, other_rows, field_types, boundary,
-            )
+            if previous_rows is None:
+                _add_row_references(
+                    row_context, rows, group_index, positions, num_rows, other_rows, field_types, boundary,
+                )
+            else:
+                for name, value in previous_rows[index].items():
+                    row_context[f"Row-1:{name}"] = value if index else boundary.get(name)
             try:
                 computed = evaluate_row(row_context, field_types)
             except TypeError:

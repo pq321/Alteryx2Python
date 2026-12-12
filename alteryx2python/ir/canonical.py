@@ -143,7 +143,7 @@ def build_canonical_plan(
     for node in workflow.nodes:
         variant = node.tool_type
         kind = OperatorKind.MACRO if variant.startswith("Macro_") else _KINDS.get(variant, OperatorKind.EXTENSION)
-        config = node.config.get("normalized", node.config)
+        config = node.normalized_config
         formulas = tuple(
             Formula(path, bound_expressions.get((node.node_id, path)) or parse_expression(text))
             for path, text in _expressions(variant, config)

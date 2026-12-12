@@ -10,7 +10,7 @@ from typing import Any
 
 import pandas as pd
 
-from alteryx2python.certification import assert_nodes_certifiable, certification_issues_for_nodes
+from alteryx2python.certification import certification_issues_for_nodes
 from alteryx2python.equivalence import run_equivalence, run_equivalence_suite
 from alteryx2python.native_runner import run_native
 from alteryx2python.compact import build_compact_workflow
@@ -1490,9 +1490,10 @@ def _readable_command(args):
                 'nodes': len(artifact.manifest['nodes']), 'native_equivalence': 'unverified'}, 0
     artifact = ReadablePythonGenerator().generate(workflow, answers=answers, constants=constants,
         parameter_mode=args.parameter_mode, delivery_profile=args.delivery_profile, log_event_ids=args.log_event,
-        input_bindings=parse_input_bindings(args.bind_input))
+        input_bindings=parse_input_bindings(args.bind_input), optimization_level=opt_level, semantics=semantics)
     paths = artifact.write(args.output)
     return {'status': 'generated', 'phase': 2, 'format': 'single-file',
+            'optimization_level': opt_level, 'semantics': semantics,
             'files': [str(path.resolve()) for path in paths],
             'nodes': len(artifact.manifest['nodes']), 'native_equivalence': 'unverified'}, 0
 

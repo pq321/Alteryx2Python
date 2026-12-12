@@ -415,6 +415,14 @@ class SourceLinker:
         identity = (module, function.__qualname__, repr(sorted((bindings or {}).items())))
         if identity not in self._names:
             base = '_' + module.rsplit('.', 1)[-1] + '_' + function.__name__.lstrip('_')
+            base = {
+                "_numeric_arithmetic_operand": "_number",
+                "_numeric_compare_values": "_compare",
+                "_numeric_add_nullable": "_add",
+                "_numeric_apply_binary_series": "_apply_binary_series",
+                "_fields_field_value": "_field",
+                "_fields_record_fields": "_record_fields",
+            }.get(base, base)
             name, suffix = base, 1
             while name in self._names.values():
                 suffix += 1

@@ -326,7 +326,7 @@ def attach_macro_ordering(workflow, embedded, *, bindings=None, tolerate_unreada
     for node in workflow.nodes:
         if not node.tool_type.startswith('Macro_'):
             continue
-        cfg = node.config.get('normalized', node.config)
+        cfg = node.normalized_config
         path = resolve_macro_path(cfg.get('macro_path', ''), cfg.get('base_dir', '.'), embedded, bindings=bindings)
         if path is not None:
             try:

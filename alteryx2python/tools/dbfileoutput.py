@@ -34,11 +34,11 @@ def _format_option(config: dict[str, Any], name: str, default: str = "") -> str:
     return default if value is None else str(value)
 
 
-def _resolve_path(path_value: str, base_dir: str | None) -> Path:
+def _resolve_path(path_value: str, root: str | None) -> Path:
     path_value = _expand_alteryx_path_tokens(path_value)
     path = Path(path_value)
-    if not path.is_absolute() and base_dir:
-        path = Path(base_dir) / path
+    if not path.is_absolute() and root:
+        path = Path(root) / path
     return path.resolve()
 
 

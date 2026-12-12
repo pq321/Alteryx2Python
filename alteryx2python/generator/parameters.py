@@ -7,7 +7,7 @@ from pathlib import PurePath, PureWindowsPath
 from alteryx2python.file_capabilities import split_table_reference
 from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, xml_root
 from alteryx2python.generator.action_bindings import (
-    BindingExpression, ConfigurationBinding, ParameterExpression, binding_data_expression,
+    BindingExpression, ConfigurationBinding, ParameterExpression as ParameterExpression, binding_data_expression,
     emit_binding_expression, legacy_parameter_binding, lower_action_bindings, question_text_binding,
 )
 from alteryx2python.generator.source_linker import UnsupportedLowering
@@ -17,6 +17,35 @@ from alteryx2python.runtime.app_config import (
 
 
 BOOLEAN_QUESTIONS = {"BooleanGroup", "CheckBox", "CheckBoxGroup", "RadioGroup", "RadioButton", "RadioButtonGroup"}
+
+
+def validate_target_options(optimization_level: int, semantics: str) -> None:
+    if optimization_level not in {0, 2}:
+        raise ValueError("Target optimization level must be 0 or 2")
+    if semantics not in {"strict", "modern"}:
+        raise ValueError("Target semantics must be 'strict' or 'modern'")
+
+
+def bind_target_inputs(prepared, bindings):
+    """Explicit input paths take precedence over file actions in both exports."""
+    from alteryx2python.input_bindings import apply_input_bindings
+
+    apply_input_bindings(prepared, bindings)
+    for key in ("parameter_bindings", "action_bindings"):
+        prepared.metadata[key] = [
+            item for item in prepared.metadata.get(key, [])
+            if item["kind"] != "file" or item["node_id"] not in bindings
+        ]
+
+
+def action_bindings_by_node(workflow):
+    by_node = {}
+    for binding in workflow.metadata.get("action_bindings", ()):
+        if binding["kind"] != "expression":
+            by_node.setdefault(binding["node_id"], []).append(binding)
+    containers = {node_id for node_id, bindings in by_node.items()
+                  if any(binding["kind"] == "disabled" for binding in bindings)}
+    return by_node, containers
 
 
 def _alternate(question, value, *, saved_file=""):
@@ -230,7 +259,7 @@ def _file_token_bindings(workflow, analysis, action_bindings, answers, dynamic_n
         path, raw_path, kind = original_slots[node.tool_type]
         if (node.node_id, path) in written:
             continue
-        value = node.config.get("normalized", node.config)
+        value = node.normalized_config
         for key in path:
             value = value.get(key, "") if isinstance(value, dict) else ""
         if not isinstance(value, str):

@@ -44,14 +44,16 @@ def _optional_module(package_module, sibling):
     return importlib.import_module(name) if importlib.util.find_spec(name) else None
 
 
-def load_config(package_module, *, config_filename, config_path, parameter_defaults, parameters,
+def load_config(package_module, *, config_filename, config_path, parameters, profile_defaults=None, parameter_defaults=None,
                 adapter_override, run_params_json, as_of) -> tuple[dict, dict]:
     """Load deployment config and return a separate receipt for the source bytes."""
     package_files = resources.files(package_module.__name__)
     deployed_config = package_files.joinpath(config_filename)
     source = Path(config_path) if config_path else deployed_config
     config_bytes = source.read_bytes()
-    config = json.loads(config_bytes.decode("utf-8-sig"))
+    settings = _optional_module(package_module, "settings")
+    config = (settings.parse_settings(config_bytes, source.name) if hasattr(settings, "parse_settings")
+              else json.loads(config_bytes.decode("utf-8-sig")))
     receipt = {
         "filename": config_filename, "source": "explicit" if config_path else "package",
         "build_digest": config.get("build_digest"), "sha256": hashlib.sha256(config_bytes).hexdigest(),
@@ -67,13 +69,20 @@ def load_config(package_module, *, config_filename, config_path, parameter_defau
     profile = config.setdefault("profile", {})
     profile["adapter"] = adapter_override or profile.get("adapter", "fabric_onelake")
     options = profile.setdefault("options", {})
+    # Older notebooks send all defaults explicitly. New notebooks use None for inheritance.
+    defaults = profile_defaults if profile_defaults is not None else parameter_defaults
+    overridden = set()
     for name, key in _PROFILE_PARAMETERS.items():
-        if parameters[name] != parameter_defaults[name] or key not in options:
-            options[key] = parameters[name]
+        value = parameters.get(name)
+        if value is not None and (profile_defaults is not None or value != defaults[name]):
+            options[key] = value
+            overridden.add(name)
+        else:
+            options.setdefault(key, defaults[name])
 
     runtime = config.setdefault("runtime", {})
     files_root = options["files_root"]
-    root_changed = parameters["FILES_ROOT"] != parameter_defaults["FILES_ROOT"]
+    root_changed = "FILES_ROOT" in overridden
     for direction in ("input", "output"):
         subdir_key = f"{direction}_subdir"
         subdir_name = subdir_key.upper()
@@ -81,7 +90,7 @@ def load_config(package_module, *, config_filename, config_path, parameter_defau
         subdir = _normalize_mount_subdir(options[subdir_key], files_root)
         options[subdir_key] = subdir
         directory = str(Path(files_root) / subdir)
-        if profile["adapter"] != "local_fs" or root_changed or parameters[subdir_name] != parameter_defaults[subdir_name]:
+        if profile["adapter"] != "local_fs" or root_changed or subdir_name in overridden:
             runtime[runtime_key] = directory
         else:
             runtime.setdefault(runtime_key, directory)
@@ -100,7 +109,7 @@ def load_config(package_module, *, config_filename, config_path, parameter_defau
             values[clock_parameter] = as_of
     elif clock_parameter and values.get(clock_parameter):
         runtime["as_of"] = values[clock_parameter]
-    validate = getattr(_optional_module(package_module, "cli"), "validate_parameters", None)
+    validate = getattr(settings or _optional_module(package_module, "cli"), "validate_parameters", None)
     config["parameters"] = validate(values, defaults=declared) if validate is not None else values
     return config, receipt
 

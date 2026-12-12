@@ -88,7 +88,7 @@ def blob_input_options(config):
     split = bool(config.get("split_blobs"))
     raw_size = config.get("blob_chunk_size")
     default_size = 1024 if native_output else 0
-    chunk_size = int(default_size if raw_size in (None, "") else raw_size) if split else 0
+    chunk_size = int(default_size if raw_size is None else raw_size or 0) if split else 0
     if native_output and split and not 1 <= chunk_size <= 1_048_576:
         raise ValueError("Blob Input chunk size must be between 1 and 1,048,576 KiB")
     return (

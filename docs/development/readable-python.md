@@ -47,6 +47,12 @@ changed without recompilation; typed overflow/truncation; source overwrite gates
 
 ---
 
+## Compiler modules
+
+Both export modes bind inputs in `parameters.py` and use `scalar.py` for scalar expressions. Package generation starts in `package_compiler.py`. The pipeline emitter orders nodes and records source locations. The lowering modules convert individual tools to operations, and `stage_emitter.py` groups compatible operations. Keep layout changes in `expression_layout.py` so line wrapping cannot change evaluation order or audit boundaries.
+
+Generated packages separate orchestration (`pipeline.py`), calculations (`transforms.py`), and runtime connections (`runner.py`). The CLI and Fabric runtime share the package's `settings.py`. Edit `config.toml` before onboarding. The YAML snapshot is for compatibility. The deployed Fabric configuration is a separate copy.
+
 ## Scenario: Config-Decoupled, IR-Optimized Modular Package Compilation
 
 ### 1. Scope / Trigger
@@ -73,7 +79,7 @@ changed without recompilation; typed overflow/truncation; source overwrite gates
   - Keep each Filter on its original input rows. Consecutive filters may share a Python stage function while their predicates run sequentially on their respective frames.
   - Batch Macro outputs use the declared mode. Validate column layout for AllSame, align by name for AutoByName, and validate widths and align by position for AutoByPosition.
 - **Adaptive Self-Contained Package Layout**:
-  - Always emit `__init__.py`, `__main__.py`, `config.toml`, `audit_utils.py`, `pipeline.py`, `runner.py`, `cli.py`, `io_utils.py`, `manifest.json`, and `workflow.ir.json`.
+  - Always emit `__init__.py`, `__main__.py`, `config.toml`, `audit_utils.py`, `pipeline.py`, `transforms.py`, `runner.py`, `settings.py`, `cli.py`, `io_utils.py`, `manifest.json`, and `workflow.ir.json`.
   - Emit `macros/` only when reusable/loop macros exist; emit `references/` only when multi-row `TextInput` tables exist; emit `helpers.py` only when non-vectorizable functions or specialized kernels are referenced.
   - `runner.py` binds file readers, reference tables, workflow sinks, and external operations. `transform` accepts tables and operations from the caller and holds intermediate frames in local variables. The CLI can record structured execution diagnostics through `audit_utils.py`.
 - **Deterministic Operator Semantics**:

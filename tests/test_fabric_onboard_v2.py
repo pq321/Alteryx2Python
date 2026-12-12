@@ -240,8 +240,8 @@ def test_onboard_cli_flags_and_notebook_load_cell(tmp_path, capsys, generated_im
     parameter_cell, load_cell, execute_cell = _read_json(deployment / report["notebook"])["cells"][1:4]
     namespace = {}
     exec(parameter_cell["source"], namespace)
-    assert namespace["FILES_ROOT"] == "/lakehouse/default/Files"
-    assert namespace["INPUT_SUBDIR"] == "Files/EUC-42028/input"
+    assert namespace["FILES_ROOT"] is None
+    assert namespace["INPUT_SUBDIR"] is None
     assert "writable sibling" in parameter_cell["source"]
     namespace["PACKAGE_SEARCH_DIR"] = str((deployment / (report["wheel"] or report["package"])).parent)
     namespace["OUTPUT_SUBDIR"] = "Files/EUC-42028-output"

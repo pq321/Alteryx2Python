@@ -22,7 +22,7 @@ def portable_staging_bindings(workflow):
     for node in workflow.nodes:
         if node.tool_type != "DbFileInput" or node.node_id in skipped or None in container_guards(node, nodes, ()):
             continue
-        config = node.config.get("normalized", node.config)
+        config = node.normalized_config
         try:
             filename = split_table_reference(resolve_variable_tokens(config.get("file", ""), variables),
                                              (config.get("file_attributes") or {}).get("FileFormat"))[0]
@@ -51,7 +51,7 @@ def apply_input_bindings(workflow, bindings):
         node = nodes.get(node_id)
         if node is None or node.tool_type != "DbFileInput":
             raise ValueError(f"Input binding target {node_id} is not an Input Data node")
-        settings = node.config.get("normalized", node.config)
+        settings = node.normalized_config
         file_format = (settings.get("file_attributes") or {}).get("FileFormat")
         old_path, marker, old_selector = split_table_reference(settings.get("file"), file_format)
         new_path, separator, _ = split_table_reference(replacement, file_format)

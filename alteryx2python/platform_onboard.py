@@ -24,6 +24,7 @@ from alteryx2python._fabric_runtime import (
     _normalize_mount_subdir,
     _resolve_clock_parameter,
 )
+from alteryx2python.config_data import parse_settings
 from alteryx2python.tools.delivery import command_delay_seconds
 from alteryx2python.tools.table_files import logical_file_key, output_file_reference, source_path_key
 
@@ -32,7 +33,8 @@ PLATFORMS = ("fabric", "databricks")
 FILES_ROOT = "/lakehouse/default/Files"
 TABLES_ROOT = "/lakehouse/default/Tables"
 VOLUME_ROOT = "/Volumes/main/default/files"
-_PACKAGE_FILES = {"pipeline.py", "runner.py", "config.yaml"}
+_PACKAGE_FILES = {"pipeline.py", "runner.py"}
+_CONFIG_FILES = {"config.toml", "config.yaml"}
 _PACKAGE_INIT = "from .pipeline import transform\nfrom .runner import run_pipeline\n"
 _PROFILE_PARAMETERS = {
     "databricks": {"VOLUME_ROOT": "volume_root", "CATALOG": "catalog", "SCHEMA": "schema"},
@@ -55,12 +57,13 @@ _VERSION = re.compile(
 
 
 def is_generated_package(path: Path) -> bool:
-    return all((path / name).is_file() for name in _PACKAGE_FILES)
+    return (all((path / name).is_file() for name in _PACKAGE_FILES)
+            and any((path / name).is_file() for name in _CONFIG_FILES))
 
 
 def _validate_package(path: Path) -> None:
     if not is_generated_package(path):
-        raise ValueError(f"Expected a generated Python package with pipeline.py, runner.py and config.yaml: {path}")
+        raise ValueError(f"Expected a generated Python package with pipeline.py, runner.py and config.toml or config.yaml: {path}")
 
 
 def _validate_platform(platform: str) -> None:
@@ -100,10 +103,17 @@ def _operation_delay(entry: dict[str, Any]) -> int | float | None:
 
 
 def _source_config(package: Path) -> dict[str, Any]:
-    config = _json_object(package / "config.yaml")
     toml = package / "config.toml"
-    if toml.is_file():
-        standalone = tomllib.loads(toml.read_text(encoding="utf-8-sig"))
+    yaml = package / "config.yaml"
+    if not toml.is_file():
+        return parse_settings(yaml.read_bytes(), yaml.name)
+    standalone = tomllib.loads(toml.read_text(encoding="utf-8-sig"))
+    manifest = package / "manifest.json"
+    if not yaml.is_file() or (manifest.is_file() and _json_object(manifest).get("config_file") == toml.name):
+        return standalone
+    # Unversioned packages with no declared source of truth retain the legacy check.
+    config = parse_settings(yaml.read_bytes(), yaml.name)
+    if config != standalone:
         differences = sorted(
             key for key in (config.keys() | standalone.keys()) - {"profile"}
             if config.get(key, {}) != standalone.get(key, {})
@@ -483,7 +493,7 @@ def _fabric_notebook_cells(
     effective_options = {**_DEFAULT_OPTIONS["fabric"], **_COMMON_OPTIONS, **options}
     profile_defaults = {name: effective_options[key] for name, key in _FABRIC_PROFILE_PARAMETERS.items()}
     defaults = {
-        **profile_defaults, "ADAPTER_OVERRIDE": "",
+        **dict.fromkeys(profile_defaults), "ADAPTER_OVERRIDE": "",
         "PACKAGE_SEARCH_DIR": effective_options["files_root"].rstrip("/") + "/packages",
         "CONFIG_PATH": "", "RUN_PARAMS_JSON": "{}", "AS_OF": "", "DIAGNOSTICS": False,
     }
@@ -493,6 +503,8 @@ def _fabric_notebook_cells(
         "STORAGE_MODE": '  # "files" for files or "delta" for tables',
         "ADAPTER_OVERRIDE": '  # Leave empty for fabric_onelake or use "local_fs" for a local run',
     }
+    for name, default in profile_defaults.items():
+        comments[name] = f"  # None inherits config (initially {default!r})." + comments.get(name, "").removeprefix("  #")
     parameters = "\n".join(f"{name} = {value!r}{comments.get(name, '')}" for name, value in defaults.items())
     title = " ".join(workflow_name.splitlines())
     overview = (
@@ -502,7 +514,7 @@ def _fabric_notebook_cells(
         "Start a fresh session after replacing a wheel.\n\n"
         "Use the parameters cell to pass values from a Data Pipeline. "
         f"Edit `{config_filename}` or pass `CONFIG_PATH` to customize configuration. "
-        "Notebook parameter values that differ from their generated defaults override the config."
+        "Leave storage parameters as None to inherit configuration. Explicit values take precedence."
     )
     load = dedent(f"""
         import importlib.util
@@ -530,7 +542,7 @@ def _fabric_notebook_cells(
             raise RuntimeError("Re-onboard and deploy the Fabric package, then restart the session.") from exc
         config, receipt = _fabric.load_config(
             package_module, config_filename={config_filename!r}, config_path=CONFIG_PATH,
-            parameter_defaults={profile_defaults!r}, parameters=globals(),
+            profile_defaults={profile_defaults!r}, parameters=globals(),
             adapter_override=ADAPTER_OVERRIDE, run_params_json=RUN_PARAMS_JSON, as_of=AS_OF,
         )
         runtime = config["runtime"]
@@ -600,7 +612,7 @@ def _databricks_notebook_cells(
         f"# {title}\n\nGenerated Python package `{import_name}` · {artifact}.\n\n"
         f"{instructions}\n\nUse the generated package's existing Python runtime dependencies. "
         f"Edit `{config_filename}` or pass `CONFIG_PATH` to customize configuration. "
-        "Notebook parameter values that differ from their generated defaults override the config. "
+        "Leave storage parameters as None to inherit configuration. Explicit values take precedence. "
         f'`STORAGE_MODE` accepts `"{storage}"` or `"delta"`. '
         '`ADAPTER_OVERRIDE = "local_fs"` runs against local paths.\n'
     )
@@ -1005,12 +1017,12 @@ def _discover_packages(source_dir: Path, output_dir: Path) -> tuple[list[Path], 
     for folder, children, files in os.walk(source_dir, onerror=record_unreadable):
         path = Path(folder)
         children[:] = sorted(name for name in children if path / name != output_dir and name != "__pycache__")
-        if _PACKAGE_FILES.issubset(files):
+        if _PACKAGE_FILES.issubset(files) and _CONFIG_FILES.intersection(files):
             if path != source_dir and path.name == "o0" and is_generated_package(path.with_name("o2")):
                 skipped.append({"source": str(path), "reason": "Preferred sibling -O2 package"})
             else:
                 packages.append(path)
-        elif len(_PACKAGE_FILES.intersection(files)) >= 2:
+        elif len((_PACKAGE_FILES | _CONFIG_FILES).intersection(files)) >= 2:
             skipped.append({"source": str(path), "reason": "Incomplete generated package"})
     return packages, skipped
 

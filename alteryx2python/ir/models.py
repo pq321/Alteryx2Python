@@ -29,6 +29,23 @@ class NodeIR:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
+    @property
+    def normalized_config(self) -> dict[str, Any]:
+        """Business settings, including legacy IR with an unwrapped config."""
+        return self.config.get("normalized", self.config)
+
+    @normalized_config.setter
+    def normalized_config(self, value: dict[str, Any]) -> None:
+        if isinstance(self.config.get("normalized"), dict):
+            self.config["normalized"] = value
+        else:
+            self.config = value
+
+    @property
+    def raw_config(self) -> dict[str, Any]:
+        """Original settings retained for XML round trips."""
+        return self.config.get("raw", self.config)
+
 
 @dataclass(slots=True, frozen=True)
 class EdgeIR:

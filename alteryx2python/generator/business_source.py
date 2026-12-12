@@ -187,7 +187,7 @@ def _prune(tree):
     return tree
 
 
-def assemble(source, mapping, native_functions=()):
+def assemble(source, mapping, native_functions=(), *, optimize=True):
     tree = ast.parse(source)
     functions = {line.name: line for line in tree.body if isinstance(line, ast.FunctionDef) and line.name in {item['function'] for item in mapping if item.get('tool_type') != 'JupyterCode'}}
     by_id = {item['node_id']: item for item in mapping}
@@ -272,9 +272,10 @@ def assemble(source, mapping, native_functions=()):
             index += 1
         return result
 
-    pipeline.body = blocks(pipeline.body, 'run_workflow')
-    if core is not None:
-        core.body = blocks(core.body, 'transform')
+    if optimize:
+        pipeline.body = blocks(pipeline.body, 'run_workflow')
+        if core is not None:
+            core.body = blocks(core.body, 'transform')
     position = tree.body.index(pipeline)
     tree.body[position:position] = stages
     # Show the orchestration first, followed by stages and their small helpers.
