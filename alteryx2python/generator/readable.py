@@ -39,7 +39,7 @@ from alteryx2python.tools.crew_macros import (
 )
 from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
 
-TEMPLATE_VERSION = 'readable-python/2.2.0'
+TEMPLATE_VERSION = 'readable-python/2.3.0'
 # Each entry uses the checked-in implementation as a versioned source template.
 # Metadata stubs, opaque model wrappers and graph interpreters are deliberately absent.
 SOURCE_TEMPLATES = frozenset({
@@ -497,29 +497,44 @@ class ReadablePythonGenerator:
             refs = row_references(parsed, int(config.get('num_rows', 1)))
             return lower_multirow_scalar(self.linker, frame, config, refs, self.expression(parsed))
         if kind == 'Formula':
+            from alteryx2python.generator.projection_plan import repeated_terms
+
             lines = [f'output = {frame}.copy()']
-            for index, field in enumerate(config.get('formula_fields', [])):
-                if field.get('enabled', True):
-                    parsed = self.parameter_expressions.get((node.node_id,('formula_fields',index,'expression')), parse_expression(field['expression']))
-                    expression = self.expression(parsed)
-                    from alteryx2python.expressions.ast import LiteralExpression
-                    from alteryx2python.generator.parameters import ParameterExpression
-                    if len(expression) > 80 and not isinstance(parsed, (LiteralExpression, ParameterExpression)):
-                        helper = f"_calc_{identifier(field['field'])}"
-                        lines.extend(row_helper(helper, expression))
-                        expression = f"{helper}(row)"
-                    values = f'[{expression}] * len(output)' if isinstance(parsed, (LiteralExpression, ParameterExpression)) else f'[{expression} for row in output.to_dict("records")]'
-                    if field.get('type'):
-                        from alteryx2python.generator.native_fields import (
-                            coerce,
-                            declaration,
-                        )
-                        values = f'pd.Series({values}, index=output.index, dtype=object)'
-                    lines.append(f'output[{field["field"]!r}] = {values}')
-                    if field.get('type'):
-                        series = f'output[{field["field"]!r}]'
-                        lines.append(f'{series} = {coerce(self, series, field["type"], field.get("size"))}')
-                        lines.append(declaration(self, 'output', field['field'], field['type'], field.get('size')))
+            assignments = []
+            for index, field in enumerate(config.get("formula_fields", [])):
+                if field.get("enabled", True):
+                    bound = self.parameter_expressions.get((node.node_id, ("formula_fields", index, "expression")))
+                    assignments.append((field, bound if bound is not None else parse_expression(field["expression"])))
+            shared = {}
+            if self.optimization_level == 2:
+                shared = repeated_terms(((f["field"], expr) for f, expr in assignments), whole_only=True)
+            computed = set()
+            for index, (field, parsed) in enumerate(assignments):
+                expression = self.expression(parsed)
+                from alteryx2python.expressions.ast import LiteralExpression
+                from alteryx2python.generator.parameters import ParameterExpression
+                if len(expression) > 80 and not isinstance(parsed, (LiteralExpression, ParameterExpression)):
+                    helper = f"_calc_{identifier(field['field'])}"
+                    lines.extend(row_helper(helper, expression))
+                    expression = f"{helper}(row)"
+                values = f'[{expression}] * len(output)' if isinstance(parsed, (LiteralExpression, ParameterExpression)) else f'[{expression} for row in output.to_dict("records")]'
+                if index in shared:
+                    _, raw_name = shared[index][0]
+                    if raw_name not in computed:
+                        lines.append(f"{raw_name} = {values}")
+                        computed.add(raw_name)
+                    values = raw_name
+                if field.get('type'):
+                    from alteryx2python.generator.native_fields import (
+                        coerce,
+                        declaration,
+                    )
+                    values = f'pd.Series({values}, index=output.index, dtype=object)'
+                lines.append(f'output[{field["field"]!r}] = {values}')
+                if field.get('type'):
+                    series = f'output[{field["field"]!r}]'
+                    lines.append(f'{series} = {coerce(self, series, field["type"], field.get("size"))}')
+                    lines.append(declaration(self, 'output', field['field'], field['type'], field.get('size')))
             return lines + ['return output']
         if kind == 'Filter':
             if config.get('unsupported_operator'):
@@ -852,6 +867,12 @@ class ReadablePythonGenerator:
             '    ' + emit_action_code(validation, self.parameter_names, self.linker)
             for validation in prepared.metadata.get('action_validations', ())
         ]
+        delivery_bodies = {}
+        changed, removed = {}, {}
+        if optimization_level == 2 and not collect_expression_issues:
+            from alteryx2python.generator.projection_plan import standalone_plan
+
+            changed, removed = standalone_plan(workflow, self.parameter_expressions, bindings_by_id)
         issues = []
         for node_id in order:
             call_start = len(calls)
@@ -1101,6 +1122,16 @@ class ReadablePythonGenerator:
                     signature = parameters + ((', ' if parameters else '') + '*, ' + ', '.join(runtime_arguments) if runtime_arguments else '')
                     self.functions.append(f'def {name}({signature}):\n' + textwrap.indent('\n'.join(body), '    '))
                     template_hash = hashlib.sha256(inspect.getsource(type(self)._special_body).encode()).hexdigest()
+                if node_id in removed:
+                    delivery_bodies[name] = [f"return {next(iter(arguments.values()))}"]
+                elif node_id in changed:
+                    planned = changed[node_id]
+                    if planned.tool_type == "Select":
+                        delivery_bodies[name] = lower_tabular(
+                            self, "Select", planned.normalized_config, next(iter(arguments.values())),
+                        )
+                    elif planned.tool_type == "Formula":
+                        delivery_bodies[name] = self._special_body(planned, planned.normalized_config, arguments, outputs)
                 variable_name = name.removeprefix('_operation_')
                 node_vars = [variable_name + (('' if variable_name.endswith('_data') else '_data') if len(outputs) == 1 else '_' + {'True': 'matched', 'False': 'unmatched'}.get(anchor, identifier(anchor))) for anchor in outputs]
                 node_vars = [variable + '_result' if variable in reserved_parameters else variable for variable in node_vars]
@@ -1369,7 +1400,8 @@ class ReadablePythonGenerator:
         source = header + self.linker.render() + '\n\n' + '\n\n'.join(self.functions) + entry_points
         from alteryx2python.generator.business_source import assemble
         source, verification_source = assemble(
-            source, self.mapping, native_python_functions, optimize=optimization_level == 2)
+            source, self.mapping, native_python_functions, optimize=optimization_level == 2,
+            delivery_bodies=delivery_bodies)
         parsed_source = ast.parse(source)
         from alteryx2python.generator.business_source import validate_business_source
         validate_business_source(parsed_source, native_python_functions)
@@ -1391,6 +1423,7 @@ class ReadablePythonGenerator:
             'parameter_mode': parameter_mode, 'constant_overrides': constants or {},
             'native_equivalence': 'unverified', 'python_differential': 'unverified',
             'helper_sha256': self.linker.digests, 'nodes': self.mapping}
+        manifest["optimization_provenance"] = removed
         manifest['events'] = events
         if input_bindings:
             manifest['input_bindings'] = input_bindings
@@ -1401,7 +1434,7 @@ class ReadablePythonGenerator:
             manifest['reusable'] = self.reusable.manifest()
         manifest['verification_sha256'] = hashlib.sha256(verification_source.encode()).hexdigest()
         manifest['compiler_sha256'] = {name:hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                                       for name in ('readable.py', 'binding_lowering.py', 'scalar.py', 'expression_layout.py', 'source_linker.py','parameters.py', 'native_io.py', 'native_tabular.py', 'native_relational.py', 'native_reshape.py', 'native_fields.py', 'business_source.py', 'reusable.py', 'partial_eval.py', 'python_tool.py')}
+                                       for name in ('readable.py', 'binding_lowering.py', 'projection_plan.py', 'scalar.py', 'expression_layout.py', 'source_linker.py','parameters.py', 'native_io.py', 'native_tabular.py', 'native_relational.py', 'native_reshape.py', 'native_fields.py', 'business_source.py', 'reusable.py', 'partial_eval.py', 'python_tool.py')}
         package = Path(__file__).resolve().parents[1]
         compiler_paths = {Path(__file__).with_name(name).resolve() for name in manifest['compiler_sha256']}
         manifest['semantic_sha256'] = {path.relative_to(package).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()

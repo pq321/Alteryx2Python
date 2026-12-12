@@ -716,7 +716,8 @@ def test_declared_truncation_applies_when_the_same_package_receives_new_data(tmp
     workflow = XmlWorkflowParser().parse(wf_path)
 
     artifact = ModularPackageGenerator().generate(workflow)
-    assert "project_select" in artifact.files["transforms.py"]
+    # Fixed selections expose their columns in the generated pandas code.
+    assert "df.loc[:," in artifact.files["transforms.py"]
     pkg_dir = tmp_path / "truncation_pkg"
     artifact.write(pkg_dir)
 

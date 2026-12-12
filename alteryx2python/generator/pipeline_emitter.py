@@ -541,6 +541,7 @@ class _SubgraphEmitter:
                 runtime_kwargs=rt_kwargs,
                 body_lines=body_lines,
                 imports=imps,
+                annotated=bool(_annotation_name(node)),
                 can_inline_linear=can_inline and not guards and len(arg_names) == 1 and len(eff_outputs) == 1,
                 guards=guards,
                 detour_guarded=node_id in self.detour_guards,

@@ -422,6 +422,8 @@ class SourceLinker:
                 "_numeric_apply_binary_series": "_apply_binary_series",
                 "_fields_field_value": "_field",
                 "_fields_record_fields": "_record_fields",
+                "_select_inherit_projection": "_inherit_schema",
+                "_formula_convert_formula_field": "_cast_field",
             }.get(base, base)
             name, suffix = base, 1
             while name in self._names.values():

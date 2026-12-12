@@ -38,7 +38,7 @@ from alteryx2python.generator.pipeline_emitter import _SubgraphEmitter
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import WorkflowIR
 
-PACKAGE_TEMPLATE_VERSION = "native-package/3.2.0"
+PACKAGE_TEMPLATE_VERSION = "native-package/3.3.0"
 
 
 @dataclass

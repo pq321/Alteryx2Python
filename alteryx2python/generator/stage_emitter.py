@@ -48,6 +48,7 @@ class _CompiledOp:
     body_lines: list[str]
     imports: set[str] = field(default_factory=set)
     can_inline_linear: bool = False
+    annotated: bool = False
     guards: list[str] = field(default_factory=list)
     detour_guarded: bool = False
     audit_label: str = ""
@@ -308,6 +309,9 @@ def _render_single_stage(op: _CompiledOp) -> str:
 def _render_fused_stage(group: list[_CompiledOp]) -> tuple[str, str, _CompiledOp]:
     first, last = group[0], group[-1]
     fn_name = first.func_name
+    if not first.annotated and {op.tool_type for op in group} == {"Select", "Formula"}:
+        # Name projection/calculation stages after their business result.
+        fn_name = next(op.func_name for op in group if op.tool_type == "Formula")
     in_arg = next(iter(first.arg_names.values()))
     all_params = sorted({p for g in group for p in g.param_kwargs})
     all_rt = sorted({r for g in group for r in g.runtime_kwargs})
@@ -317,6 +321,11 @@ def _render_fused_stage(group: list[_CompiledOp]) -> tuple[str, str, _CompiledOp
     for step_idx, g in enumerate(group):
         step_arg = next(iter(g.arg_names.values()))
         lines = list(g.body_lines)
+        # A private projection or mask already owns its result. Never mutate a
+        # caller's frame or an input shared with a different consuming stage.
+        if (step_idx and group[step_idx - 1].tool_type in {"Select", "Filter", "Formula"}
+                and g.tool_type == "Formula" and lines[0] == f"{step_arg} = {step_arg}.copy()"):
+            lines.pop(0)
         is_last = step_idx == len(group) - 1
         if step_arg == current_var and lines:
             if is_last:

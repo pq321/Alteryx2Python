@@ -68,6 +68,42 @@ def lower_bound_tabular(compiler, kind, config, frame, roots, bound, outputs=Non
     return None
 
 
+def simple_projection(compiler, frame, config, fields, *, preserve_order):
+    """Emit native pandas for a fixed column list with optional renames."""
+    from alteryx2python.tools.formula import convert_formula_field
+    from alteryx2python.tools.select import SUPPORTED_TYPE_MAP, _expected_output_columns, inherit_projection
+
+    selected = [field for field in fields if field["selected"]]
+    if not selected or any(f["source"] == "*Unknown" or (f["dtype"] and f["dtype"] not in SUPPORTED_TYPE_MAP)
+                           for f in selected):
+        return None
+    sources = [f["source"] for f in selected]
+    if len(set(sources)) != len(sources) or len({f["rename"] for f in selected}) != len(selected):
+        return None
+    if not preserve_order and _expected_output_columns(config.get("expected_output_schema")):
+        return None
+    rename = {f["source"]: f["rename"] for f in selected if f["source"] != f["rename"]}
+    columns = repr(sources)
+    lines = []
+    if len(columns) > 60:
+        lines = ["columns = [", *(f"    {name!r}," for name in sources), "]"]
+        columns = "columns"
+    if preserve_order and len(sources) > 1:
+        columns = f"sorted({columns}, key={frame}.columns.get_loc)"
+    lines.append(f"selected = {frame}.loc[:, {columns}].copy()")
+    for field in selected:
+        if dtype := field["dtype"]:
+            cast = compiler.linker.function(convert_formula_field)
+            lines.append(f"{cast}(selected, {field['source']!r}, {dtype!r}, {field['size']!r}, "
+                         f"semantics={compiler.semantics!r})")
+    if rename:
+        lines.extend([f"rename = {rename!r}", "selected.rename(columns=rename, inplace=True)"])
+    inherit = compiler.linker.function(inherit_projection)
+    names = ", rename" if rename else ""
+    lines.append(f"return {inherit}(selected{names})")
+    return lines
+
+
 def lower_tabular(compiler, kind, config, frame):
     if kind == 'DataCleansing':
         from alteryx2python.tools.datacleansing import _clean_series
@@ -120,6 +156,8 @@ def lower_tabular(compiler, kind, config, frame):
     if kind == 'Select':
         from alteryx2python.tools.select import _normalize_select_fields, _expected_output_columns
         fields = _normalize_select_fields(config)
+        if projection := simple_projection(compiler, frame, config, fields, preserve_order=config.get("order_changed") is False):
+            return projection
         explicit = [field['source'] for field in fields if field['source'] != '*Unknown']
         selected = [field for field in fields if field['selected'] and field['source'] != '*Unknown']
         names = [field['rename'] for field in selected]

@@ -9,8 +9,7 @@ native Python:
      workflow parameters in general dynamic mode.
   3. Eliminate non-functional UI nodes, passthrough wrappers, identity Selects,
      and unreachable dead branches.
-  4. Algebraically fuse consecutive Select chains, Formula chains, and
-     single-branch Filter chains, and prune provably dead intermediate columns.
+  4. Simplify projections and calculations to a fixed point, preserving side effects.
 """
 
 from __future__ import annotations
@@ -40,6 +39,7 @@ from alteryx2python.generator.macro_effects import (
 )
 from alteryx2python.generator.macro_sources import ordered_macro_outputs, resolve_macro_path
 from alteryx2python.generator.parameters import ParameterExpression, prepare_parameters
+from alteryx2python.generator.projection_plan import _container_scope, simplify_columns
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import AnchorIR, EdgeIR, NodeIR, WorkflowIR
 
@@ -116,20 +116,6 @@ def _rebuild_edge_lists(workflow: WorkflowIR) -> None:
     for node in workflow.nodes:
         node.incoming_edges = incoming[node.node_id]
         node.outgoing_edges = outgoing[node.node_id]
-
-
-def _container_scope(node: NodeIR, by_id: dict[str, NodeIR]) -> tuple[str, ...]:
-    chain: list[str] = []
-    current = node.config.get("container_id") or node.normalized_config.get("container_id")
-    while current and current in by_id:
-        container = by_id[current]
-        cfg = container.normalized_config
-        is_dynamic = bool(container.metadata.get("disabled_parameter") or container.metadata.get("disabled_binding"))
-        is_disabled = bool(cfg.get("disabled"))
-        if container.tool_type == "ControlContainer" or is_dynamic or is_disabled:
-            chain.append(current)
-        current = container.config.get("container_id") or cfg.get("container_id")
-    return tuple(chain)
 
 
 def _extract_macro_caller_answers(config: dict[str, Any]) -> dict[str, Any]:
@@ -459,13 +445,14 @@ class _IROptimizer:
             self._prune_noop_and_dead_branches()
         else:
             self._fold_single_row_parameter_tables()
-            for _ in range(4):
+            # Each successful pass removes nodes or permanently drops fields.
+            while True:
                 changed = False
                 changed |= self._prune_noop_and_dead_branches()
                 changed |= self._collapse_count_fallbacks()
-                changed |= self._fuse_select_chains()
-                changed |= self._fuse_formulas()
-                changed |= self._prune_dead_columns()
+                changed |= simplify_columns(
+                    self.workflow, self.parameter_expressions, self._dynamic_nodes, self._record_elimination,
+                )
                 if not changed:
                     break
         _rebuild_edge_lists(self.workflow)
@@ -1274,8 +1261,6 @@ class _IROptimizer:
                 if not (b.get("kind") == "cell" and b.get("node_id") == source_node.node_id)
             ]
             by_id = {n.node_id: n for n in self.workflow.nodes}
-            incoming.clear()
-            outgoing.clear()
             for edge in self.workflow.edges:
                 incoming.setdefault(edge.target_node_id, []).append(edge)
                 outgoing.setdefault(edge.source_node_id, []).append(edge)
@@ -1405,41 +1390,10 @@ class _IROptimizer:
         if self.preserve_anchors:
             return changed
 
-        # 3b. Bypass identity Select nodes
-        incoming: dict[str, list[EdgeIR]] = {}
-        outgoing: dict[str, list[EdgeIR]] = {}
-        for edge in self.workflow.edges:
-            incoming.setdefault(edge.target_node_id, []).append(edge)
-            outgoing.setdefault(edge.source_node_id, []).append(edge)
-
-        for node in list(self.workflow.nodes):
-            if (node.tool_type != "Select" or node.node_id in self._dynamic_nodes
-                    or node.metadata.get("batch_select_fields") or node.metadata.get("select_parameter")):
-                continue
-            inc = incoming.get(node.node_id, [])
-            outs = outgoing.get(node.node_id, [])
-            if len(inc) != 1 or not outs:
-                continue
-            if not node.expected_output_schema and _is_identity_select(node.normalized_config):
-                up = inc[0]
-                if _container_scope(by_id[up.source_node_id], by_id) != _container_scope(node, by_id):
-                    continue
-                self.workflow.edges = [
-                    replace(e, source_node_id=up.source_node_id, source_anchor=up.source_anchor)
-                    if e.source_node_id == node.node_id
-                    else e
-                    for e in self.workflow.edges
-                    if e.edge_id != up.edge_id
-                ]
-                self.workflow.nodes = [n for n in self.workflow.nodes if n.node_id != node.node_id]
-                self._record_elimination(node.node_id, up.source_node_id, "eliminated", "identity_select")
-                return True
-
-        # 3c. Explicit sinks choose the workflow's results. Effects keep additional branches live.
+        # 3b. Explicit sinks choose the workflow's results. Effects keep additional branches live.
         has_explicit_sinks = any(n.tool_type in EXPLICIT_SINK_TOOLS for n in self.workflow.nodes)
         if has_explicit_sinks:
-            incoming.clear()
-            outgoing.clear()
+            incoming, outgoing = {}, {}
             for edge in self.workflow.edges:
                 incoming.setdefault(edge.target_node_id, []).append(edge)
                 outgoing.setdefault(edge.source_node_id, []).append(edge)
@@ -1485,390 +1439,6 @@ class _IROptimizer:
                 changed = True
 
         return changed
-
-    # ------------------------------------------------------------------
-    # Pass 4: Algebraic Select -> Select fusion
-    # ------------------------------------------------------------------
-    def _fuse_select_chains(self) -> bool:
-        by_id = {n.node_id: n for n in self.workflow.nodes}
-        incoming: dict[str, list[EdgeIR]] = {}
-        outgoing: dict[str, list[EdgeIR]] = {}
-        for edge in self.workflow.edges:
-            incoming.setdefault(edge.target_node_id, []).append(edge)
-            outgoing.setdefault(edge.source_node_id, []).append(edge)
-
-        for first in list(self.workflow.nodes):
-            if first.tool_type != "Select":
-                continue
-            outs = outgoing.get(first.node_id, [])
-            if len(outs) != 1:
-                continue
-            second = by_id.get(outs[0].target_node_id)
-            if second is None or second.tool_type != "Select":
-                continue
-            if len(incoming.get(second.node_id, [])) != 1:
-                continue
-            if _container_scope(first, by_id) != _container_scope(second, by_id):
-                continue
-
-            if {first.node_id, second.node_id} & self._dynamic_nodes:
-                continue
-            if any(node.metadata.get(key) for node in (first, second)
-                   for key in ("select_parameter", "batch_select_fields")):
-                continue
-
-            composed = _compose_select_configs(
-                {**first.normalized_config, "expected_output_schema": first.expected_output_schema},
-                second.normalized_config,
-            )
-            if composed is None:
-                continue
-
-            first.normalized_config = composed
-            first.expected_output_schema = deepcopy(second.expected_output_schema)
-            bridge_edge_id = outs[0].edge_id
-            self.workflow.edges = [
-                replace(e, source_node_id=first.node_id, source_anchor="Output")
-                if e.source_node_id == second.node_id
-                else e
-                for e in self.workflow.edges
-                if e.edge_id != bridge_edge_id
-            ]
-            self.workflow.nodes = [n for n in self.workflow.nodes if n.node_id != second.node_id]
-            self._record_elimination(second.node_id, first.node_id, "fused", "fused_select_chain")
-            return True
-        return False
-
-    # ------------------------------------------------------------------
-    # Pass 5: Consecutive Formula -> Formula fusion
-    # ------------------------------------------------------------------
-    def _fuse_formulas(self) -> bool:
-        by_id = {n.node_id: n for n in self.workflow.nodes}
-        incoming: dict[str, list[EdgeIR]] = {}
-        outgoing: dict[str, list[EdgeIR]] = {}
-        for edge in self.workflow.edges:
-            incoming.setdefault(edge.target_node_id, []).append(edge)
-            outgoing.setdefault(edge.source_node_id, []).append(edge)
-
-        for first in list(self.workflow.nodes):
-            if first.tool_type != "Formula":
-                continue
-            outs = outgoing.get(first.node_id, [])
-            if len(outs) != 1:
-                continue
-            second = by_id.get(outs[0].target_node_id)
-            if second is None or second.tool_type != "Formula":
-                continue
-            if len(incoming.get(second.node_id, [])) != 1:
-                continue
-            if _container_scope(first, by_id) != _container_scope(second, by_id):
-                continue
-            consts1 = first.metadata.get("workflow_constants") or self.workflow.metadata.get("workflow_constants") or {}
-            consts2 = second.metadata.get("workflow_constants") or self.workflow.metadata.get("workflow_constants") or {}
-            if not _compatible_formula_constants(first.normalized_config, second.normalized_config, consts1, consts2):
-                continue
-            if consts1 or consts2:
-                first.metadata["workflow_constants"] = {**consts1, **consts2}
-
-            cfg1, cfg2 = first.normalized_config, second.normalized_config
-            fields1 = list(cfg1.get("formula_fields", []))
-            fields2 = list(cfg2.get("formula_fields", []))
-            offset = len(fields1)
-
-            for idx in range(len(fields2)):
-                old_key = (second.node_id, ("formula_fields", idx, "expression"))
-                if old_key in self.parameter_expressions:
-                    self.parameter_expressions[(first.node_id, ("formula_fields", offset + idx, "expression"))] = (
-                        self.parameter_expressions.pop(old_key)
-                    )
-
-            cfg1["formula_fields"] = fields1 + fields2
-            first.expected_output_schema = deepcopy(second.expected_output_schema or first.expected_output_schema)
-            bridge_edge_id = outs[0].edge_id
-            self.workflow.edges = [
-                replace(e, source_node_id=first.node_id, source_anchor="Output")
-                if e.source_node_id == second.node_id
-                else e
-                for e in self.workflow.edges
-                if e.edge_id != bridge_edge_id
-            ]
-            self.workflow.nodes = [n for n in self.workflow.nodes if n.node_id != second.node_id]
-            self._record_elimination(second.node_id, first.node_id, "fused", "fused_formula_chain")
-            return True
-        return False
-
-    # ------------------------------------------------------------------
-    # Pass 6: Conservative dead-column pruning on Select & Formula nodes
-    # ------------------------------------------------------------------
-    def _prune_dead_columns(self) -> bool:
-        changed = False
-        by_id = {n.node_id: n for n in self.workflow.nodes}
-        outgoing: dict[str, list[EdgeIR]] = {}
-        for edge in self.workflow.edges:
-            outgoing.setdefault(edge.source_node_id, []).append(edge)
-
-        for node in self.workflow.nodes:
-            outs = outgoing.get(node.node_id, [])
-            if not outs:
-                continue
-            cfg = node.normalized_config
-            if node.tool_type == "Select" and node.node_id not in self._dynamic_nodes and not self._dynamic_nodes.intersection(by_id):
-                s_fields = cfg.get("select_fields", [])
-                selected_explicit = [
-                    f for f in s_fields if f.get("selected", True) and f.get("source") != "*Unknown"
-                ]
-                if len(selected_explicit) <= 1:
-                    continue
-                out_names = {str(f.get("rename") or f["source"]) for f in selected_explicit}
-                dropped = _columns_provably_dropped_before_sinks(node.node_id, out_names, self.workflow, by_id)
-                if not dropped:
-                    continue
-                used_downstream = _columns_read_before_drop(node.node_id, dropped, self.workflow, by_id, self.parameter_expressions)
-                truly_dead = {c.casefold() for c in (dropped - used_downstream)}
-                if not truly_dead:
-                    continue
-                for f in s_fields:
-                    out_col = str(f.get("rename") or f.get("source", ""))
-                    if f.get("selected", True) and f.get("source") != "*Unknown" and out_col.casefold() in truly_dead:
-                        f["selected"] = False
-                        changed = True
-        return changed
-
-
-def _columns_read_before_drop(
-    start_node_id: str,
-    candidates: set[str],
-    workflow: WorkflowIR,
-    by_id: dict[str, NodeIR],
-    param_exprs: dict[tuple[str, tuple[Any, ...]], ExpressionNode],
-) -> set[str]:
-    outgoing: dict[str, list[EdgeIR]] = {}
-    for edge in workflow.edges:
-        outgoing.setdefault(edge.source_node_id, []).append(edge)
-
-    lower_to_orig = {c.casefold(): c for c in candidates}
-    used: set[str] = set()
-    visited: set[str] = set()
-
-    def walk(node_id: str) -> None:
-        if node_id in visited:
-            return
-        visited.add(node_id)
-        node = by_id[node_id]
-        cfg = node.normalized_config
-        kind = node.tool_type
-
-        if kind == "Select":
-            s_fields = cfg.get("select_fields", [])
-            has_unknown = any(f.get("source") == "*Unknown" and f.get("selected", True) for f in s_fields)
-            kept = {
-                str(f["source"]).casefold()
-                for f in s_fields
-                if f.get("selected", True) and f.get("source") != "*Unknown"
-            }
-            if not has_unknown and not (kept & set(lower_to_orig.keys())):
-                return
-            for edge in outgoing.get(node_id, []):
-                walk(edge.target_node_id)
-            return
-
-        if kind == "Formula":
-            for idx, f in enumerate(cfg.get("formula_fields", [])):
-                if not f.get("enabled", True):
-                    continue
-                ast_node = param_exprs.get((node_id, ("formula_fields", idx, "expression"))) or parse_expression(f["expression"])
-                for ref in _referenced_fields(ast_node):
-                    if ref.casefold() in lower_to_orig:
-                        used.add(lower_to_orig[ref.casefold()])
-        elif kind == "Filter":
-            ast_node = param_exprs.get((node_id, ("expression",))) or parse_expression(cfg["expression"])
-            for ref in _referenced_fields(ast_node):
-                if ref.casefold() in lower_to_orig:
-                    used.add(lower_to_orig[ref.casefold()])
-        elif kind == "Sort":
-            for f in cfg.get("sort_fields", []):
-                ref = str(f.get("field", ""))
-                if ref.casefold() in lower_to_orig:
-                    used.add(lower_to_orig[ref.casefold()])
-        elif kind == "Unique":
-            u_fields = cfg.get("unique_fields")
-            if not u_fields:
-                used.update(candidates)
-            else:
-                for ref in u_fields:
-                    if str(ref).casefold() in lower_to_orig:
-                        used.add(lower_to_orig[str(ref).casefold()])
-        elif kind in {"Sample", "RecordID"}:
-            for ref in cfg.get("group_fields", []):
-                if str(ref).casefold() in lower_to_orig:
-                    used.add(lower_to_orig[str(ref).casefold()])
-        else:
-            used.update(candidates)
-            return
-
-        for edge in outgoing.get(node_id, []):
-            walk(edge.target_node_id)
-
-    for edge in outgoing.get(start_node_id, []):
-        walk(edge.target_node_id)
-    return used
-
-
-def _compatible_formula_constants(
-    cfg1: dict[str, Any],
-    cfg2: dict[str, Any],
-    consts1: dict[str, Any],
-    consts2: dict[str, Any],
-) -> bool:
-    if consts1 == consts2:
-        return True
-    shared_keys = set(consts1.keys()) & set(consts2.keys())
-    conflicting = {k for k in shared_keys if consts1[k] != consts2[k]}
-    if not conflicting:
-        return True
-    for cfg in (cfg1, cfg2):
-        for entry in cfg.get("formula_fields", []):
-            if not entry.get("enabled", True):
-                continue
-            text = str(entry.get("expression", ""))
-            if any(k in text for k in conflicting):
-                return False
-    return True
-
-
-def _is_identity_select(cfg: dict[str, Any]) -> bool:
-    fields_list = cfg.get("select_fields", [])
-    if not fields_list:
-        return False
-    if cfg.get("order_changed") or cfg.get("expected_output_schema"):
-        return False
-    if len(fields_list) == 1:
-        f = fields_list[0]
-        return (
-            f.get("source") == "*Unknown"
-            and bool(f.get("selected", True))
-            and f.get("rename") in (None, "", "*Unknown")
-            and not f.get("dtype")
-        )
-    return False
-
-
-def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[str, Any] | None:
-    """Compose Select_1 -> Select_2 into a single Select config when lossless."""
-    from alteryx2python.tools.select import _normalize_select_fields
-
-    fields1 = _normalize_select_fields(cfg1)
-    fields2 = _normalize_select_fields(cfg2)
-    input_fields1 = [f for f in fields1 if f["source"] != "*Unknown"]
-    sources1 = {f["source"] for f in input_fields1}
-    if len(sources1) != len(input_fields1):
-        return None
-    unknown1 = any(f["source"] == "*Unknown" and f["selected"] for f in fields1)
-    unknown2 = any(f["source"] == "*Unknown" and f["selected"] for f in fields2)
-    explicit1 = [f for f in input_fields1 if f["selected"]]
-    preserve_first = cfg1.get("order_changed") is False
-    preserve_second = cfg2.get("order_changed") is False
-    # A second Select that preserves input order must see any reorder by the first.
-    if preserve_second and not preserve_first:
-        return None
-    if unknown2 and (
-        (not preserve_first and cfg1.get("expected_output_schema"))
-        or (not preserve_second and preserve_first and explicit1)
-        or (unknown1 and explicit1)
-    ):
-        return None
-
-    # Map intermediate column name -> Select_1 explicit entry
-    produced_by_1: dict[str, dict[str, Any]] = {}
-    dropped_by_1: set[str] = set()
-    for f1 in input_fields1:
-        if f1["selected"]:
-            produced_by_1[str(f1["rename"])] = f1
-        else:
-            dropped_by_1.add(str(f1["source"]))
-
-    mentioned_in_2 = {str(f2["source"]) for f2 in fields2 if f2["source"] != "*Unknown"}
-    composed_fields: list[dict[str, Any]] = []
-    excluded_from_unknown: set[str] = set(dropped_by_1)
-
-    for f2 in fields2:
-        src2 = str(f2["source"])
-        if src2 == "*Unknown":
-            if not f2["selected"]:
-                continue
-            # Expand any explicit Select_1 outputs not mentioned in Select_2
-            for mid_name, f1 in produced_by_1.items():
-                if mid_name not in mentioned_in_2:
-                    composed_fields.append(deepcopy(f1))
-                    excluded_from_unknown.add(str(f1["source"]))
-            if unknown1:
-                composed_fields.append({
-                    "source": "*Unknown",
-                    "rename": "*Unknown",
-                    "dtype": None,
-                    "selected": True,
-                    "size": None,
-                    "forced": False,
-                })
-            continue
-
-        if not f2["selected"]:
-            if src2 in produced_by_1:
-                excluded_from_unknown.add(str(produced_by_1[src2]["source"]))
-            else:
-                excluded_from_unknown.add(src2)
-            continue
-
-        # f2 is explicitly selected
-        if src2 in produced_by_1:
-            f1 = produced_by_1[src2]
-            dtype1, size1 = f1.get("dtype"), f1.get("size")
-            dtype2, size2 = f2.get("dtype"), f2.get("size")
-            if dtype1 is not None and dtype2 is not None and (dtype1, size1) != (dtype2, size2):
-                # Avoid losing intermediate narrow width/overflow cast semantics
-                return None
-            final_dtype = dtype2 if dtype2 is not None else dtype1
-            final_size = size2 if dtype2 is not None else size1
-            composed_fields.append({
-                "source": f1["source"],
-                "rename": f2["rename"],
-                "dtype": final_dtype,
-                "selected": True,
-                "size": final_size,
-                "forced": bool(f1.get("forced") or f2.get("forced")),
-            })
-            excluded_from_unknown.add(str(f1["source"]))
-        else:
-            if src2 in sources1 or not unknown1:
-                # Select_2 references a column dropped by Select_1 -> let runtime raise missing field error
-                return None
-            composed_fields.append(deepcopy(f2))
-            excluded_from_unknown.add(src2)
-
-    if unknown1 and unknown2:
-        already_explicit = {str(f["source"]) for f in composed_fields if f["source"] != "*Unknown"}
-        for dropped in sorted(excluded_from_unknown - already_explicit):
-            composed_fields.append({
-                "source": dropped,
-                "rename": dropped,
-                "dtype": None,
-                "selected": False,
-                "size": None,
-                "forced": False,
-            })
-
-    selected_names = [f["rename"] for f in composed_fields if f["selected"] and f["source"] != "*Unknown"]
-    if len(selected_names) != len(set(selected_names)):
-        return None
-    if not composed_fields:
-        return None
-
-    return {
-        **cfg2,
-        "select_fields": composed_fields,
-        # Two order-preserving projections retain the order of surviving source fields.
-        "order_changed": not preserve_second,
-    }
 
 
 def optimize_workflow_ir(

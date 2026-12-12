@@ -53,6 +53,14 @@ Both export modes bind inputs in `parameters.py` and use `scalar.py` for scalar 
 
 Generated packages separate orchestration (`pipeline.py`), calculations (`transforms.py`), and runtime connections (`runner.py`). The CLI and Fabric runtime share the package's `settings.py`. Edit `config.toml` before onboarding. The YAML snapshot is for compatibility. The deployed Fabric configuration is a separate copy.
 
+### How workflow simplification works
+
+At `-O2`, both exports use `projection_plan.py`. Each pass propagates known schemas forward and required fields backward, taking the union at forks. A dynamic binding or unknown schema limits what can be removed on the affected path. The optimizer repeats while nodes or fields are being removed. It does not impose a fixed limit on chain length.
+
+A field assignment keeps its place when it establishes output order, feeds a later expression, or could cause an observable conversion failure. The package can reuse an arithmetic subexpression before the result is cast. Reassigning an operand invalidates that reuse. Single-file delivery shares identical whole arithmetic calculations and retains the original intermediate frames in the verification script.
+
+Use `manifest.json`'s `optimization_provenance` to follow a fused or removed node to its surviving operation. Use `-O0` to inspect separate operations.
+
 ## Scenario: Config-Decoupled, IR-Optimized Modular Package Compilation
 
 ### 1. Scope / Trigger
@@ -76,7 +84,7 @@ Generated packages separate orchestration (`pipeline.py`), calculations (`transf
   - Eliminate UI no-ops (`BrowseV2`, `TextBox`, `HtmlBox`), static enabled `ToolContainer` wrappers, identity `Select` nodes, and unreachable dead branches.
   - Fold private 1-row `TextInput + AppendFields` parameter patterns into scalar parameters in general dynamic mode.
   - Algebraically compose consecutive `Select -> Select` chains (unless intermediate narrow cast/truncation would be lost), fuse consecutive single-consumer `Formula` nodes, inline 1-call Standard Macros, deduplicate 2+-call Standard Macros into `macros/<key>.py`, and lower `BatchMacro` / `IterativeMacro` to explicit loop modules in `macros/<key>.py`.
-  - Keep each Filter on its original input rows. Consecutive filters may share a Python stage function while their predicates run sequentially on their respective frames.
+  - Keep distinct filters sequential so a later expression only sees surviving rows. The package can remove an identical deterministic filter on a true-only path and duplicate stable sorts with identical settings.
   - Batch Macro outputs use the declared mode. Validate column layout for AllSame, align by name for AutoByName, and validate widths and align by position for AutoByPosition.
 - **Adaptive Self-Contained Package Layout**:
   - Always emit `__init__.py`, `__main__.py`, `config.toml`, `audit_utils.py`, `pipeline.py`, `transforms.py`, `runner.py`, `settings.py`, `cli.py`, `io_utils.py`, `manifest.json`, and `workflow.ir.json`.

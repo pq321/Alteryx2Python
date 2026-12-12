@@ -144,7 +144,7 @@ def series_assignment(target: str, expression: str) -> list[str]:
         return [f"{target} = {expression}"]
     node = ast.parse(expression, mode="eval").body
     names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-    stem = _field_name(target.removeprefix("out[").strip("]'\""))
+    stem = _field_name(target.split("[", 1)[-1].strip("]'\""))
     temp = f"_{stem}_part"
     while temp in names:
         temp += "_"

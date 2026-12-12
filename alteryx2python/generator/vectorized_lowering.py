@@ -134,6 +134,7 @@ def try_lower_vectorized(
     link: Callable | None = None,
     row_references: dict[str, LoweredExpr] | None = None,
     stringify: Callable[[], str] | None = None,
+    materialized: dict[int, LoweredExpr] | None = None,
 ) -> LoweredExpr | None:
     """Lower ExpressionNode to vectorized Pandas / clean scalar Python, or None if unsupported."""
     param_names = param_names or {}
@@ -163,6 +164,8 @@ def try_lower_vectorized(
         )
 
     def lower(node: ExpressionNode) -> LoweredExpr | None:
+        if materialized and id(node) in materialized:
+            return materialized[id(node)]
         if isinstance(node, LiteralExpression):
             val = node.value
             if val is None:

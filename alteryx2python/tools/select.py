@@ -94,6 +94,17 @@ def _projection_order(input_columns, selected_fields, output_columns):
     return sorted(dict.fromkeys(output_columns), key=lambda name: positions[sources.get(name, name)])
 
 
+def inherit_projection(selected, rename=None):
+    """Carry only declarations belonging to the selected and renamed fields."""
+    origins = {new: old for old, new in (rename or {}).items()}
+    inherited = {f["name"]: f for f in selected.attrs.get("alteryx_schema", [])}
+    selected.attrs = {"alteryx_schema": [
+        {**inherited[source], "name": name}
+        for name in selected.columns if (source := origins.get(name, name)) in inherited
+    ]}
+    return selected
+
+
 def project_select(input_frame, select_fields, order_changed=None, saved_columns=(), *, semantics="strict"):
     """Apply the saved Select projection and carry declarations with the output."""
     select_fields = [

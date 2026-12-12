@@ -72,10 +72,10 @@ def _stage_name(node: NodeIR, cfg: dict[str, Any]) -> str:
             for f in cfg.get("select_fields", [])
             if f.get("selected", True) and f.get("source") != "*Unknown"
         ]
-        return "select_" + "_and_".join(cols[:2]) if cols else "select_columns"
+        return "select_" + "_and_".join(map(_field_name, cols[:2])) if cols else "select_columns"
     if kind == "Formula":
         cols = [f["field"] for f in cfg.get("formula_fields", []) if f.get("enabled", True)]
-        return "compute_" + "_and_".join(cols[:2]) if cols else "compute_fields"
+        return "compute_" + "_and_".join(map(_field_name, cols[:2])) if cols else "compute_fields"
     if kind == "Filter":
         return "filter_rows"
     if kind == "Summarize":

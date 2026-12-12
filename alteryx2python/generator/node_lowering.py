@@ -30,6 +30,7 @@ from alteryx2python.generator.field_lowering import (
     _native_cast_expr,
     _scalar_expression,
 )
+from alteryx2python.generator.projection_plan import repeated_terms
 from alteryx2python.generator.scalar import referenced_fields
 from alteryx2python.generator.source_linker import (
     RemoveTracing,
@@ -561,7 +562,6 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
         )
 
         fields = _normalize_select_fields(cfg)
-        kernel = emitter.linker.function(project_select)
         lines = []
         if selection := node.metadata.get("select_parameter"):
             from alteryx2python.runtime.app_config import select_field_states
@@ -592,6 +592,13 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
                     _declared_field_kind(dtype) if dtype else in_kinds.get(source, "any")
                 )
         order_changed = cfg.get("order_changed")
+        if not selection:
+            from alteryx2python.generator.native_tabular import simple_projection
+
+            projection = simple_projection(emitter, frame, cfg, fields, preserve_order=order_changed is False)
+            if projection:
+                return projection, imps, params_used, [], True, out_kinds
+        kernel = emitter.linker.function(project_select)
         expected = _expected_output_columns(cfg.get("expected_output_schema"))
         saved = repr(expected)
         if len(saved) > 40:
@@ -606,30 +613,47 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
     if kind == "Formula":
         from alteryx2python.tools.formula import convert_formula_field
 
-        lines = [f"out = {frame}.copy()"]
+        lines = [f"{frame} = {frame}.copy()"]
         out_kinds = dict(in_kinds)
         used_calc_names: set[str] = set()
-        for idx, f_entry in enumerate(cfg.get("formula_fields", [])):
-            if not f_entry.get("enabled", True):
-                continue
+        assignments = [
+            (entry, emitter.operators[node.node_id].expression("formula_fields", idx, "expression"))
+            for idx, entry in enumerate(cfg.get("formula_fields", [])) if entry.get("enabled", True)
+        ]
+        shared = {} if emitter.debug_trace else repeated_terms(
+            (entry["field"], expr) for entry, expr in assignments
+        )
+        values = {}
+        for idx, (f_entry, parsed) in enumerate(assignments):
             target_col = str(f_entry["field"])
-            parsed = emitter.operators[node.node_id].expression("formula_fields", idx, "expression")
             params_used |= _collect_expr_params(parsed, param_names)
+            materialized = {}
 
-            lowered = try_lower_vectorized(
-                parsed,
-                "out",
-                param_names=param_names,
-                param_meta=emitter.config_spec.parameter_meta,
-                static_constants=static_consts,
-                known_column_kinds=out_kinds,
-                link=emitter.linker.function,
-                resolve_field=lambda: emitter.linker.function(resolve_record_field),
-                stringify=lambda: emitter.linker.function(to_string_series),
-            )
+            def vectorize(expr):
+                return try_lower_vectorized(
+                    expr, frame, param_names=param_names, param_meta=emitter.config_spec.parameter_meta,
+                    static_constants=static_consts, known_column_kinds=out_kinds,
+                    link=emitter.linker.function, resolve_field=lambda: emitter.linker.function(resolve_record_field),
+                    stringify=lambda: emitter.linker.function(to_string_series), materialized=materialized,
+                )
+
+            lowered = vectorize(parsed)
+            if lowered is not None and shared.get(idx):
+                from dataclasses import replace
+
+                for term, name in reversed(shared[idx]):
+                    if name not in values:
+                        raw = vectorize(term)
+                        if raw is None or not raw.is_series:
+                            continue
+                        lines.extend(series_assignment(name, raw.code))
+                        imps |= raw.imports
+                        values[name] = replace(raw, code=name)
+                    materialized[id(term)] = values[name]
+                lowered = vectorize(parsed)
             if lowered is not None:
                 imps |= lowered.imports
-                lines.extend(series_assignment(f"out[{target_col!r}]", lowered.code))
+                lines.extend(series_assignment(f"{frame}[{target_col!r}]", lowered.code))
                 k_tag = lowered.kind
             else:
                 scalar_code = _scalar_expression(emitter, parsed, param_names, static_consts)
@@ -645,10 +669,10 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
                     scalar_code = f"{helper_name}(row)"
                 lines.extend(
                     [
-                        *_row_source(emitter, "out", parsed),
-                        f"out[{target_col!r}] = pd.Series(",
+                        *_row_source(emitter, frame, parsed),
+                        f"{frame}[{target_col!r}] = pd.Series(",
                         f"    [{scalar_code} for row in _rows],",
-                        "    index=out.index, dtype=object,",
+                        f"    index={frame}.index, dtype=object,",
                         ")",
                     ]
                 )
@@ -657,17 +681,17 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
             f_type = f_entry.get("type")
             if f_type:
                 if f_type in STRING_TYPES and isinstance(parsed, FieldReference):
-                    field = f"out[{target_col!r}]"
+                    field = f"{frame}[{target_col!r}]"
                     stringify = emitter.linker.function(to_string_series)
                     lines.append(f"{field} = {stringify}({field}).mask({field}.isna())")
                 convert = emitter.linker.function(convert_formula_field)
                 lines.append(
-                    f"{convert}(out, {target_col!r}, {f_type!r}, {f_entry.get('size')!r}, semantics={emitter.semantics!r})"
+                    f"{convert}({frame}, {target_col!r}, {f_type!r}, {f_entry.get('size')!r}, semantics={emitter.semantics!r})"
                 )
                 k_tag = _declared_field_kind(f_type)
             out_kinds[target_col] = k_tag
 
-        lines.append("return out")
+        lines.append(f"return {frame}")
         return lines, imps, params_used, [], True, out_kinds
 
     if kind == "Filter":

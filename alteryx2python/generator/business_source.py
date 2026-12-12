@@ -187,8 +187,21 @@ def _prune(tree):
     return tree
 
 
-def assemble(source, mapping, native_functions=(), *, optimize=True):
+def assemble(source, mapping, native_functions=(), *, optimize=True, delivery_bodies=None):
     tree = ast.parse(source)
+    if not delivery_bodies:
+        return _assemble(tree, mapping, native_functions, optimize)
+    # The verification script retains every original checkpoint. A delivery
+    # projection may remove an intermediate field that a checkpoint observes.
+    _, verification = _assemble(deepcopy(tree), deepcopy(mapping), native_functions, optimize)
+    for item in tree.body:
+        if isinstance(item, ast.FunctionDef) and item.name in delivery_bodies:
+            item.body = ast.parse("\n".join(delivery_bodies[item.name])).body
+    delivery, _ = _assemble(tree, mapping, native_functions, optimize, delivery_only=True)
+    return delivery, verification
+
+
+def _assemble(tree, mapping, native_functions, optimize, *, delivery_only=False):
     functions = {line.name: line for line in tree.body if isinstance(line, ast.FunctionDef) and line.name in {item['function'] for item in mapping if item.get('tool_type') != 'JupyterCode'}}
     by_id = {item['node_id']: item for item in mapping}
     variables = {name for item in mapping for name in item['variables'].values()}
@@ -227,9 +240,22 @@ def assemble(source, mapping, native_functions=(), *, optimize=True):
                     chunks.append((statements[index], statements[index + 1], candidate))
                     index += 2
                 body = []
+                aliases = {}
                 for statement, capture, item in chunks:
-                    body.extend(_inline(statement, functions, set(reserved)))
-                    body.append(capture)
+                    if aliases:
+                        statement = _Names(aliases).visit(statement)
+                    parts = _inline(statement, functions, set(reserved))
+                    # Removed operations still have checkpoint variables. Keep
+                    # those names out of delivery unless the chunk exports them.
+                    if (delivery_only and len(parts) == 1 and isinstance(parts[0], ast.Assign)
+                            and isinstance(parts[0].value, ast.Name)
+                            and isinstance(parts[0].targets[0], ast.Name)
+                            and item is not chunks[-1][2]):
+                        aliases[parts[0].targets[0].id] = parts[0].value.id
+                        continue
+                    body.extend(parts)
+                    if not delivery_only:
+                        body.append(capture)
                 complexity = sum(isinstance(part, ast.stmt) for line in body for part in ast.walk(line))
                 complex_single = len(chunks) == 1 and complexity > 14 and not isinstance(chunks[0][0], ast.If)
                 if len(chunks) == 1 and not complex_single:
@@ -299,7 +325,7 @@ def assemble(source, mapping, native_functions=(), *, optimize=True):
             node.body = [Assignments().visit(line) for line in node.body]
             return node
     tree = LocalAnnotations().visit(tree)
-    verification = ast.unparse(ast.fix_missing_locations(_prune(deepcopy(tree)))) + '\n'
+    verification = "" if delivery_only else ast.unparse(ast.fix_missing_locations(_prune(deepcopy(tree)))) + "\n"
     delivery_tree = _prune(_Delivery(native_functions).visit(tree))
     delivery = ast.unparse(ast.fix_missing_locations(delivery_tree)) + '\n'
     return delivery, verification
