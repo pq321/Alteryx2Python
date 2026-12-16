@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import re
 from collections import Counter, defaultdict
@@ -9,6 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from alteryx2python.generator.source_linker import UnsupportedLowering
+from alteryx2python.tools import python_api
 
 
 _PYTHON_OUTPUT_ANCHORS = ('Output', 'Output2', 'Output3', 'Output4', 'Output5')
@@ -174,18 +176,24 @@ def _parse_python_script(script):
 
 
 def _python_names(tree):
-    aliases, packages = {'Alteryx'}, set()
+    aliases = {'Alteryx': 'Alteryx'}
     bindings = Counter()
     for item in ast.walk(tree):
-        if isinstance(item, ast.ImportFrom) and item.module == 'ayx':
+        if isinstance(item, (ast.Import, ast.ImportFrom)):
             for name in item.names:
-                if name.name == 'Alteryx':
-                    aliases.add(name.asname or name.name)
+                path = f'{item.module}.{name.name}' if isinstance(item, ast.ImportFrom) else name.name
+                local = name.asname or name.name.split('.')[0]
+                if path == 'ayx' or path.startswith('ayx.'):
+                    if path == 'ayx.*':
+                        aliases.update({item: item for item in ('Alteryx', 'Package', 'Utils')})
+                        continue
+                    if name.name == '*':
+                        raise UnsupportedLowering('Use explicit Python Tool function imports instead of import *')
+                    if isinstance(item, ast.Import) and not name.asname:
+                        path = 'ayx'
+                    aliases[local] = path.removeprefix('ayx').lstrip('.')
                 else:
-                    packages.add(name.asname or name.name)
-                    bindings[name.asname or name.name] += 1
-        elif isinstance(item, (ast.Import, ast.ImportFrom)):
-            bindings.update(name.asname or name.name.split('.')[0] for name in item.names)
+                    bindings[local] += 1
         elif isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
             bindings[item.id] += 1
         elif isinstance(item, ast.arg):
@@ -195,18 +203,86 @@ def _python_names(tree):
             bindings[item.name] += 1
         elif isinstance(item, ast.MatchMapping) and item.rest:
             bindings[item.rest] += 1
-    if aliases.intersection(bindings):
+    if aliases.keys() & bindings.keys():
         raise UnsupportedLowering('Python Tool vendor API aliases must not be rebound')
     if any(isinstance(item, (ast.Global, ast.Nonlocal)) for item in ast.walk(tree)):
         raise UnsupportedLowering('Python Tool global/nonlocal statements need a module isolation template')
-    return aliases, packages, bindings
+    return aliases, bindings
 
 
 def _boundary_method(node, aliases):
-    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name) and node.func.value.id in aliases):
-        return node.func.attr
+    if not isinstance(node, ast.Call):
+        return None
+    target, attrs = node.func, []
+    while isinstance(target, ast.Attribute):
+        attrs.append(target.attr)
+        target = target.value
+    if isinstance(target, ast.Name) and target.id in aliases:
+        path = '.'.join(filter(None, (aliases[target.id], *reversed(attrs))))
+        return path.removeprefix('export.').removeprefix('Alteryx.')
     return None
+
+
+# The runtime functions are also the source of truth for the public signatures.
+_API = {
+    'read': python_api.read_python_input,
+    'readMetadata': python_api.read_python_metadata,
+    'write': python_api.python_output,
+    'writePlot': python_api.python_plot,
+    'installPackage': python_api.install_python_packages,
+    'installPackages': python_api.install_python_packages,
+    'Package.installPackage': python_api.install_python_packages,
+    'Package.installPackages': python_api.install_python_packages,
+    'Package.isPackageInstalled': python_api.python_package_installed,
+    'Package.getPackageVersion': python_api.python_package_version,
+    'Utils.warning': python_api.python_warning,
+    'Utils.extractDigitsFromString': python_api.python_digits,
+    'Utils.ExternalModuleLoader': python_api.python_module_loader,
+    'importPythonModule': python_api.import_python_module,
+    'Utils.runSubprocess': python_api.python_subprocess,
+    'Utils.add_to_path': python_api.python_import_path,
+    'help': python_api.python_tool_help,
+    'setTempFormatAs': python_api.python_temp_format,
+}
+_KEYWORDS = {
+    'connection_name': 'incoming_connection_name', 'df': 'pandas_df',
+    'metadata': 'columns', 'matplotlib_figure': 'matplotlib_pyplot',
+    'packages': 'package',
+}
+
+
+def _bind_call(node, method):
+    if method in _API:
+        signature = inspect.signature(_API[method])
+        if method in {'read', 'readMetadata'}:
+            signature = signature.replace(parameters=list(signature.parameters.values())[2:])
+    elif method == 'getWorkflowConstant':
+        signature = inspect.signature(lambda constant_name, debug=None: None)
+    else:
+        signature = inspect.signature(lambda debug=None: None)
+    api = method if '.' in method else f'Alteryx.{method}'
+    try:
+        kwargs = {}
+        for keyword in node.keywords:
+            key = _KEYWORDS.get(keyword.arg, keyword.arg)
+            if key in kwargs:
+                raise TypeError(f'duplicate keyword {key}')
+            kwargs[key] = keyword.value
+            keyword.arg = key
+        if None in kwargs or any(isinstance(arg, ast.Starred) for arg in node.args):
+            if method in {'write', 'writePlot'} or method not in _API:
+                raise TypeError('unpacked arguments cannot identify static outputs or constants')
+            return {}
+        return signature.bind(*node.args, **kwargs).arguments
+    except TypeError as exc:
+        raise PythonToolBoundaryError(
+            f'Python Tool API call has an unsupported signature: {api}{signature} ({exc})',
+            'unsupported_api_signature', api=api, script_line=node.lineno,
+        ) from exc
+
+
+def _literal_options(bound, names):
+    return all(key in names or isinstance(value, ast.Constant) for key, value in bound.items())
 
 
 def _inspect_python_writes(tree, aliases, bindings):
@@ -219,16 +295,19 @@ def _inspect_python_writes(tree, aliases, bindings):
     for statement in tree.body:
         expressions = {item.value: item for item in ast.walk(statement) if isinstance(item, ast.Expr)}
         for call in ast.walk(statement):
-            if _boundary_method(call, aliases) != 'write':
+            method = _boundary_method(call, aliases)
+            if method not in {'write', 'writePlot'}:
                 continue
             write = expressions.get(call)
-            if (write is None or len(call.args) not in {2, 3}
-                    or len(call.keywords) > (0 if len(call.args) == 3 else 1)
-                    or any(item.arg != 'columns' for item in call.keywords)
-                    or any(isinstance(arg, ast.Starred) for arg in call.args)):
+            if write is None:
                 diagnostics.append(f'Python Tool write at line {call.lineno} requires a standalone statement with dataframe and literal output number')
                 continue
-            arg = call.args[1]
+            try:
+                bound = _bind_call(call, method)
+            except PythonToolBoundaryError as exc:
+                diagnostics.append(f'Python Tool write at line {call.lineno}: {exc}')
+                continue
+            arg = bound['outgoing_connection_number']
             literal = literals.get(arg.id) if isinstance(arg, ast.Name) else arg
             if not isinstance(literal, ast.Constant):
                 diagnostics.append(f'Python Tool write at line {call.lineno} has a dynamic output port: {ast.unparse(arg)}; expected a literal number from 1 to 5')
@@ -239,7 +318,7 @@ def _inspect_python_writes(tree, aliases, bindings):
                 diagnostics.append(f'Python Tool write at line {call.lineno}: {exc}')
                 continue
             port = _PYTHON_OUTPUT_PORTS[anchor]
-            write_statements[write] = port
+            write_statements[write] = port, method, bound
             (written_ports if write is statement else conditional_written_ports).add(port)
 
         if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
@@ -254,7 +333,7 @@ def _inspect_python_writes(tree, aliases, bindings):
 def inspect_python_output_ports(script: str) -> PythonOutputPorts:
     """Inspect writes without executing; ports may occur in both classifications."""
     tree = _parse_python_script(script)
-    aliases, _, bindings = _python_names(tree)
+    aliases, bindings = _python_names(tree)
     ports, _ = _inspect_python_writes(tree, aliases, bindings)
     return ports
 
@@ -266,7 +345,7 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
     input_edges = input_edges or {}
     logical_inputs, conflicts = _logical_inputs(inputs, input_edges)
     reported_conflicts = set()
-    aliases, packages, bindings = _python_names(tree)
+    aliases, bindings = _python_names(tree)
     ports, write_statements = _inspect_python_writes(tree, aliases, bindings)
     if ports.diagnostics and audit_errors is None:
         raise UnsupportedLowering('; '.join(ports.diagnostics))
@@ -277,11 +356,6 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
             'Python Tool does not write connected output anchor: ' + ', '.join(sorted(missing)),
             'missing_output_anchor',
         )
-    package_aliases = {
-        name.asname or name.name
-        for item in ast.walk(tree) if isinstance(item, ast.ImportFrom) and item.module == 'ayx'
-        for name in item.names if name.name == 'Package'
-    }
     dynamic_bindings = '*' in bindings or any(
         isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in {'exec', 'globals', 'locals'}
         for item in ast.walk(tree)
@@ -302,11 +376,13 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
     output_ports = sorted(ports.written_ports | ports.conditional_written_ports)
     outputs = {port: fresh('_python_' + canonical_python_output_anchor(port).lower()) for port in output_ports}
 
-    def metadata_helper(name):
-        from alteryx2python.tools import python_metadata
+    def linked(function, args, keywords=()):
         if linker is None:
-            raise UnsupportedLowering('Python Tool metadata requires the native source linker')
-        return linker.function(getattr(python_metadata, name))
+            raise UnsupportedLowering('Python Tool runtime operations require the native source linker')
+        return ast.Call(func=ast.Name(id=linker.function(function), ctx=ast.Load()),
+                        args=args, keywords=list(keywords))
+
+    dynamic_inputs = None
 
     def input_conflict(name, api=None, line=None):
         reported_conflicts.add(name)
@@ -360,14 +436,13 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
         visit_match_case = _ensure_body
 
         def visit_ImportFrom(self, node):
-            if node.module == 'ayx':
+            if node.module == 'ayx' or (node.module or '').startswith('ayx.'):
                 return None
             return node
 
         def visit_Import(self, node):
-            if any(name.name == 'ayx' or name.name.startswith('ayx.') for name in node.names):
-                raise UnsupportedLowering('Use an explicit from ayx import Alteryx boundary import')
-            return node
+            node.names = [item for item in node.names if item.name != 'ayx' and not item.name.startswith('ayx.')]
+            return node if node.names else None
 
         def api(self, node):
             return _boundary_method(node, aliases)
@@ -387,19 +462,20 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
         visit_ClassDef = visit_FunctionDef
 
         def visit_Expr(self, node):
-            port = write_statements.get(node)
-            if port is None:
+            if node not in write_statements:
                 return self.generic_visit(node)
-            call = node.value
+            port, method, bound = write_statements[node]
             name = outputs[port]
             if self.scope_outputs is not None:
                 self.scope_outputs.add(name)
-            value = self.visit(call.args[0])
-            columns = call.args[2] if len(call.args) == 3 else call.keywords[0].value if call.keywords else None
-            if columns is not None and not (isinstance(columns, ast.Constant) and columns.value is None):
-                value = ast.Call(func=ast.Name(id=metadata_helper('write_dataframe_metadata'), ctx=ast.Load()),
-                                 args=[value, self.visit(columns)], keywords=[])
-            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Call(func=ast.Attribute(value=value, attr='copy', ctx=ast.Load()), args=[], keywords=[]))
+            if (method == 'write' and 'columns' not in bound
+                    and _literal_options(bound, {'pandas_df', 'outgoing_connection_number'})):
+                frame = self.visit(bound['pandas_df'])
+                value = ast.Call(func=ast.Attribute(value=frame, attr='copy', ctx=ast.Load()), args=[], keywords=[])
+            else:
+                call = self.generic_visit(node.value)
+                value = linked(_API[method], call.args, call.keywords)
+            return ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
 
         def visit_Call(self, node):
             # A failed call can contain other calls; collect its original span
@@ -415,65 +491,72 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
                 return self.generic_visit(node)
 
         def lower_call(self, node):
-            nonlocal logging
+            nonlocal logging, dynamic_inputs
             method = self.api(node)
             if method is None:
-                if _boundary_method(node, package_aliases) == 'installPackages':
-                    raise PythonToolBoundaryError(
-                        'Python Tool Package.installPackages requires a declared package environment',
-                        'package_setup', api='Package.installPackages', script_line=node.lineno,
-                    )
                 return self.generic_visit(node)
-            if method == 'write' and audit_errors is not None:
-                # Port diagnostics already describe this invalid write.
+            if method in {'write', 'writePlot'} and audit_errors is not None:
                 return self.generic_visit(node)
-            api = f'Alteryx.{method}'
-            positional = len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred)
-            named = not node.args and len(node.keywords) == 1 and node.keywords[0].arg == 'incoming_connection_name'
-            argument = node.args[0] if positional else node.keywords[0].value if named else None
-            literal = self.literals.get(argument.id, argument) if isinstance(argument, ast.Name) else argument
-            if (method in {'read', 'readMetadata'} and isinstance(literal, ast.Constant)
-                    and isinstance(literal.value, str)):
-                name = literal.value
-                if name in conflicts:
-                    raise input_conflict(name, api, node.lineno)
-                anchor = logical_inputs.get(name, name)
-                if anchor not in inputs or (name.startswith('#') and name not in logical_inputs):
-                    raise PythonToolBoundaryError(f'Python Tool input is not connected: {name}', 'missing_input_anchor',
-                                                  api=api, script_line=node.lineno, edges=input_edges.values())
-                value = ast.parse(captured_inputs[anchor] + '.copy()', mode='eval').body
-                if method == 'readMetadata':
-                    value = ast.Call(func=ast.Name(id=metadata_helper('dataframe_metadata'), ctx=ast.Load()), args=[value], keywords=[])
-                return value
-            if method == 'readMetadata' and positional and not isinstance(literal, ast.Constant):
-                return ast.Call(func=ast.Name(id=metadata_helper('python_tool_dataframe_metadata'), ctx=ast.Load()),
-                                args=[self.visit(argument)], keywords=[])
-            if method in {'getWorkflowConstants', 'getWorkflowConstantNames'} and not node.args and not node.keywords:
-                values = dict(constants or {}) if method == 'getWorkflowConstants' else list(constants or {})
+            api = method if '.' in method else f'Alteryx.{method}'
+            if method in _API:
+                bound = _bind_call(node, method)
+                prefix = []
+                if method in {'read', 'readMetadata'}:
+                    argument = bound.get('incoming_connection_name')
+                    literal = self.literals.get(argument.id, argument) if isinstance(argument, ast.Name) else argument
+                    if isinstance(literal, ast.Constant):
+                        name = literal.value
+                        if type(name) is int:
+                            name = f'#{name}'
+                        if name in conflicts:
+                            raise input_conflict(name, api, node.lineno)
+                        anchor = logical_inputs.get(name, name)
+                        if not isinstance(name, str) or anchor not in inputs or (name.startswith('#') and name not in logical_inputs):
+                            raise PythonToolBoundaryError(
+                                f'Python Tool input is not connected: {name}. '
+                                f'Available inputs: {", ".join(logical_inputs) or "(none)"}', 'missing_input_anchor',
+                                api=api, script_line=node.lineno, edges=input_edges.values())
+                        if _literal_options(bound, {'incoming_connection_name'}):
+                            value = ast.parse(captured_inputs[anchor] + '.copy()', mode='eval').body
+                            if method == 'readMetadata':
+                                return linked(python_api.dataframe_metadata, [value])
+                            return value
+                    if dynamic_inputs is None:
+                        dynamic_inputs = fresh('_python_inputs')
+                    prefix = [ast.Name(id=dynamic_inputs, ctx=ast.Load()), ast.Constant(node.lineno)]
+                call = self.generic_visit(node)
+                return linked(_API[method], prefix + call.args, call.keywords)
+            if method in {'getWorkflowConstant', 'getWorkflowConstants', 'getWorkflowConstantNames',
+                          'getIncomingConnectionNames', 'getIncomingAnchorNames'}:
+                bound = _bind_call(node, method)
+                if method in {'getIncomingConnectionNames', 'getIncomingAnchorNames'}:
+                    if conflicts:
+                        errors = [input_conflict(name, api, node.lineno).locate(script, node) for name in conflicts]
+                        if audit_errors is None:
+                            raise errors[0]
+                        audit_errors.extend(errors)
+                    values = list(logical_inputs)
+                elif method == 'getWorkflowConstantNames':
+                    values = list(constants or {})
+                else:
+                    values = dict(constants or {})
+                if method == 'getWorkflowConstant':
+                    key = bound['constant_name']
+                    if isinstance(key, ast.Constant):
+                        if key.value not in values:
+                            raise PythonToolBoundaryError(f'Python Tool constant is unresolved: {key.value}',
+                                                          'missing_constant', api=api, script_line=node.lineno)
+                        values = values[key.value]
+                    else:
+                        return ast.Subscript(value=ast.parse(repr(values), mode='eval').body,
+                                             slice=self.visit(key), ctx=ast.Load())
                 return ast.parse(repr(values), mode='eval').body
-            if method in {'getIncomingConnectionNames', 'getIncomingAnchorNames'} and not node.args and not node.keywords:
-                if conflicts:
-                    errors = [input_conflict(name, api, node.lineno).locate(script, node) for name in conflicts]
-                    if audit_errors is None:
-                        raise errors[0]
-                    audit_errors.extend(errors)
-                return ast.parse(repr(list(logical_inputs)), mode='eval').body
-            if method == 'getWorkflowConstant' and len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and not node.keywords:
-                name = node.args[0].value
-                if name not in (constants or {}):
-                    raise PythonToolBoundaryError(f'Python Tool constant is unresolved: {name}', 'missing_constant',
-                                                  api=api, script_line=node.lineno)
-                return ast.parse(repr(constants[name]), mode='eval').body
             if method == 'write_to_debug':
                 if logging is None:
                     logging = fresh('_python_logging')
                 target = ast.parse(f'{logging}.getLogger("workflow.python").debug', mode='eval').body
                 return ast.Call(func=target, args=[self.visit(arg) for arg in node.args],
                                 keywords=[self.visit(keyword) for keyword in node.keywords])
-            if method in {'read', 'readMetadata', 'getWorkflowConstants', 'getWorkflowConstantNames',
-                          'getIncomingConnectionNames', 'getIncomingAnchorNames', 'getWorkflowConstant'}:
-                raise PythonToolBoundaryError(f'Python Tool API call has an unsupported signature: {api}',
-                                              'unsupported_api_signature', api=api, script_line=node.lineno)
             raise PythonToolBoundaryError(f'Python Tool API requires a native mapping: {api}',
                                           'unsupported_api', api=api, script_line=node.lineno)
 
@@ -485,7 +568,7 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
         if audit_errors is None:
             raise error
         audit_errors.append(error)
-    residual = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id in aliases | packages}
+    residual = {item.id for item in ast.walk(tree) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id in aliases}
     if residual and not audit_errors:
         raise UnsupportedLowering('Unmapped Python Tool vendor API: ' + ', '.join(sorted(residual)))
     anchors = tuple(canonical_python_output_anchor(port) for port in output_ports)
@@ -494,6 +577,12 @@ def lower_python_script(script, inputs, constants=None, linker=None, *, connecte
         prefix.append(ast.Import(names=[ast.alias(name='logging', asname=logging)]))
     prefix += [ast.Assign(targets=[ast.Name(id=captured_inputs[anchor], ctx=ast.Store())],
                           value=ast.parse(value + '.copy()', mode='eval').body) for anchor, value in inputs.items()]
+    if dynamic_inputs:
+        lookup = logical_inputs.copy()
+        lookup.update({key: key for key in inputs if not key.startswith('#') and key not in lookup})
+        mapping = ast.Dict(keys=[ast.Constant(name) for name in lookup],
+                           values=[ast.Name(id=captured_inputs[key], ctx=ast.Load()) for key in lookup.values()])
+        prefix.append(ast.Assign(targets=[ast.Name(id=dynamic_inputs, ctx=ast.Store())], value=mapping))
     prefix += [ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=ast.Constant(None)) for name in outputs.values()]
     checks = []
     for port, name in outputs.items():

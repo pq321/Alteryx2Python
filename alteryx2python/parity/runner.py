@@ -631,6 +631,10 @@ def prepare(
 
     _gui_only = {entry.tool_type for entry in _CATALOG if entry.gui_only}
     _local_tools = _dynamic_local_tools() | ISOLATED_BLOB_TOOLS
+    # Staging a Designer copy leaves Python Tools in place for the native run.
+    # Automatic reference capture would execute their code during preparation.
+    if not capture_reference:
+        _local_tools.add("JupyterCode")
     by_id = {node.node_id: node for node in workflow.nodes}
     static_skips, inactive_detours, detour_skips = set(), set(), set()
     if guard_workflow is not None:
@@ -1169,6 +1173,8 @@ def prepare(
             raise ValueError(f"Automatic capture needs an isolated workflow event test case: {path}")
         nested = XmlWorkflowParser().parse_xml(xml, Path(path))
         external = {node.tool_type for node in nested.nodes} & SIDE_EFFECT_TOOLS
+        if not capture_reference:
+            external.discard("JupyterCode")
         if external:
             raise ValueError(f"Automatic capture has no isolated macro adapter for: {', '.join(sorted(external))}")
     manifest["macro_dependencies_sha256"] = {

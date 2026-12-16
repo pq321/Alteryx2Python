@@ -214,7 +214,15 @@ def _named_workflow(directory, names, logical, *, extra_read=None):
                        f"out['schema_{i}'] = '|'.join(ax.readMetadata({name!r}))"])
     if extra_read:
         script.append(f"ax.read({extra_read!r})")
-    script.append("ax.write(out, 1)")
+    script.extend([
+        "from ayx import Package",
+        "Package.installPackages(['pandas'])",
+        "for index, connection in enumerate(sorted(ax.getIncomingConnectionNames())):",
+        "    data = ax.read(connection, batch_size=50, debug=False)",
+        "    assert ax.readMetadata(connection) == ax.readMetadata(data)",
+        "    assert int(data.iloc[0, 0]) == out.loc[0, f'value_{index}']",
+        "ax.write(out, outgoing_connection_number=1, debug=False)",
+    ])
     tool = _python(builder, "\n".join(script))
     for source in inputs:
         builder.connect(source, tool)

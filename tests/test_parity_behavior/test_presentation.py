@@ -591,3 +591,42 @@ def test_cli_reports_checkout_conflict_without_editing_source(monkeypatch, capsy
     monkeypatch.setattr(cli, "_build_parser", parser_with_conflict)
     assert cli.main(["demo", "inspect"]) == 2
     assert "Unresolved Git conflict in package_compiler.py:1" in capsys.readouterr().err
+
+
+def test_demo_includes_python_tools_by_default(tmp_path, capsys, demo_reports_dir, monkeypatch):
+    from alteryx2python.parity import presentation
+
+    builder = WorkflowBuilder()
+    sources = [builder.add_text_input(["value"], [[str(i)]]) for i in (1, 2)]
+    script = """from ayx import Package, Alteryx
+raise AssertionError('inspect and preparation must never execute the script')
+in1 = Alteryx.read("#1")
+in2 = Alteryx.read("#2")
+Alteryx.write(in1 + in2, 1)
+"""
+    tool = builder._node("JupyterCode", f"<productionModeScript><![CDATA[{script}]]></productionModeScript>", (0, 0))
+    for source in sources:
+        builder.connect(source, tool)
+    builder.connect(tool, builder.add_csv_output("result.csv"))
+    path = tmp_path / "two-inputs.yxmd"
+    xml = builder.render()
+    path.write_text(xml, encoding="utf-8")
+    assert main(["demo", "inspect", str(path)]) == 0
+    assert "Next: demo designer" in capsys.readouterr().out.splitlines()
+    assert main(["demo", "designer", "--prepare-only"]) == 0
+    assert "PREPARED" in capsys.readouterr().out
+
+    def launch(case, *args, **kwargs):
+        migration = json.loads((case / "migration.json").read_text(encoding="utf-8"))
+        staged = ET.parse(migration["native_workflow"])
+        assert staged.findtext(".//productionModeScript").strip() == script.strip()
+        return {"status": "outputs_ready"}
+
+    monkeypatch.setattr(presentation, "launch_designer", launch)
+    assert main(["demo", "designer"]) == 0
+    assert "[2/4 DESIGNER] OK" in capsys.readouterr().out
+
+    path.write_text(xml.replace('read("#2")', 'read("#2", mode="test")'), encoding="utf-8")
+    assert main(["demo", "inspect", str(path)]) == 2
+    summary = capsys.readouterr().out
+    assert f"Tool {tool}, line 4" in summary and "mode" in summary

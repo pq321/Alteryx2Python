@@ -344,6 +344,23 @@ python -m alteryx2python audit "C:\path\to\MyWorkflow.yxmd" --parameter-mode dyn
 
 Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which wraps `python -m alteryx2python demo`) when you have **Alteryx Designer installed locally** and want attested Designer-vs-Python output comparison (`-O0` and `-O2`) plus a generated `delivery-summary.md`.
 
+Read the first line of each command before following a path printed below it. Use `$LASTEXITCODE` immediately after the command in PowerShell. Add `-v` or `--verbose` to that step for detailed diagnostics.
+
+| Step | What the result means | If it stops |
+|---|---|---|
+| `[1/4 INSPECT]` | `OK` means compilation preflight passed. Designer has not run. | For `NEEDS REVIEW` or `BLOCKED`, check the first tool and reason, then open `blocker-details.md` beside `audit.json`. Fix the saved workflow and repeat Step 1. |
+| `[2/4 DESIGNER]` | `PREPARED` means staging only. `OK` after a run means native output capture succeeded. | On `FAILED` or `BLOCKED`, use the named stage to distinguish preparation, launch and execution. Check the failure record or Designer receipt before retrying. |
+| `[3/4 COMPARE]` | `OK` reports matching outputs. `COARSE MATCH` indicates tolerated differences. | For `MISMATCH`, inspect the first differing output in `comparison-summary.md`. For `INCOMPLETE`, check missing evidence and target execution errors. |
+| `[4/4 DELIVER]` | `OK` means the delivery command completed. Read the comparison verdict in `delivery-summary.md` before handing over the package. | For a failed integrity check, regenerate the affected evidence and rerun delivery. |
+
+### Python Tools in a workflow
+
+1. Run `inspect` on the saved file. It analyzes the Production Mode script, falling back to notebook code cells. It does not run the script, install packages or contact business APIs. For a Python blocker, match the **Tool ID** to the configuration pane in Designer and use the script line or notebook cell and line in the CLI. The local `blocker-details.md` includes call context. Treat it as sensitive.
+2. Check the input names on the saved connections. Both `Alteryx.read("#1")` and `Alteryx.read("#2")` work when those inputs exist. Named connections, variables and loops over `Alteryx.getIncomingConnectionNames()` are supported. A missing literal input is diagnosed during inspection. A computed name is checked when the script runs. Keep the output port in each standalone `Alteryx.write` call identifiable at compile time (1–5).
+3. Review the script and prepare the runtime environment. The converter maps the public [Python Tool functions](https://help.alteryx.com/designer/current/en/tools/developer/python-tool/alteryx-python-functions.html) to Python, including metadata, workflow constants, local modules and package operations. The generated code uses DataFrames in memory, so Designer cache format and batch settings do not create cache files. Plot output uses a self-contained PNG in the `Plot` column.
+4. Provide ordinary imports such as `requests`, local modules, credentials and network access in each execution environment. An active `Package.installPackages` call can invoke pip in that interpreter or use `uv pip` when pip is absent. A commented call installs nothing. For managed environments, provision dependencies in advance. Designer and the two comparison targets can each repeat API calls or other side effects. Use test endpoints and accounts.
+5. The standard `designer` command runs Python Tools by default, including those in macros. Use `designer --prepare-only` to stage a copy without launching Designer. Email delivery and external commands retain their own policies.
+
 ### 6.1 Step-by-Step Commands
 
 #### Step 1 — Inspect (Preflight & Case Folder Setup)
@@ -364,10 +381,12 @@ Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which w
 .\scripts\presentation.ps1 designer --timeout 900
 ```
 
+- For dynamic XLSX Output Data tools in the default target mode, Designer resolves the file names at run time. Capture redirects supported destinations into the case. Check the actual captured files, including the sheet names. The configured template workbook may never be written.
+- If preparation fails during a refresh, open `last-designer-failure.json` in the inspection folder. The previous case and profile stay together. Retry Step 2 before using automatic compare or deliver. Use `--archive` to keep attempts separate.
 - Automatically migrates detected `After Run` command events (e.g. `AlteryxLogTest.bat`) to local JSONL logging without prompting.
 - For `.yxwz` Analytic Apps: prompts once for App answers and saves them to `profile.json` so subsequent runs reuse them automatically.
 - Stages input snapshots, handles `DynamicInput` preflight (including `.yxwz` answers and `ToolContainer`s), launches/reuses Alteryx Designer, runs the instrumented copy, and records `case\designer-run.json` and `case\native\`.
-- Compiles an unverified package in `case\phase-two-candidate\` for early Python review. The candidate can exist even if input staging or the Designer run fails.
+- Compiles an unverified package in `case\phase-two-candidate\` for early Python review. A candidate alone proves neither Designer execution nor parity. A failed refresh can restore an older candidate.
 - Default timeout is **600 seconds** (10 minutes); pass `--timeout 900` (up to `3600`) for large 300k+ row Excel workbooks.
 - Useful flags:
   - `--reprompt` — re-enter Analytic App answers or logging event selection instead of reusing `profile.json`.

@@ -157,6 +157,15 @@ _SCRIPT_POSITION_KEYS = ("script_line", "script_col", "script_end_line", "script
 PYTHON_CALL_EVIDENCE = ("reason_code", "api", *_SCRIPT_POSITION_KEYS, "script_excerpt", "edges")
 
 
+def python_call_location(issue):
+    """Format a saved-script position without exposing the source or arguments."""
+    if issue.get("script_cell_line"):
+        return f', cell {issue["script_cell"]} line {issue["script_cell_line"]}'
+    if issue.get("script_line"):
+        return f', line {issue["script_line"]}'
+    return ""
+
+
 def compiler_blocker(error, stage, *, workflow=None, issue=None, category=None):
     """Capture the failing checkpoint and the deepest package frame while the exception is live."""
     issue = issue or {}

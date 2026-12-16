@@ -203,6 +203,8 @@ def format_result(args, report, exit_code):
 
 
 def _inspect_display(report, verbose, format_inspect):
+    from alteryx2python.diagnostics import python_call_location
+
     workflow = report["workflow"]
     lines = [format_inspect(report)] if verbose else [
         f'Workflow: {Path(workflow["source_file"]).name}',
@@ -215,6 +217,7 @@ def _inspect_display(report, verbose, format_inspect):
         for issue in report["blockers"][:3]:
             reason = issue.get("reason") or issue.get("message") or issue.get("code")
             site = f'Tool {issue["node_id"]}' if issue.get("node_id") else "Conversion"
+            site += python_call_location(issue)
             lines.append(f"{site}: {reason}")
         if report["blockers"]:
             lines.append(f'Blocker details: {report["blocker_details_report"]}')

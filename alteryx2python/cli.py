@@ -593,6 +593,8 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
 
 
 def _format_inspect_summary(report: dict[str, Any]) -> str:
+    from alteryx2python.diagnostics import python_call_location
+
     if report["status"] == "error":
         return f'Inspect error: {report["error"]["message"]}'
     if report["status"] == "cancelled":
@@ -635,7 +637,8 @@ def _format_inspect_summary(report: dict[str, Any]) -> str:
                 reason = f'{reason} ({issue["field"]})'
             reason = " ".join(reason.split())
             site = " ".join(filter(None, (f"Node {location}" if location else "", issue.get("tool_type"))))
-            lines.append(f'  {f"{site}: " if site else ""}{reason[:160]}')
+            site += python_call_location(issue)
+            lines.append(f'  {f"{site}: " if site else ""}{reason[:240]}')
     lines.extend((f'Inspect report: {report["inspect_report"]}', f'Audit report: {report["audit_report"]}',
                   f'Blocker details: {report["blocker_details_report"]}'))
     return "\n".join(lines)

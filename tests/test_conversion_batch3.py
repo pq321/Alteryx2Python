@@ -7,7 +7,6 @@ import io
 import json
 import subprocess
 import sys
-from xml.etree import ElementTree as ET
 
 import pandas as pd
 import pytest
@@ -134,18 +133,43 @@ assert metadata == Alteryx.readMetadata(incoming_connection_name='#1')
 Alteryx.write(df, 1)
 """)
     assert result["value"].tolist() == [42]
-    with pytest.raises(TypeError, match="statically known input connection"):
-        _python_result("conn = '#1'; conn = conn.upper(); Alteryx.readMetadata(conn)")
+    _python_result("conn = '#1'; conn = conn.upper(); assert Alteryx.readMetadata(conn) == Alteryx.readMetadata(1)")
+
+
+def test_python_runtime_connections_and_api_aliases(tmp_path):
+    package = tmp_path / "helpers"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "calc.py").write_text("def double(series): return series * 2")
+    (package / "unused.py").write_text("raise AssertionError('not selected')")
+    result = _python_result(f"""
+import ayx as ax
+from ayx.Alteryx import read as fetch
+from ayx import Package as deps
+deps.installPackages(["pandas", "numpy"])
+assert deps.isPackageInstalled("pandas")
+assert deps.getPackageVersion("pandas")
+assert ax.Utils.extractDigitsFromString("v2.1") == "2.1"
+assert ax.Utils.ExternalModuleLoader({str(package / "calc.py")!r}).importPythonModule().double(3) == 6
+module = ax.Alteryx.importPythonModule({str(package)!r}, submodules=["calc"])
+def local(conn):
+    return fetch(conn, batch_size=20, debug=True)
+frame = local(ax.Alteryx.getIncomingConnectionNames(debug=False)[0])
+assert frame.equals(fetch(connection_name="#1"))
+assert frame.equals(fetch(1, 20))
+assert frame.equals(fetch(*['#1']))
+assert frame.equals(fetch(**{{'incoming_connection_name': '#1'}}))
+frame["value"] = module.calc.double(frame["value"])
+ax.Alteryx.write(pandas_df=frame, outgoing_connection_number=1, columns=ax.Alteryx.readMetadata(frame), debug=True)
+""")
+    assert result["value"].tolist() == [84]
+    with pytest.raises(ValueError, match="line 2.*#2.*Available inputs: #1"):
+        _python_result("i = 2\nAlteryx.read(f'#{i}')")
 
 
 @pytest.mark.parametrize("call", [
-    "Alteryx.read(1)", "Alteryx.readMetadata(1)", "Alteryx.read('#1', 20)",
-    "Alteryx.read('#1', mode='x')", "Alteryx.read(connection_name='#1')",
-    "Alteryx.read('#1', incoming_connection_name='#1')", "Alteryx.read(*['#1'])",
-    "Alteryx.read(**{'incoming_connection_name': '#1'})", "Alteryx.readMetadata(incoming_connection_name=42)",
-    "conn = '#1'; conn = '#1'; Alteryx.read(conn)",
-    "if True:\n    conn = '#1'\nAlteryx.read(conn)",
-    "conn = '#1'\ndef local(conn):\n    return Alteryx.read(conn)",
+    "Alteryx.read('#1', mode='x')", "Alteryx.read('#1', incoming_connection_name='#1')",
+    "Alteryx.read('#1', 20, False, 1)", "Alteryx.readMetadata(debug=False)",
 ])
 def test_python_rejects_unverified_boundary_calls(call):
     with pytest.raises(UnsupportedLowering, match="unsupported signature"):

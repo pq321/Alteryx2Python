@@ -286,7 +286,9 @@ def test_native_python_tool_retains_code_and_numbered_outputs(tmp_path):
     compile(ast.parse(artifact.source), '<business>', 'exec')
 
 
-@pytest.mark.parametrize('script', ['Alteryx.read(name)', 'Alteryx.installPackages(["anything"])', 'Alteryx.write(frame, n)', 'from ayx import Package\nPackage.installPackages([])'])
+@pytest.mark.parametrize('script', [
+    'Alteryx.unknown(name)', 'Alteryx.write(frame, n)', 'from ayx import Package\nPackage.unknown([])',
+])
 def test_python_tool_rejects_unmapped_api_without_executing(script):
     from alteryx2python.generator.python_tool import lower_python_script
     with pytest.raises(UnsupportedLowering):
