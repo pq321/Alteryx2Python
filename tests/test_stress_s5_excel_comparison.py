@@ -229,18 +229,18 @@ def test_demo_compare_automatically_emits_structured_diff_report_on_mismatch(tmp
     rc = main(["demo", "compare", "--case", str(case), "--verbose"])
     assert rc == 1
     captured = capsys.readouterr()
-    assert "Designer / Target: coarse_match" in captured.out
+    assert "[3/4 COMPARE] COARSE MATCH" in captured.out
     assert "only numeric roundoff / cell representation differs" in captured.out
     assert "Affected columns: Trade Dat (2 rows: date_cell_representation=2)" in captured.out
-    assert "-O0 vs -O2 identical" in captured.out
-    assert "-O0 vs -O2 content: identical" in captured.err
+    assert "-O0" not in captured.out
+    assert "-O0" not in captured.err
 
     result_meta = json.loads((case / "presentation-result.json").read_text(encoding="utf-8"))
     report_path = Path(result_meta["report"])
     acceptance = json.loads(report_path.read_text(encoding="utf-8"))
     assert acceptance["status"] == "coarse_match"
     sink = acceptance["sinks"][0]
-    assert sink["o0_vs_o2_match"] is True
+    assert set(sink["targets"]) == {"o2"}
     assert sink["targets"]["o2"]["diff"]["categories"] == {"date_cell_representation": 2}
     summary_md = (report_path.parent / "comparison-summary.md").read_text(encoding="utf-8")
     assert "## Tool 12 differences" in summary_md

@@ -12,6 +12,19 @@ Certification commands are JSON-first:
 - runtime or unsupported-behavior errors still produce structured JSON with error type, message, and traceback
 - failed `run` and `certify` commands include support diagnostics with failed-node context, input traces, likely cause, and suggested fix
 
+## Export Python without Designer
+
+```powershell
+.\scripts\presentation.ps1 convert "C:\work\Report.yxwz" --output-dir "$HOME\Downloads"
+```
+
+`python -m alteryx2python convert` accepts the same arguments. Omit the workflow
+after `demo inspect`. The command exports one optimized package without reading
+business inputs or running Designer. Use `--answers FILE`, `--bind-input ID=PATH`
+or `--macro-root DIR` for overrides. `--case DIR` explicitly references staged
+inputs from a matching case. See the [operations runbook](operations_runbook.md)
+for configuration, draft email and runtime credentials.
+
 ## Designer migration
 
 ```powershell
@@ -41,8 +54,9 @@ under another folder, including a share. Use `demo designer --prepare-only`
 to stage the inputs and generate a candidate package before opening Designer.
 
 The default case saves the original workflow IR and stages the input files.
-The Designer run captures final outputs. Compare runs independent `-O0`
-and `-O2` packages against those artifacts. For XLSX Output Data in MultiFile
+The Designer run captures final outputs. Compare runs the optimized `-O2`
+package against those artifacts. The default verification case excludes Email
+tools and workflow email events from both runs. For XLSX Output Data in MultiFile
 Path mode, the Designer copy writes to `native/xlsx-<ToolID>/`. Capture keeps
 the filename, worksheet and KeepField behavior. Comparison pairs actual files
 by tool and filename. Each active output needs a captured workbook. Use
@@ -93,15 +107,12 @@ at that path before execution.
 Each Render node selects its format from its configured format or file extension.
 A temporary report can use its saved temporary format. For configurations with
 no explicit format, the legacy profiles `html-draft-v1` and `html-smtp-v1`
-default to HTML, while `xlsx-table-v1` defaults to XLSX. The two HTML profiles
-also authorize their respective email modes for ordinary Email and Workflow
-Events. `html-draft-v1` writes local `.eml` drafts and `html-smtp-v1` allows SMTP.
-The scan never sends email or writes workflow outputs. A valid Email tool or
-workflow Email event awaiting a delivery mode appears under **Email delivery
-setup** in `blocker-summary.md`. Its location is in `local-details.json`.
-Unsupported options and invalid Email configuration appear in the blocker list.
-Choose the delivery mode when exporting a workflow for execution. Email
-events keep their saved trigger conditions. In the generated email,
+default to HTML, while `xlsx-table-v1` defaults to XLSX. Email tools and workflow
+events default to local `.eml` drafts, including when Render uses XLSX.
+Set `mode = "smtp"` for individual entries in the generated `config.toml`
+or use `html-smtp-v1` for live delivery. The scan never sends email or
+writes workflow outputs. Unsupported Email options are reported separately.
+Email events keep their saved trigger conditions. In the generated email,
 `%NumErrors%` counts Python runtime errors recorded for that run and
 `%OutputLog%` includes its captured errors and warnings. Conversion errors
 are reported during export, before an executable email event can run.

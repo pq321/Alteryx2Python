@@ -119,6 +119,9 @@ def render_io_utils_py(
                     config_dir = cfg_file.parent
                 if overrides:
                     config = _deep_merge(config, overrides)
+                for key, variable in config.get("parameter_env", {}).items():
+                    if variable and not config["parameters"].get(key):
+                        config["parameters"][key] = os.environ.get(variable, "")
                 runtime = config.setdefault("runtime", {})
                 runtime["override_external_inputs"] = bool(input_dir or runtime.get("input_dir"))
                 resolved_in = Path(input_dir or runtime.get("input_dir") or config_dir).resolve()
@@ -220,7 +223,7 @@ def render_io_utils_py(
                         if base is not None:
                             return {folded_path}(path, base=base)
                     return {mounted_path}(raw, candidate, input_dir, runtime.get("input_map"), preserve_live=False)
-                if entry.get("external_path") and not answer:
+                if entry.get("external_path") and not answer and (windows_path.anchor or Path(raw).is_absolute()):
                     if config.get("runtime", {{}}).get("override_external_inputs"):
                         return {resolve_pattern}(input_dir / windows_path.name)
                     return Path(raw)
@@ -394,6 +397,14 @@ def render_io_utils_py(
     if dynamic_in or dynamic_out:
         sections.append(f"apply_table_binding = {table_binding}")
 
+    if email_event or native_delivery:
+        sections.append(textwrap.dedent("""
+            def _email_is_draft(entry):
+                mode = entry.get("mode", "draft")
+                if mode not in ("draft", "smtp"):
+                    raise ValueError("Email mode in config.toml must be draft or smtp")
+                return mode == "draft"
+        """).strip())
     if email_event:
         sections.append(f"_deliver_email_message = {email_event}")
     if native_delivery:
@@ -404,8 +415,9 @@ def render_io_utils_py(
                 runtime = config.get("runtime", {{}})
                 input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
                 output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
-                draft = entry["format"] == "email_draft"
-                destination = resolve_output_path(config, entry) if draft else None
+                draft = _email_is_draft(entry)
+                destination = (resolve_output_path(config, entry) if entry.get("path") else
+                               output_dir / f"email-{{entry['node_id']}}.eml") if draft else None
                 aliases = {{}}
                 recorded = dict(output_paths or {{}})
                 for key, path in (output_paths or {{}}).items():
@@ -547,6 +559,8 @@ def render_io_utils_py(
                 def read_input_table(config: dict, key: str, *, audit=None, tool_label: str = "") -> pd.DataFrame:
                     t0 = time.perf_counter()
                     entry = config["inputs"][key]
+                    if not entry.get("path") and not entry.get("generated_from_output") and not entry.get("parameter"):
+                        raise ValueError(f"Set inputs.{key}.path in config.toml before running")
                 __SELECT_EXCEL_RUNTIME__
                     path = resolve_input_path(config, entry)
                     if entry.get("saved_biff97_file") and not any(char in path.name for char in "*?") and not path.exists():
@@ -1079,7 +1093,7 @@ def render_io_utils_py(
                                         atts.append(output_dir / str(spec_att)[7:])
                                     else:
                                         atts.append(input_dir / fmt_str(str(spec_att)))
-                                dest = (output_dir / hook["draft_filename"]) if kind == "email_draft" and hook.get("draft_filename") else None
+                                dest = (output_dir / (hook.get("draft_filename") or f"event-{{hook['id']}}.eml")) if _email_is_draft(hook) else None
                                 _deliver_email_message(
                                     fmt_str(hook.get("sender", "")),
                                     fmt_str(hook.get("recipient", "")),

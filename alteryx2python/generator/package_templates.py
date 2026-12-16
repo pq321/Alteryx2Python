@@ -133,7 +133,11 @@ def render_cli_py(spec: ConfigSpec) -> str:
                 kind = meta.get("kind", "TextBox")
                 if meta.get("choices"):
                     print(f"Choices for {label}: {', '.join(map(str, meta['choices']))}", file=sys.stderr)
-                raw = input(f"{label} ({kind}) [{default}]: ").strip()
+                if meta.get("secret"):
+                    from getpass import getpass
+                    raw = getpass(f"{label} (hidden): ")
+                else:
+                    raw = input(f"{label} ({kind}) [{default}]: ").strip()
                 if raw:
                     updated[key] = raw
             return updated

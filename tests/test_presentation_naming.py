@@ -167,19 +167,18 @@ def test_comparison_summary_preserves_quotes_and_deduplicates_shared_workbooks(
         }],
     }
 
-    def sink(tool, native, diff_o0=diff):
+    def sink(tool, native, difference=diff):
         return {
             "node_id": tool, "native": str(native), "o0_vs_o2_match": True,
             "targets": {
-                "o0": {"status": "mismatch", "diff": deepcopy(diff_o0)},
-                "o2": {"status": "mismatch", "diff": deepcopy(diff)},
+                "o2": {"status": "mismatch", "diff": deepcopy(difference)},
             },
         }
 
     comparable_case(case, [
         *(sink(tool, workbook) for tool in ("154", "155", "156", "158")),
         sink("160", workbook.with_name("native-sink-160.xlsm")),
-        sink("161", workbook, {**diff, "primary_reason": "Different -O0 finding"}),
+        sink("161", workbook, {**diff, "primary_reason": "Different -O2 finding"}),
     ])
     assert cli.main(["demo", "compare", "--case", str(case), "--verbose"]) == 1
     summary = (case / "compare" / "comparison-summary.md").read_text(encoding="utf-8")
@@ -264,7 +263,7 @@ def test_compare_terminal_is_concise_for_coarse_match_and_row_count_mismatch(
     ])
     assert cli.main(["demo", "compare", "--case", str(case)]) == 1
     display = capsys.readouterr().out
-    assert "Tool 154: coarse_match (-O0 vs -O2 identical)" in display
+    assert "Tool 154: coarse_match" in display
     assert "Tool 154 diff" not in display
     assert "Row count mismatch: EMEA Data (Alteryx=38405 vs Python=42868)" in display
     assert "Affected columns:" not in display

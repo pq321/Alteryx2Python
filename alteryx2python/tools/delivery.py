@@ -90,6 +90,8 @@ def xlsx_render_options(config):
 
 
 def email_delivery_profile(profile, *, event=False):
+    if profile is None or profile == XLSX_PROFILE:
+        return PROFILE
     if profile not in {PROFILE, SMTP_PROFILE}:
         kind = "Email events" if event else "Email"
         raise NotImplementedError(f"{kind} requires explicit html-draft-v1 or html-smtp-v1 profile")

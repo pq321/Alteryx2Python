@@ -483,12 +483,17 @@ def _io_findings(workflow, node, config):
     path = str(file_config.get('file') or '')
     if dynamic:
         yield from _dynamic_list_findings(config, READ_LIST_ACTIONS)
-    if not path:
-        yield {'code': 'missing_file_configuration', 'detail': f'{tool} config requires file'}
     if path.casefold().startswith(('odbc:', 'oledb:', 'dcm:', 'oci:', 'aka:')):
         yield {'code': 'database_connection_binding'}
         return
-    spec, problems = inspect_file_capability(tool, config)
+    spec, problems = inspect_file_capability(tool, config, parameterized=not path and not dynamic)
+    if not path:
+        if spec.supported and not dynamic:
+            detail = ('Set the input path in config.toml before running' if spec.direction == 'input'
+                      else 'Review the generated output filename in config.toml')
+            yield _runtime_io_check('missing_file_configuration', detail, 'Configuration/File')
+        else:
+            yield {'code': 'missing_file_configuration', 'detail': f'{tool} config requires file'}
     for code, detail, field in problems:
         if path or code != 'unsupported_file_format':
             yield _io_finding(code, detail, 'Configuration/' + field)
@@ -645,15 +650,14 @@ def _delivery_findings(tool, config, profile):
     from alteryx2python.tools.delivery import PROFILE, XLSX_PROFILE
 
     validation = validate_delivery_config(tool, config, profile)
+    if tool == 'Email' and config.get('enabled', True) and profile in {None, XLSX_PROFILE}:
+        yield _static_finding('email_draft_default', category='delivery_policy',
+                              detail='Email defaults to local .eml drafts. No SMTP connection is required.')
     if validation['requires_profile']:
-        # Only Render has a profile that the draft adapter may not support.
-        candidates = [PROFILE]
-        if tool == 'PortfolioComposerRender':
-            candidates = [candidate for candidate in (PROFILE, XLSX_PROFILE)
-                          if not validate_delivery_config(tool, config, candidate)['defects']]
-        detail = ('Choose an Email delivery mode before exporting for execution'
-                  if tool == 'Email' else f'{tool} requires a delivery profile')
-        yield _static_finding('delivery_profile_required', detail=detail, preflight_profiles=candidates)
+        candidates = [candidate for candidate in (PROFILE, XLSX_PROFILE)
+                      if not validate_delivery_config(tool, config, candidate)['defects']]
+        yield _static_finding('delivery_profile_required', detail=f'{tool} requires a delivery profile',
+                              preflight_profiles=candidates)
     for defect in validation['defects']:
         category = 'io_format_or_connector' if defect['code'] in {
             'unsupported_render_format', 'unsupported_email_options', 'unsupported_email_dcm',

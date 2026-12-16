@@ -582,6 +582,7 @@ def prepare(
     workflow_path: Path, destination: Path, *, answers: dict | None = None,
     event_commands: tuple[str, ...] = (),
     capture_reference: bool = True, allow_missing_inputs: bool = False, isolate_multi_file: bool = False,
+    isolate_email: bool = False,
     instrumented_filename: str | None = None, log_event_ids=(),
     dynamic_inputs: dict | None = None, isolate_xlsx_render: bool = False, as_of=None, best_effort=False,
     tool_commands=(), command_base: Path | None = None,
@@ -601,7 +602,8 @@ def prepare(
 
     events = bind_logging_events(workflow_events(workflow.source_xml), log_event_ids)
     logging_ids = [event["id"] for event in events if event.get("kind") == "logging"]
-    events = [event for event in events if event.get("kind") != "logging"]
+    excluded_events = [str(event["id"]) for event in events if isolate_email and event.get("kind") == "email"]
+    events = [event for event in events if event.get("kind") != "logging" and str(event["id"]) not in excluded_events]
     if events and not event_commands:
         raise ValueError("Automatic capture needs an isolated workflow event test case")
     programs = {}
@@ -635,6 +637,9 @@ def prepare(
     # Automatic reference capture would execute their code during preparation.
     if not capture_reference:
         _local_tools.add("JupyterCode")
+    excluded_email = {node.node_id for node in workflow.nodes if isolate_email and node.tool_type == "Email"}
+    if excluded_email:
+        _local_tools.add("Email")
     by_id = {node.node_id: node for node in workflow.nodes}
     static_skips, inactive_detours, detour_skips = set(), set(), set()
     if guard_workflow is not None:
@@ -744,13 +749,13 @@ def prepare(
     root = tree.getroot()
     if as_of:
         bind_formula_clock(root, as_of)
-    if programs or logging_ids:
+    if programs or logging_ids or excluded_events:
         native_events = destination / "native-events"
         if programs:
             native_events.mkdir()
         saved_events = root.find("./Properties/Events")
         for index, event in enumerate(saved_events.findall("Event")):
-            if str(index) in logging_ids:
+            if str(index) in logging_ids or str(index) in excluded_events:
                 saved_events.remove(event)
                 continue
             if index not in programs:
@@ -1112,11 +1117,26 @@ def prepare(
             for value in placement[node.node_id][1].findall("./Properties/Configuration/Attachments/Attachment/Value"):
                 if value.text in attachment_paths:
                     value.text = attachment_paths[value.text]
+    # Email is a terminal side effect. Remove it from the isolated native
+    # copy, including incoming wires, so no real SMTP server is contacted.
+    if excluded_email:
+        for node_id in excluded_email:
+            parent, element = placement[node_id]
+            parent.remove(element)
+        for connection in connections.findall("Connection"):
+            origin = connection.find("Origin")
+            target = connection.find("Destination")
+            if origin is not None and origin.get("ToolID") in excluded_email:
+                raise ValueError(f"Cannot isolate non-terminal Email tool {origin.get('ToolID')}")
+            if target is not None and target.get("ToolID") in excluded_email:
+                connections.remove(connection)
     tree.write(instrumented, encoding="utf-8", xml_declaration=True)
     manifest = {
         "source": str(workflow_path),
         "source_sha256": file_hash(workflow_path),
         "instrumented_sha256": file_hash(instrumented),
+        **({"excluded_email": {"tools": sorted(excluded_email), "events": excluded_events}}
+           if excluded_email or excluded_events else {}),
         "instrumented_file": instrumented.name,
         "answers": answers,
         **({"as_of": as_of} if as_of else {}),

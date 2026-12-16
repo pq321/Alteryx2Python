@@ -32,6 +32,8 @@ def _positive_xml_mb(value: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "convert":
+        argv = ["demo", *argv]
     try:
         parser = _build_parser(include_demo=bool(argv and argv[0] == "demo"))
     except SyntaxError as error:
@@ -73,6 +75,7 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="alteryx2python")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    subparsers.add_parser("convert", help="Export a Python package without staging inputs or running Designer")
     readable = subparsers.add_parser('readable', help='Phase two: compile preserved workflow IR into standalone editable Python')
     readable.add_argument('source', help='Native workflow, preserved .ir.json, or recognized phase-one .py')
     readable.add_argument('--output', required=True)
@@ -535,10 +538,9 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
     roots = tuple(root.resolve(strict=True) for root in macro_roots)
     if any(not root.is_dir() for root in roots):
         raise ValueError("Every --macro-root must be a directory")
-    parameter_mode = "dynamic" if answers_file is None else "specialized"
-    perspective = "dynamic" if parameter_mode == "dynamic" else "answer-specialized"
+    perspective = "dynamic" if answers_file is None else "dynamic with supplied defaults"
     with explicit_macro_roots(roots), portfolio_macro_roots((Path(workflow.source_file).parent, *roots)):
-        audit = audit_workflow(workflow, answers=answers, parameter_mode=parameter_mode,
+        audit = audit_workflow(workflow, answers=answers, parameter_mode="dynamic",
                                staged_input_preflight=True, delivery_scan=True)
     projection = project_workflow_audit(workflow, audit, saved_xml)
     blockers = [issue for issue in projection["blockers"] if issue["category"] != "delivery_policy"]
@@ -1483,9 +1485,13 @@ def _readable_command(args):
         fmt == 'auto' and not str(args.output).lower().endswith('.py') and args.parameter_mode != 'reusable'
     )
     if use_package:
+        destination = Path(args.output)
+        if destination.is_dir() and any(destination.iterdir()) and not (destination / "manifest.json").exists():
+            from alteryx2python.parity.presentation import fresh_package_path
+            destination = fresh_package_path(destination, source)
         if verbose:
             print(
-                f"[readable] Compiling {source} (optimization=-O{opt_level}, semantics={semantics}) -> {args.output}",
+                f"[readable] Compiling {source} (optimization=-O{opt_level}, semantics={semantics}) -> {destination}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1497,8 +1503,8 @@ def _readable_command(args):
             optimization_level=opt_level,
             semantics=semantics,
         )
-        paths = artifact.write(args.output)
-        return {'status': 'generated', 'phase': 2, 'format': 'package',
+        paths = artifact.write(destination)
+        return {'status': 'generated', 'phase': 2, 'format': 'package', 'package': str(destination.resolve()),
                 'optimization_level': opt_level, 'semantics': semantics,
                 'files': [str(path.resolve()) for path in paths],
                 'nodes': len(artifact.manifest['nodes']), 'native_equivalence': 'unverified'}, 0

@@ -153,7 +153,7 @@ def test_aftererror_email_provenance_and_local_report_redaction(tmp_path):
     assert policy["source_kind"] == "workflow_event"
     assert policy["node_id"] is None and policy["event_id"] == "0"
     assert policy["when"] == "failure" and not policy.get("primary")
-    assert row["compilation"]["preflight_delivery_profile"] == "html-draft-v1"
+    assert policy["code"] == "email_draft_default"
     assert row["patterns"]["email_and_render"] == []
     assert row["patterns"]["run_commands"][0]["source"] == "Event:AfterError"
     summary = json.loads((output / "summary.json").read_bytes())

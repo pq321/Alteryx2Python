@@ -12,7 +12,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from alteryx2python.generator.binding_lowering import BindingSourceLinker
-from alteryx2python.generator.config_extractor import ConfigSpec, extract_config
+from alteryx2python.generator.config_extractor import ConfigSpec, extract_config, secret_parameter
 from alteryx2python.generator.ir_optimizer import OptimizationResult, optimize_workflow_ir
 from alteryx2python.generator.macro_emitter import (
     _render_reusable_macro_module,
@@ -39,6 +39,35 @@ from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import WorkflowIR
 
 PACKAGE_TEMPLATE_VERSION = "native-package/3.3.0"
+
+
+def _clear_secret_defaults(workflow: WorkflowIR) -> None:
+    """Remove saved parameter defaults from the source copy shipped in workflow.ir.json."""
+    if not workflow.source_xml:
+        return
+    root = ET.fromstring(workflow.source_xml)
+    changed = False
+    for group in root.findall("./Properties/RuntimeProperties/Questions") + root.findall("Questions"):
+        for item in group.iter():
+            name = item.findtext("Name") or item.get("Name", "")
+            description = item.findtext("Description") or item.get("Description", "")
+            if not secret_parameter(name, description):
+                continue
+            for key in ("Default", "DefaultValue"):
+                if key in item.attrib:
+                    item.set(key, "")
+                    changed = True
+                default = item.find(key)
+                if default is not None:
+                    default.clear()
+                    changed = True
+    for item in root.findall("./Properties/Constants/Constant"):
+        value = item.find("Value")
+        if value is not None and secret_parameter(item.findtext("Name", "")):
+            value.clear()
+            changed = True
+    if changed:
+        workflow.source_xml = ET.tostring(root, encoding="unicode")
 
 
 @dataclass
@@ -371,4 +400,5 @@ class ModularPackageGenerator:
             "python_differential": "unverified",
             "nodes": sorted(node_mappings, key=lambda x: str(x["node_id"])),
         }
+        _clear_secret_defaults(original)
         return PackageArtifact(files=files, manifest=manifest, workflow=original, config_spec=config_spec)

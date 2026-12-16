@@ -82,9 +82,9 @@ def test_native_email_runtime_and_standalone_drafts_match(tmp_path, rows):
     assert cfg["from_is_field"] and cfg["cc_is_field"] and cfg["bcc_is_field"] and cfg["body_is_field"]
     assert not cfg["plain_body"] and cfg["use_auth"] and not cfg["unsupported_options"]
     findings = validate_delivery_config("Email", cfg, None)
-    assert findings == {"requires_profile": True, "defects": []}
-    defects = validate_delivery_config("Email", {**cfg, "smtp_port": "70000"}, None)
-    assert defects["requires_profile"] and defects["defects"][0]["code"] == "invalid_smtp_port"
+    assert findings == {"requires_profile": False, "defects": []}
+    defects = validate_delivery_config("Email", {**cfg, "smtp_port": "70000"}, "html-smtp-v1")
+    assert not defects["requires_profile"] and defects["defects"][0]["code"] == "invalid_smtp_port"
     baseline = tmp_path / "baseline"
     run_workflow_graph(workflow, WorkflowContext(runtime_config={
         "delivery_profile": PROFILE, "output_dir": str(baseline), "input_dir": str(tmp_path),

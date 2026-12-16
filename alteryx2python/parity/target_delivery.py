@@ -212,6 +212,8 @@ def _external_side_effect_details(workflow, manifest, active):
     for node_id, node in active.items():
         config = node.config.get("normalized", node.config)
         if node.tool_type == "Email":
+            if node_id in manifest.get("excluded_email", {}).get("tools", ()):
+                continue
             # The HTML draft profile is standalone. Designer's SMTP delivery has its own evidence.
             details.append(f"Tool {node_id} Email sends SMTP and requires separate native and target evidence.")
         elif node.tool_type == "RunCommand":
@@ -229,6 +231,8 @@ def _external_side_effect_details(workflow, manifest, active):
     events = bind_logging_events(workflow_events(workflow.source_xml), manifest.get("log_event_ids") or ())
     for event in events:
         if event.get("kind") == "email":
+            if str(event["id"]) in manifest.get("excluded_email", {}).get("events", ()):
+                continue
             details.append(f"Workflow event {event['id']} ({event['when']}) sends SMTP email.")
         elif event.get("kind") != "logging":
             details.append(f"Workflow event {event['id']} ({event['when']}) runs external command {event['program']}.")
@@ -307,6 +311,16 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     artifact.write(package_dir)
     config = trial / "case_config.json"
     bindings = _delivery_case_config(artifact, workflow, manifest, runtime)
+    # Only compare the shared file outputs. Keep the exported package's
+    # default draft behavior intact for subsequent standalone use.
+    if excluded := manifest.get("excluded_email"):
+        for node_id in excluded["tools"]:
+            key = artifact.config_spec.output_key_by_node.get(node_id)
+            if key:
+                bindings.setdefault("outputs", {}).setdefault(key, {})["enabled"] = False
+        if excluded["events"]:
+            bindings["events"] = {"hooks": [event for event in artifact.config_spec.events
+                                            if str(event["id"]) not in excluded["events"]]}
     if any(key.startswith("command_") for key in artifact.config_spec.operations):
         bindings.setdefault("runtime", {})["allowed_commands"] = []
     for key, operation in bindings.get("operations", {}).items():
@@ -461,6 +475,8 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
     if log_event_ids := manifest.get("log_event_ids"):
         report["notes"] = {"migrated_log_events": log_event_ids}
         _vprint(verbose, f"  Migrated workflow logging events: {', '.join(log_event_ids)}")
+    if excluded := manifest.get("excluded_email"):
+        report.setdefault("notes", {})["excluded_email"] = excluded
     if blockers:
         report["reasons"] = list(blockers)
         report["blocker_details"] = blockers
@@ -484,15 +500,10 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         runtime["output_node_seeds"] = {
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()
         }
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            runs = {
-                f"o{level}": executor.submit(
-                    _run_logged_target, workflow, destination, comparison_manifest, runtime,
-                    level=level, as_of=report["as_of"], timeout=timeout, verbose=verbose,
-                )
-                for level in (0, 2)
-            }
-            report["targets"] = {key: run.result() for key, run in runs.items()}
+        report["targets"] = {"o2": _run_logged_target(
+            workflow, destination, comparison_manifest, runtime,
+            level=2, as_of=report["as_of"], timeout=timeout, verbose=verbose,
+        )}
         _vprint(verbose, "Comparing target outputs against Designer outputs...")
         from alteryx2python.comparison.fast_xlsx import describe_file_difference
 
@@ -643,14 +654,6 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                     _vprint(verbose, f"  Tool {node} vs {key}: incomplete ({type(error).__name__}: {error})")
                 if pair is not None:
                     comparisons[pair] = row["targets"][key]
-            digests = [entry.get("content_sha256", entry.get("sha256")) for entry in row["targets"].values()
-                       if entry["status"] != "incomplete"]
-            if len(digests) == 2:
-                row["o0_vs_o2_match"] = digests[0] == digests[1]
-                _vprint(
-                    verbose,
-                    f"  Tool {node} -O0 vs -O2 content: {'identical' if row['o0_vs_o2_match'] else 'DIFFERENT'}",
-                )
             report["sinks"].append(row)
         statuses = {item["status"] for row in report["sinks"] for item in row["targets"].values()}
         unexpected = any(target.get("unexpected_files") for target in report["targets"].values())

@@ -668,18 +668,17 @@ class ReadablePythonGenerator:
             )
 
             validation = validate_delivery_config(kind, config, self.profile)
-            if validation["requires_profile"]:
-                raise UnsupportedLowering("Email requires explicit html-draft-v1 or html-smtp-v1 profile")
+            profile = delivery.email_delivery_profile(self.profile)
             if validation["defects"]:
                 raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
             send = self.linker.function(delivery.deliver_native_email)
             queue = self.linker.function(delivery.queue_email_delivery)
             spec = {key: value for key, value in config.items() if key not in {"base_dir", "expected_output_schema"}}
-            draft = f'output_dir / {"email-" + node.node_id + ".eml"!r}' if self.profile == delivery.PROFILE else "None"
+            draft = f'output_dir / {"email-" + node.node_id + ".eml"!r}' if profile == delivery.PROFILE else "None"
             subject = spec.pop('_email_subject', None)
             settings = repr(spec) if subject is None else f'{{**{spec!r}, "subject": str({subject})}}'
             return [f"snapshot = {frame}.copy()",
-                    f"{queue}(email_queue, lambda: {send}(snapshot, {settings}, {self.profile!r}, "
+                    f"{queue}(email_queue, lambda: {send}(snapshot, {settings}, {profile!r}, "
                     f"input_dir, output_dir, destination={draft}, attachment_aliases=email_outputs))", "return None"]
         raise UnsupportedLowering(f'No deterministic template for {kind}')
 
@@ -1261,7 +1260,7 @@ class ReadablePythonGenerator:
             pipeline += textwrap.indent('\n'.join(validation_lines(item, name)), '    ') + '\n'
         from alteryx2python.runtime.variables import TOKEN, resolve_variable_tokens
         from alteryx2python.tools.delivery import (
-            PROFILE,
+            SMTP_PROFILE,
             deliver_event_email,
             run_checked_command,
         )
@@ -1312,8 +1311,6 @@ class ReadablePythonGenerator:
                         )
 
                         validation = validate_event_email(event, delivery_profile)
-                        if validation["requires_profile"]:
-                            raise UnsupportedLowering('Email events require an explicit html-draft-v1 or html-smtp-v1 profile')
                         if validation["defects"]:
                             raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
                         function = self.linker.function(deliver_event_email)
@@ -1344,7 +1341,7 @@ class ReadablePythonGenerator:
                                 path = f'output_dir / {produced!r}'
                             attachments.append(path)
                         attachments = '[' + ', '.join(attachments) + ']'
-                        destination = f'output_dir / {"event-" + event["id"] + ".eml"!r}' if delivery_profile == PROFILE else 'None'
+                        destination = f'output_dir / {"event-" + event["id"] + ".eml"!r}' if delivery_profile != SMTP_PROFILE else 'None'
                         options = ', '.join(event_value(event[key]) for key in ('host', 'port', 'security'))
                         call = (
                             f'{function}({arguments}, {attachments}, {destination}, {options}, '

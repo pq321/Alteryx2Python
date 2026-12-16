@@ -9,7 +9,6 @@ from pathlib import Path
 import subprocess
 import sys
 
-import pandas as pd
 import pytest
 
 from alteryx2python.cli import main
@@ -276,12 +275,12 @@ def test_fast_mode_skips_probes_and_verifies_final_outputs_cleanly(
 
     assert main(["demo", "compare"]) == 0
     summary = capsys.readouterr().out
-    assert "Designer / Target: match" in summary
+    assert "[3/4 COMPARE] OK" in summary and "matched on 1 output" in summary
     report = json.loads((case / "presentation-result.json").read_text(encoding="utf-8"))["report"]
     acceptance = json.loads(Path(report).read_text(encoding="utf-8"))
     assert acceptance["status"] == "match"
     assert acceptance["verification"] == "designer-target"
-    assert set(acceptance["targets"]) == {"o0", "o2"}
+    assert set(acceptance["targets"]) == {"o2"}
     assert not (case / "phase_one.py").exists()
     assert main(["demo", "deliver", "--paths-only"]) == 0
 

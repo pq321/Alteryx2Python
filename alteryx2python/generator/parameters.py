@@ -198,6 +198,7 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
             "maximum": float(question.maximum) if question.maximum else None,
             "required": used and (question.required or (name in missing and kind in FILE_QUESTIONS)),
             "choices": list(question.choices), "source_node_id": question.node_id,
+            "description": question.description,
             "expression_text": name in expression_text and isinstance(value, str),
             "target_node_ids": sorted(target_ids[name]),
         })

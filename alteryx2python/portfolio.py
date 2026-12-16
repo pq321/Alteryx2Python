@@ -60,7 +60,7 @@ PUBLIC_FINDINGS = {
     "action_replacement_target", "ambiguous_macro", "app_configuration_failed", "app_dynamic_input_preflight",
     "archive_no_workflow", "archive_unreadable", "audit_failed", "compiler_blocked",
     "compiler_preflight_deferred", "contract_audit_unavailable", "database_connection_binding", "delivery_configuration",
-    "delivery_profile_required", "dynamic_input_configuration", "effect_only_macro", "event_not_run",
+    "delivery_profile_required", "email_draft_default", "dynamic_input_configuration", "effect_only_macro", "event_not_run",
     "expression_contract_boundary", "expression_engine_difference", "expression_needs_review",
     "inferred_scheduling_conflict",
     "external_path_binding", "input_unreadable", "invalid_workflow", "macro_caller_configuration", "macro_workflow_event",
@@ -463,8 +463,8 @@ def _scan_workflow(path, source, members, roots, delivery_profile, *, cached=Fal
         return _audit_workflow_file(path, source, members, roots, delivery_profile, cached=cached)
 
 
-def _email_mode_required(finding):
-    return finding.get("code") == "delivery_profile_required" and (
+def _email_advisory(finding):
+    return finding.get("code") in {"email_draft_default", "delivery_profile_required"} and (
         finding.get("tool_type") == "Email" or finding.get("event_kind") == "email"
         or finding["message"].lower().startswith("email ")
     )
@@ -513,7 +513,7 @@ def _audit_workflow_file(path, source, members, roots, delivery_profile, *, cach
             attach_blocker_xml(findings, data, source=workflow.source_file)
             row["findings"].extend(findings)
             row["blockers"] = deduplicate_blockers([
-                *row["blockers"], *(item for item in findings if not _email_mode_required(item)),
+                *row["blockers"], *(item for item in findings if not _email_advisory(item)),
             ])
             row["missing_macros"] = missing_macro_references(findings)
             row["inventory_status"] = "partial"
@@ -570,7 +570,7 @@ def project_workflow_audit(workflow, audit, saved_xml):
                     in issue.get("reason", "") else "compiler_blocked")
         compile_findings.append({**issue, "code": code, "detail": issue["message"], "origin": "compiler"})
     findings = without_missing_macro_duplicates([*compile_findings, *findings])
-    candidates = [item for item in findings if item.get("category") and not _email_mode_required(item)]
+    candidates = [item for item in findings if item.get("category") and not _email_advisory(item)]
     if reason := phase_two.get("deferred_reason"):
         findings.append({"code": "compiler_preflight_deferred", "detail": reason})
     if phase_two.get("file_outputs") == 0:
@@ -887,7 +887,7 @@ def _portfolio_summary(rows, source_count):
     summary["email_delivery_requirements"] = dict(sorted(Counter(
         (item.get("source_kind") or "unlocated") for row in scanned
         for item in deduplicate_blockers([finding for finding in row.get("findings", ())
-                                         if _email_mode_required(finding)])
+                                         if _email_advisory(finding)])
     ).items()))
     summary["pattern_inventory"] = _pattern_inventory(unique)
     macro_counts = Counter(reference for row in unique for reference in row.get("missing_macros", ()))
@@ -1150,7 +1150,7 @@ def _write_live_summary(output, summary):
     if requirements := summary.get("email_delivery_requirements"):
         blocker_lines.extend([
             "", "## Email delivery setup", "",
-            "Choose `html-draft-v1` for local drafts or explicitly configure `html-smtp-v1` for sending.",
+            "Email defaults to local drafts. Set `mode = \"smtp\"` in the package configuration to send.",
             "See `local-details.json` for the Email node or workflow event.",
             "", "| Source | Occurrences |", "| --- | ---: |",
         ])

@@ -66,12 +66,16 @@ def test_email_event_drafts_match_delivered_native_source(tmp_path):
     assert context.diagnostics[-1]['sent'] is False
 
 
-def test_mail_event_requires_explicit_profile(tmp_path):
+def test_mail_event_defaults_to_draft(tmp_path):
     workflow = mail_workflow(tmp_path)
-    with pytest.raises(NotImplementedError, match='explicit'):
-        run_workflow_graph(workflow, WorkflowContext())
-    with pytest.raises(UnsupportedLowering, match='explicit'):
-        ReadablePythonGenerator().generate(workflow)
+    (tmp_path / 'source.csv').write_text('value\n2\n', encoding='utf-8')
+    context = WorkflowContext(runtime_config={'input_dir': str(tmp_path), 'output_dir': str(tmp_path / 'canonical')})
+    run_workflow_graph(workflow, context)
+    artifact = ReadablePythonGenerator().generate(workflow)
+    namespace = {'__file__': str(tmp_path / 'business.py')}
+    exec(artifact.source, namespace)
+    namespace['run_workflow'](input_dir=tmp_path, output_dir=tmp_path / 'generated')
+    assert (tmp_path / 'generated/event-0.eml').read_bytes() == (tmp_path / 'canonical/event-0.eml').read_bytes()
 
 
 def test_email_event_attaches_relocated_current_sink_instead_of_stale_input(tmp_path):

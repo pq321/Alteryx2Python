@@ -339,12 +339,12 @@ def test_demo_compare_preserves_target_diff_evidence(tmp_path, capsys, finding):
         "output_files": [str(native_path)],
     }])
     assert main(["demo", "compare", "--case", str(case)]) == 1
-    assert f"Designer / Target: {status}" in capsys.readouterr().out
+    assert f"[3/4 COMPARE] {status.replace('_', ' ').upper()}" in capsys.readouterr().out
     report_path = Path(json.loads((case / "presentation-result.json").read_bytes())["report"])
     report = json.loads(report_path.read_bytes())
     assert report["status"] == status
     row, = report["sinks"]
-    assert row["o0_vs_o2_match"] is True
+    assert set(row["targets"]) == {"o2"}
     for target in row["targets"].values():
         assert target["status"] == status
         assert target["diff"]["categories"] == categories

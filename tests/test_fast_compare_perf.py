@@ -122,7 +122,7 @@ def test_office_hash_batch_overlaps_and_shares_identical_targets(tmp_path, monke
     assert set(hashed) == {native, o0}
 
 
-def test_target_runs_overlap_and_keep_receipt_order(tmp_path, monkeypatch):
+def test_compare_runs_only_optimized_target(tmp_path, monkeypatch):
     workflow = WorkflowBuilder()
     source = workflow.add_text_input(["Code"], [["sample"]])
     sink = workflow.add_csv_output("result.csv")
@@ -134,18 +134,19 @@ def test_target_runs_overlap_and_keep_receipt_order(tmp_path, monkeypatch):
     native = case / "native"
     manifest = verify_manifest(native)
     (native / manifest["sink_files"][str(sink)]).write_bytes(b"Code\r\nsample\r\n")
-    started = Barrier(2, timeout=10)
+    levels = []
     run = target_delivery._run_target
 
-    def overlap(*args, **kwargs):
-        started.wait()
+    def record_level(*args, **kwargs):
+        levels.append(kwargs["level"])
         return run(*args, **kwargs)
 
-    monkeypatch.setattr(target_delivery, "_run_target", overlap)
+    monkeypatch.setattr(target_delivery, "_run_target", record_level)
     assert main(["demo", "compare", "--case", str(case), "--outcome", "success"]) == 0
     receipt = json.loads((case / "presentation-result.json").read_bytes())
     report = json.loads((case / receipt["report"]).read_bytes())
-    assert list(report["targets"]) == ["o0", "o2"]
+    assert levels == [2]
+    assert list(report["targets"]) == ["o2"]
     assert report["status"] == "match"
 
 

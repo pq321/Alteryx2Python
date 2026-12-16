@@ -432,14 +432,15 @@ def test_static_smtp_validation_matches_runtime_endpoint_rules(monkeypatch):
     assert smtp_endpoint("2001:db8::1", "25") == ("2001:db8::1", 25)
     event = dict(sender="from@example.test", recipient="to@example.test", host="smtp.example.test:25",
                  port="587", security="StartTLS", dcm=False)
-    assert [item["code"] for item in validate_event_email(event, None)["defects"]] == ["invalid_smtp_endpoint"]
+    assert not validate_event_email(event, None)["defects"]
+    assert [item["code"] for item in validate_event_email(event, "html-smtp-v1")["defects"]] == ["invalid_smtp_endpoint"]
     monkeypatch.setenv("SMTP_PORT", "25")
     xml = """<AlteryxDocument><Properties><Events><Enabled value="True"/>
     <Event><EventType>Email</EventType><When>AfterError</When>
     <email_From>from@example.test</email_From><email_To>to@example.test</email_To>
     <email_SMTPServer>smtp.example.test:25</email_SMTPServer><email_Port>587</email_Port>
     </Event></Events></Properties></AlteryxDocument>"""
-    findings = list(_event_checks(xml, validate_delivery=True))
+    findings = list(_event_checks(xml, validate_delivery=True, delivery_profile="html-smtp-v1"))
     assert any(item.get("reason_code") == "invalid_smtp_endpoint" and item["event_id"] == "0" for item in findings)
 
 
@@ -534,7 +535,7 @@ def test_inspect_summary_uses_portfolio_blockers_and_preserves_filter_expression
     answers.write_text("{}", encoding="utf-8")
     specialized, _ = _inspect_command(Namespace(workflow=str(path), summary=True, compact=False,
                                                 output_dir=tmp_path / "specialized", answers=answers, macro_root=[]))
-    assert "answer-specialized" in _format_inspect_summary(specialized)
+    assert "dynamic with supplied defaults" in _format_inspect_summary(specialized)
 
 
 def test_inspect_macro_root_resolves_and_locates_child_blocker(tmp_path):
@@ -575,7 +576,7 @@ def test_inspect_email_profile_is_a_policy_notice_not_a_conversion_blocker(tmp_p
                                                output_dir=tmp_path / "inspect", answers=None, macro_root=[]))
     assert status == 0 and not report["blockers"]
     assert [item["tool_type"] for item in report["delivery_policy"]] == ["Email"]
-    assert report["phase_two"]["preflight_delivery_profile"] == PROFILE
+    assert report["delivery_policy"][0]["code"] == "email_draft_default"
     assert "Delivery policy: 1" in _format_inspect_summary(report)
 
 

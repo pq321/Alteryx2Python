@@ -76,6 +76,11 @@ def _excel_output_settings(config, selector):
     return settings
 
 
+def secret_parameter(name, description=""):
+    return bool(re.search(r"password|passphrase|passwd|pwd|secret|api[ _-]?key|access[ _-]?token|auth[ _-]?token",
+                          f"{name} {description}", re.I))
+
+
 def _slug(value: str, fallback: str = "item") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", str(value)).strip("_").lower()
     if not cleaned:
@@ -120,6 +125,7 @@ class ConfigSpec:
     reference_key_by_node: dict[str, str] = field(default_factory=dict)
     python_param_names: dict[str, str] = field(default_factory=dict)  # logical/Question/User name -> python kwarg
     workflow_base: str = ""
+    parameter_env: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -128,6 +134,8 @@ class ConfigSpec:
             "parameters": self.parameters,
             "logging": self.logging,
         }
+        if self.parameter_env:
+            payload["parameter_env"] = self.parameter_env
         if self.references:
             payload["references"] = self.references
         if self.operations:
@@ -216,6 +224,10 @@ def _render_config_toml(spec: ConfigSpec) -> str:
             blocks.append(f"# {' | '.join(comment_parts)}")
         blocks.append(f"{_toml_key(py_name)} = {_toml_scalar(val)}")
 
+    if spec.parameter_env:
+        blocks.append("\n[parameter_env]")
+        blocks.append("# Set these environment variables before running. Do not store credentials in this file.")
+        blocks.extend(_render_table_entries(spec.parameter_env))
     if not spec.inputs:
         blocks.append("\n[inputs]")
     for key, entry in spec.inputs.items():
@@ -296,18 +308,13 @@ def validate_delivery_config(node, cfg, delivery_profile):
         return {"requires_profile": False, "defects": defects}
     if kind != "Email" or not cfg.get("enabled", True):
         return {"requires_profile": False, "defects": defects}
-    required = delivery_profile not in {delivery.PROFILE, delivery.SMTP_PROFILE}
+    profile = delivery.email_delivery_profile(delivery_profile)
     if cfg.get("unsupported_options"):
         defects.append({"code": "unsupported_email_options",
                         "detail": f"Email configuration needs a template: {cfg['unsupported_options']}"})
-    for key in ("from", "to", "cc", "bcc", "subject", "body"):
-        if key == "body" and not cfg.get("body_enabled", True):
-            continue
-        if cfg.get(f"{key}_is_field") and not str(cfg.get(key) or "").strip():
-            defects.append({"code": "missing_email_field", "detail": f"Email {key} field name is empty"})
-    if not cfg.get("from") or not any(cfg.get(field) for field in ("to", "cc", "bcc")):
-        defects.append({"code": "missing_email_address", "detail": "Email requires a sender and at least one recipient"})
-    if delivery_profile != delivery.PROFILE:
+    # Addresses and credentials are editable runtime settings. The delivery
+    # adapter checks the resolved fields before writing or sending messages.
+    if profile == delivery.SMTP_PROFILE:
         if cfg.get("dcm"):
             defects.append({"code": "unsupported_email_dcm", "detail": "Email DCM connection needs an explicit SMTP adapter"})
         try:
@@ -322,7 +329,7 @@ def validate_delivery_config(node, cfg, delivery_profile):
         for key in ("smtp_username_env", "smtp_password_env"):
             if key in cfg and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", str(cfg[key])):
                 defects.append({"code": "invalid_smtp_binding", "detail": f"Invalid environment binding: {key}"})
-    return {"requires_profile": required, "defects": defects}
+    return {"requires_profile": False, "defects": defects}
 
 
 def event_email_config(event):
@@ -379,11 +386,15 @@ def extract_config(
         default_val = param.get("default")
         if default_val is None:
             default_val = ""
+        if secret_parameter(orig_name, param.get("description", "")):
+            default_val = ""
+            spec.parameter_env[py_name] = py_name.upper()
         spec.parameters[py_name] = default_val
         spec.parameter_meta[py_name] = {
             "name": orig_name,
             "kind": param.get("kind", "TextBox"),
-            "description": param.get("description", ""),
+            "description": " ".join(str(param.get("description") or "").splitlines()),
+            "secret": py_name in spec.parameter_env,
             "minimum": param.get("minimum"),
             "maximum": param.get("maximum"),
             "required": bool(param.get("required", False)),
@@ -396,13 +407,16 @@ def extract_config(
         short = const_key.removeprefix("User.")
         py_name = _unique_key(f"user_{_slug(short)}", used_param_py, "user_var")
         spec.python_param_names[const_key] = py_name
-        spec.parameters[py_name] = const_val
+        if secret_parameter(short):
+            spec.parameter_env[py_name] = py_name.upper()
+        spec.parameters[py_name] = "" if py_name in spec.parameter_env else const_val
         spec.parameter_meta[py_name] = {
             "name": const_key,
             "kind": "NumericUpDown" if isinstance(const_val, (int, float)) and not isinstance(const_val, bool) else (
                 "BooleanGroup" if isinstance(const_val, bool) else "TextBox"
             ),
             "description": f"Workflow constant {const_key}",
+            "secret": py_name in spec.parameter_env,
             "required": False,
             "choices": [],
         }
@@ -498,10 +512,8 @@ def extract_config(
 
         if kind == "DbFileInput":
             file_val = str(cfg.get("file", ""))
-            if not file_val:
-                raise UnsupportedLowering("DbFileInput config requires file")
             raw, selector = _split_alteryx_file_reference(file_val, (cfg.get("file_attributes") or {}).get("FileFormat"))
-            capability = resolve_file_capability(kind, cfg, parameterized=node.node_id in file_param_by_node)
+            capability = resolve_file_capability(kind, cfg, parameterized=not raw or node.node_id in file_param_by_node)
             if not capability.supported:
                 raise UnsupportedLowering(capability.reason_detail)
             suffix, format_name = capability.suffix, capability.format_name
@@ -509,7 +521,7 @@ def extract_config(
             is_excel = format_name == "excel"
 
             explicit_binding = bool(cfg.get("explicit_input_binding"))
-            portable = _portable_input(raw, cfg.get("base_dir"), explicit_binding=explicit_binding)
+            portable = _portable_input(raw, cfg.get("base_dir"), explicit_binding=explicit_binding) if raw else ""
             stem = _node_annotation(node) or f"input_{node.node_id}"
             key = _unique_key(stem, used_inputs, "source")
             spec.input_key_by_node[node.node_id] = key
@@ -727,19 +739,17 @@ def extract_config(
 
         elif kind == "DbFileOutput":
             file_val = str(cfg.get("file", ""))
-            if not file_val:
-                raise UnsupportedLowering("DbFileOutput config requires file")
             raw, selector = _split_alteryx_file_reference(file_val, (cfg.get("file_attributes") or {}).get("FileFormat"))
-            p = _pure_path(raw)
             stem = _node_annotation(node) or f"output_{node.node_id}"
             key = _unique_key(stem, used_outputs, "output")
             spec.output_key_by_node[node.node_id] = key
 
             limit = _max_records(cfg)
-            capability = resolve_file_capability(kind, cfg, parameterized=node.node_id in file_param_by_node)
+            capability = resolve_file_capability(kind, cfg, parameterized=not raw or node.node_id in file_param_by_node)
             if not capability.supported:
                 raise UnsupportedLowering(capability.reason_detail)
             suffix, format_name = capability.suffix, capability.format_name
+            p = _pure_path(raw or f"output-{node.node_id}{suffix}")
             explicit_options = "FormatSpecificOptions" in node.raw_config
             out_entry = {"path": p.as_posix(), "filename": p.name, "format": format_name}
             if format_name == "excel":
@@ -819,25 +829,28 @@ def extract_config(
 
         elif kind == "Email":
             validation = validate_delivery_config(node, cfg, delivery_profile)
-            if validation["requires_profile"]:
-                raise UnsupportedLowering("Email requires explicit html-draft-v1 or html-smtp-v1 profile")
             if validation["defects"]:
                 raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
             key = _unique_key(f"email_{node.node_id}", used_outputs, "email")
             spec.output_key_by_node[node.node_id] = key
-            profile = delivery_profile or delivery_tools.PROFILE
+            profile = delivery_tools.email_delivery_profile(delivery_profile)
             filename = f"email-{node.node_id}.eml" if profile == delivery_tools.PROFILE else ""
             fields = (
                 "enabled", "from", "from_is_field", "to", "to_is_field", "cc", "cc_is_field", "bcc", "bcc_is_field",
                 "subject", "subject_is_field", "body", "body_is_field", "body_enabled", "plain_body", "attachments",
-                "smtp_server", "smtp_port", "encryption", "use_auth", "smtp_username_env", "smtp_password_env",
+                "encryption", "use_auth",
             )
             spec.outputs[key] = {
                 "path": filename,
                 "filename": filename,
+                "mode": "smtp" if profile == delivery_tools.SMTP_PROFILE else "draft",
                 "format": "email_smtp" if profile == delivery_tools.SMTP_PROFILE else "email_draft",
                 "node_id": node.node_id,
                 **{field: cfg[field] for field in fields if field in cfg},
+                "smtp_server": cfg.get("smtp_server") or "",
+                "smtp_port": cfg.get("smtp_port") or "",
+                "smtp_username_env": cfg.get("smtp_username_env") or "SMTP_USERNAME",
+                "smtp_password_env": cfg.get("smtp_password_env") or "SMTP_PASSWORD",
             }
 
     outputs_by_path = {}
@@ -902,8 +915,6 @@ def extract_config(
                 })
             elif ev_kind == "email":
                 validation = validate_event_email(ev, delivery_profile)
-                if validation["requires_profile"]:
-                    raise UnsupportedLowering("Email events require an explicit html-draft-v1 or html-smtp-v1 profile")
                 if validation["defects"]:
                     raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
                 att_specs: list[str] = []
@@ -914,6 +925,7 @@ def extract_config(
                 spec.events.append({
                     "id": str(ev["id"]),
                     "when": str(ev["when"]),
+                    "mode": "smtp" if delivery_profile == delivery_tools.SMTP_PROFILE else "draft",
                     "kind": "email_smtp" if delivery_profile == delivery_tools.SMTP_PROFILE else "email_draft",
                     "workflow_name": Path(source_wf.source_file).stem if source_wf.source_file else "workflow",
                     "sender": template_event_str(ev["sender"]),
@@ -921,12 +933,12 @@ def extract_config(
                     "subject": template_event_str(ev["subject"]),
                     "body": template_event_str(ev["body"]),
                     "attachments": att_specs,
-                    "draft_filename": f"event-{ev['id']}.eml" if delivery_profile == delivery_tools.PROFILE else "",
+                    "draft_filename": f"event-{ev['id']}.eml" if delivery_profile != delivery_tools.SMTP_PROFILE else "",
                     "host": template_event_str(ev["host"]),
                     "port": template_event_str(str(ev["port"])),
                     "security": template_event_str(ev["security"]),
                     "authentication": bool(ev["authentication"]),
-                    "username": template_event_str(ev["username"]),
+                    "username": "",
                 })
             else:
                 spec.events.append({

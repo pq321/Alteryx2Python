@@ -25,7 +25,7 @@ def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path,
     summary = capsys.readouterr().out
     assert "Graph: 2 nodes, 1 connections" in summary
     assert "Phase 2 compile: compiled" in summary
-    assert "Next: demo designer" in summary
+    assert "demo convert" in summary and "demo designer" in summary
 
     assert main(["demo", "designer", "--prepare-only"]) == 0
     state = json.loads((demo_reports_dir / "demo/latest.json").read_text(encoding="utf-8"))
@@ -612,7 +612,7 @@ Alteryx.write(in1 + in2, 1)
     xml = builder.render()
     path.write_text(xml, encoding="utf-8")
     assert main(["demo", "inspect", str(path)]) == 0
-    assert "Next: demo designer" in capsys.readouterr().out.splitlines()
+    assert "demo designer" in capsys.readouterr().out
     assert main(["demo", "designer", "--prepare-only"]) == 0
     assert "PREPARED" in capsys.readouterr().out
 
@@ -630,3 +630,72 @@ Alteryx.write(in1 + in2, 1)
     assert main(["demo", "inspect", str(path)]) == 2
     summary = capsys.readouterr().out
     assert f"Tool {tool}, line 4" in summary and "mode" in summary
+
+
+def test_convert_offline_then_run_with_relocated_input_and_draft(tmp_path, capsys, demo_reports_dir):
+    from email import policy
+    from email.parser import BytesParser
+    import subprocess
+    import sys
+    import tomllib
+
+    from openpyxl import Workbook
+
+    builder = WorkflowBuilder()
+    data = builder._node("DbFileInput", r'<File FileFormat="25">Q:\offline\config.xlsx|||`Sheet1$`</File>', (0, 0))
+    email = builder._node("Email", """<From>from@example.test</From><To>recipient</To>
+        <ToIsField value="True"/><Subject>Offline</Subject><Body>Body</Body>
+        <SMTPAuth value="True"/><Password>do-not-copy</Password>""", (100, 0))
+    builder.connect(data, email)
+    builder.connect(data, builder.add_csv_output("result.csv"))
+    source = tmp_path / "Mail.yxmd"
+    source.write_text(builder.render(), encoding="utf-8")
+
+    assert main(["demo", "convert", str(source), "--output-dir", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert "[CONVERT] SUCCESS" in output and "SMTP is off" in output
+    package = tmp_path / "Mail"
+    config = package / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    spec = tomllib.loads(text)
+    assert "do-not-copy" not in text
+    assert spec["outputs"][f"email_{email}"]["mode"] == "draft"
+    assert json.loads((package / "reports/conversion.json").read_bytes())["native_equivalence"] == "unverified"
+    old = next(iter(spec["inputs"].values()))["path"]
+    config.write_text(text.replace(json.dumps(old), '"local.xlsx"'), encoding="utf-8")
+    book = Workbook()
+    book.active.title = "Sheet1"
+    book.active.append(["recipient"])
+    book.active.append(["to@example.test"])
+    book.save(package / "local.xlsx")
+    subprocess.run([sys.executable, "-I", str(package / "cli.py")], check=True, cwd=tmp_path)
+    assert "to@example.test" in (package / "output/result.csv").read_text()
+    draft = next((package / "output").glob("*.eml"))
+    msg = BytesParser(policy=policy.default).parsebytes(draft.read_bytes())
+    assert msg["X-Unsent"] == "1" and msg["To"] == "to@example.test"
+    assert main(["convert", str(source), "--output-dir", str(tmp_path)]) == 0
+    assert '"local.xlsx"' in config.read_text()
+
+
+def test_convert_after_inspect_and_reuse_only_matching_snapshots(tmp_path, capsys, demo_reports_dir, monkeypatch):
+    from pathlib import Path
+    import tomllib
+    monkeypatch.chdir(tmp_path)
+    builder = WorkflowBuilder()
+    data = builder._node("DbFileInput", '<File FileFormat="0">data.csv</File>', (0, 0))
+    builder.connect(data, builder.add_csv_output("result.csv"))
+    source = tmp_path / "Snapshot.yxmd"
+    source.write_text(builder.render(), encoding="utf-8")
+    (tmp_path / "data.csv").write_text("X\n42\n", encoding="utf-8")
+    assert main(["demo", "inspect", str(source)]) == 0
+    assert main(["demo", "designer", "--prepare-only"]) == 0
+    case = Path(json.loads((demo_reports_dir / "demo/latest.json").read_bytes())["case"])
+    (tmp_path / "data.csv").unlink()
+    args = ["demo", "convert", "--output-dir", str(tmp_path), "--case", str(case)]
+    assert main(args) == 0
+    cfg = tomllib.loads((tmp_path / "Snapshot/config.toml").read_text(encoding="utf-8"))
+    snapshot = Path(next(iter(cfg["inputs"].values()))["path"])
+    assert snapshot.is_relative_to(case) and snapshot.is_file()
+    snapshot.write_text("X\nchanged\n", encoding="utf-8")
+    assert main(args) == 2
+    assert "snapshot changed" in capsys.readouterr().out

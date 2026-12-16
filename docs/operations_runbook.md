@@ -23,7 +23,7 @@ This runbook is a practical, command-by-command operational guide for converting
 
 | Goal | Requires Alteryx Designer? | Requires Sample Input Files? | Primary Command |
 | --- | :---: | :---: | --- |
-| **Convert 1 workflow directly to standalone Python** (skip comparison) | No | No | `python -m alteryx2python readable <workflow> --output <dir>` |
+| **Convert 1 workflow directly to standalone Python** (skip comparison) | No | No | `.\scripts\presentation.ps1 convert <workflow>` |
 | **Batch convert a folder / multiple files / `.yxzp` archives** | No | No | `python -m alteryx2python batch-convert <sources...> --output-dir <dir>` |
 | **Analyze & triage a portfolio of workflows** (Wave 1/2/3 + gap ranking) | No | No | `python -m alteryx2python scan-portfolio <sources...> --output-dir <dir>` |
 | **Preflight-inspect a single workflow** (tools, questions, dependencies) | No | No | `python -m alteryx2python inspect --summary <workflow>` |
@@ -31,7 +31,7 @@ This runbook is a practical, command-by-command operational guide for converting
 | **Run a generated Python package in production / locally** | No | Yes | `python -I -X utf8 '<package_dir>' ...` (or `'<package_dir>\cli.py'`) |
 | **Package for Microsoft Fabric (or Databricks)** | No | No | `python -m alteryx2python onboard <package_or_dir> --platform fabric --output-dir <dir>` |
 
-> **Verification boundary**: Direct conversion (`readable` / `batch-convert`) produces runnable standalone Python packages marked `native_equivalence: "unverified"`. Use the 4-step `demo` workflow (Scenario 4) whenever you need attested Designer-vs-Python parity evidence.
+> **Verification boundary**: Direct conversion (`convert` / `readable` / `batch-convert`) produces runnable standalone Python packages marked `native_equivalence: "unverified"`. Use the 4-step `demo` workflow (Scenario 4) whenever you need attested Designer-vs-Python parity evidence.
 
 ---
 
@@ -117,19 +117,30 @@ python -m pytest --no-cov tests/test_parity_behavior/test_target_delivery.py -q
 
 ## 3. Scenario 1: Convert a Single Workflow Directly to Python (No Inputs, Skip Designer Comparison)
 
-Use `readable` when you want to compile a single `.yxmd` or `.yxwz` directly into a standalone Python package **without needing input data or Alteryx Designer**.
+### 3.1 Recommended one-command export
 
-### 3.1 Recommended: Generate a Standalone Python Package (`-O2`)
+```powershell
+.\scripts\presentation.ps1 convert "C:\path\to\MyWorkflow.yxwz"
+```
+
+This produces one optimized Python package under `Downloads\Alteryx2Python\packages\<workflow>`. Use `--output-dir "$HOME\Downloads"` to choose a different parent. Repeated exports get a timestamped folder and preserve your edits. The equivalent Python command is `python -m alteryx2python convert <workflow>`.
+
+**Already ran inspect?** Run `.\scripts\presentation.ps1 convert` to export the latest inspected workflow directly. This skips Designer, input staging and comparison. `[CONVERT] SUCCESS` means the package was written. It makes no claim about business data or Designer equivalence. For verification, follow Scenario 4.
+
+- Conversion uses the saved workflow settings and can reuse non-secret App answers from a matching inspection profile. Supply overrides with `--answers answers.json`, `--bind-input "762=C:\data\config.xlsx"` or `--macro-root C:\shared_macros`. Required macro definitions must be available to compile.
+- To reference staged Input Data files from an earlier preparation, pass `--case "C:\path\to\case"`. Conversion checks the source and snapshot hashes. Keep the case in place or change the paths before running the package. Cached field metadata alone cannot supply data rows.
+- Open `README.md` and `config.toml` in the printed package folder. Check `[inputs]`, `[parameters]` and the environment variable names under `[parameter_env]`. Relative input paths resolve beside the config file. Supply inaccessible network files and credentials before running the affected steps. `--verbose` lists the settings to review. `reports/conversion.json` records the export.
+- Email tools and workflow email events default to local `.eml` drafts. To enable sending, set `mode = "smtp"` only on the desired `[outputs.email_<id>]` or `[[events.hooks]]` entry. Check the server, port, encryption and address fields. Set `SMTP_USERNAME` and `SMTP_PASSWORD` in the runtime environment if authentication is enabled. No rebuild is needed. Review embedded code and external commands separately before running.
+- In the package folder run `python -m pip install -r requirements.txt`, provision any application-specific imports and run `python cli.py`.
+
+For developer options such as single-file output or tracing individual nodes use `readable`.
 
 ```powershell
 python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
-  --output "C:\path\to\output\MyWorkflow_pkg" `
-  --format package `
-  --optimization-level 2 `
-  -v
+  --output "C:\path\to\output\MyWorkflow_pkg" --format package
 ```
 
-> **Important**: `--output` must point to a **new (non-existent)** directory. The compiler refuses to overwrite an existing output directory to protect manual edits.
+`readable` writes to a new or empty directory. If you provide a populated parent folder such as Downloads, it creates a fresh workflow subfolder. An existing package with `manifest.json` is protected against overwrite.
 
 ### 3.2 Common Options for Direct Single-Workflow Conversion
 
@@ -138,7 +149,7 @@ python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
 | `--format` | `auto` (default), `package`, `single-file` | Use `package` for production delivery and Fabric/Databricks onboarding (outputs `pipeline.py`, `transforms.py`, `io_utils.py`, `runner.py`, `settings.py`, `cli.py`, `__main__.py`, `config.toml`, `config.yaml`, `manifest.json`). Use `single-file` only for a quick single `.py` file (`--output my_script.py`). |
 | `--optimization-level`, `-O` | `2` (default), `0` | `2` = optimized delivery package (fused stages, cleaner code). `0` = unoptimized node-traceable debug package preserving every tool boundary. |
 | `--semantics` | `strict` (default), `modern` | `strict` enforces Alteryx fixed string widths/ANSI behavior. `modern` preserves full Unicode width and logs warnings instead of truncating. |
-| `--delivery-profile` | `xlsx-table-v1`, `html-draft-v1`, `html-smtp-v1` | **Required** if the workflow uses `PortfolioComposerRender` (`xlsx-table-v1`) or `Email` (`html-draft-v1` for local `.eml` drafts, `html-smtp-v1` for live SMTP). |
+| `--delivery-profile` | `xlsx-table-v1`, `html-draft-v1`, `html-smtp-v1` | Optional for Email. Drafts are the default. Select `html-smtp-v1` for live SMTP. A Render tool with no saved format may need an explicit format profile. |
 | `--log-event ID` | Repeatable (e.g. `--log-event 0`) | Migrates an Alteryx After Run command event (e.g. `AlteryxLogTest.bat`) to structured local JSONL logging instead of shell execution. |
 | `--answers FILE.json` | JSON file | Optionally supply default Analytic App answers (`.yxwz`) at compile time. |
 | `--constants FILE.json` | JSON file | Optionally override workflow User/Engine constants. |
@@ -158,13 +169,12 @@ python -m alteryx2python readable "C:\path\to\Topday_vs_ISTAR_Rec-PROD.yxwz" `
   -v
 ```
 
-**Single-workflow conversion using `batch-convert` (useful if the workflow calls local `.yxmc` macros in another folder or if you want `-O0` + `-O2` + Fabric onboarding in one command):**
+**Single-workflow conversion using `batch-convert` (useful if the workflow calls local `.yxmc` macros in another folder or if you want Fabric onboarding in one command):**
 
 ```powershell
 python -m alteryx2python batch-convert "C:\path\to\MyWorkflow.yxmd" `
   --output-dir "C:\path\to\output\MyWorkflow_batch" `
   --macro-root "C:\path\to\shared_macros" `
-  --optimization-level both `
   --platform fabric `
   -v
 ```
@@ -323,7 +333,7 @@ Start a fresh report directory to collect patterns for sources checkpointed befo
 ### 5.3 How to Read Waves & Unlock Curves
 
 - **Wave 1**: Ready-to-migrate candidates — compiles cleanly with no active delivery/tool blockers. Start `batch-convert` or `demo` validation here first.
-- **Wave 2**: Near-ready workflows with reviewable delivery/contract items (e.g., side-effect delivery like `Email`/`RunCommand`/`PortfolioComposerRender`, database connection bindings, or unverified configuration paths).
+- **Wave 2**: Near-ready workflows with reviewable delivery/contract items (e.g., side-effect delivery like `RunCommand`/`PortfolioComposerRender`, database connection bindings, or unverified configuration paths).
 - **Wave 3**: Blocked workflows (unsupported tools, unresolved macros, or compiler blockers). Use the `unlock_curve` table in `portfolio-aggregate-summary.md` to prioritize engineering work by highest workflow unlock ROI.
 
 ### 5.4 Single-Workflow Deep Audit (Alternative to Full Portfolio Scan)
@@ -342,7 +352,7 @@ python -m alteryx2python audit "C:\path\to\MyWorkflow.yxmd" --parameter-mode dyn
 
 ## 6. Scenario 4: Full 4-Step End-to-End Designer Parity Verification (`demo`)
 
-Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which wraps `python -m alteryx2python demo`) when you have **Alteryx Designer installed locally** and want attested Designer-vs-Python output comparison (`-O0` and `-O2`) plus a generated `delivery-summary.md`.
+Use the 4-step presentation/parity pipeline (`scripts/presentation.ps1`, which wraps `python -m alteryx2python demo`) when you have **Alteryx Designer installed locally** and want attested Designer-vs-Python output comparison (`-O2`) plus a generated `delivery-summary.md`.
 
 Read the first line of each command before following a path printed below it. Use `$LASTEXITCODE` immediately after the command in PowerShell. Add `-v` or `--verbose` to that step for detailed diagnostics.
 
@@ -358,8 +368,8 @@ Read the first line of each command before following a path printed below it. Us
 1. Run `inspect` on the saved file. It analyzes the Production Mode script, falling back to notebook code cells. It does not run the script, install packages or contact business APIs. For a Python blocker, match the **Tool ID** to the configuration pane in Designer and use the script line or notebook cell and line in the CLI. The local `blocker-details.md` includes call context. Treat it as sensitive.
 2. Check the input names on the saved connections. Both `Alteryx.read("#1")` and `Alteryx.read("#2")` work when those inputs exist. Named connections, variables and loops over `Alteryx.getIncomingConnectionNames()` are supported. A missing literal input is diagnosed during inspection. A computed name is checked when the script runs. Keep the output port in each standalone `Alteryx.write` call identifiable at compile time (1–5).
 3. Review the script and prepare the runtime environment. The converter maps the public [Python Tool functions](https://help.alteryx.com/designer/current/en/tools/developer/python-tool/alteryx-python-functions.html) to Python, including metadata, workflow constants, local modules and package operations. The generated code uses DataFrames in memory, so Designer cache format and batch settings do not create cache files. Plot output uses a self-contained PNG in the `Plot` column.
-4. Provide ordinary imports such as `requests`, local modules, credentials and network access in each execution environment. An active `Package.installPackages` call can invoke pip in that interpreter or use `uv pip` when pip is absent. A commented call installs nothing. For managed environments, provision dependencies in advance. Designer and the two comparison targets can each repeat API calls or other side effects. Use test endpoints and accounts.
-5. The standard `designer` command runs Python Tools by default, including those in macros. Use `designer --prepare-only` to stage a copy without launching Designer. Email delivery and external commands retain their own policies.
+4. Provide ordinary imports such as `requests`, local modules, credentials and network access in each execution environment. An active `Package.installPackages` call can invoke pip in that interpreter or use `uv pip` when pip is absent. A commented call installs nothing. For managed environments, provision dependencies in advance. Designer and the optimized Python package can each repeat API calls or other side effects. Use test endpoints and accounts.
+5. The standard `designer` command runs Python Tools by default, including those in macros. Use `designer --prepare-only` to stage a copy without launching Designer. The default verification copy excludes Email tools and email events. Only captured file outputs are compared. Email delivery is outside the verdict.
 
 ### 6.1 Step-by-Step Commands
 
@@ -376,6 +386,8 @@ Read the first line of each command before following a path printed below it. Us
   - `--archive` — create a timestamped folder instead of refreshing the workflow folder in place.
 
 #### Step 2 — Run in Alteryx Designer (Stage Inputs & Capture Native Outputs)
+
+If you only want Python, run `.\scripts\presentation.ps1 convert` after inspection and stop there. `designer --prepare-only` still needs readable source inputs. For a missing network file such as Tool 762, restore access before verification or use `convert` and edit the exported input path.
 
 ```powershell
 .\scripts\presentation.ps1 designer --timeout 900
@@ -397,25 +409,25 @@ Read the first line of each command before following a path printed below it. Us
   - `--archive` — create a timestamped `case-<timestamp>` folder instead of overwriting `case\`.
   - `--designer-pid <PID>` — target a specific open Designer process.
 
-#### Step 3 — Compare Designer Outputs vs Standalone `-O0` and `-O2` Python Packages
+#### Step 3 — Compare Designer Outputs vs the Standalone `-O2` Python Package
 
 ```powershell
 .\scripts\presentation.ps1 compare --verbose --timeout 900
 ```
 
 - Validates Designer's recorded native sinks (`DbFileOutput`, `BlobOutput`, and `PortfolioComposerRender` workbooks).
-- Compiles and executes both `-O0` and `-O2` standalone Python packages in isolated subprocesses (`python -I -X utf8`).
+- Compiles and executes one `-O2` standalone Python package in an isolated subprocess (`python -I -X utf8`).
 - Compares logical workbook/CSV/YXDB content against Designer:
   - **`match`**: Exact logical equality.
   - **`coarse_match`**: Identical logical data with only floating-point precision roundoff (`1e-6` abs / `1e-9` rel) and/or AMP unordered row-order differences (multiset-equal rows).
   - **`mismatch`**: Real value, schema, or row-count differences (detailed per-sheet and per-column diagnostics in `comparison-summary.md`).
   - **`incomplete`**: Blocked before or during execution (exact `blocker_details` printed to terminal, `acceptance.json`, and `comparison-summary.md`).
-- Writes `acceptance.json` and `comparison-summary.md` under `case\compare\` by default. The comparison builds the packages in `o0\package\` and `o2\package\` under that directory. Once built, the `-O2` path appears in `acceptance.json` at `targets.o2.package`. With `compare --archive`, `case\presentation-result.json` points to the timestamped comparison receipt.
+- Writes `acceptance.json` and `comparison-summary.md` under `case\compare\` by default. The comparison builds the package in `o2\package\` under that directory. Once built, the `-O2` path appears in `acceptance.json` at `targets.o2.package`. With `compare --archive`, `case\presentation-result.json` points to the timestamped comparison receipt.
 - If the case has a candidate and the comparison has only reports, open `comparison-summary.md` for the blocker details. A blocked Designer result or missing native sink evidence stops comparison before package compilation. Resolve the reported blocker before rerunning Step 3. If Designer failed after writing files, rerun Step 2 with `--archive` to capture fresh evidence first.
 - Useful flags:
   - `--case "C:\path\to\...\case"` — compare a specific case folder instead of `latest.json`.
   - `--outcome success` — manually attest Designer outcome when running Designer manually rather than via UI automation.
-  - `--timeout 900` — timeout per standalone target run (`-O0` and `-O2`).
+  - `--timeout 900` — timeout for the standalone `-O2` run.
 
 #### Step 4 — Deliver (Generate Summary Markdown & Verify Receipt Integrity)
 
@@ -423,10 +435,10 @@ Read the first line of each command before following a path printed below it. Us
 .\scripts\presentation.ps1 deliver
 ```
 
-- Re-verifies tamper-evident hashes on Designer outputs, `-O0`/`-O2` packages, and comparison receipts.
+- Re-verifies tamper-evident hashes on Designer outputs, the `-O2` package, and comparison receipts.
 - Writes **`case\compare\delivery-summary.md`**, consolidating:
-  - Alteryx Designer vs Python `-O2` / `-O0` output file paths
-  - `-O2` and `-O0` standalone package paths (`cli.py`, `pipeline.py`, `config.toml`)
+  - Alteryx Designer vs Python `-O2` output file paths
+  - `-O2` standalone package paths (`cli.py`, `pipeline.py`, `config.toml`)
   - Copy-pasteable **Run Standalone Python** commands (including `--interactive` and `--help` for `.yxwz` Analytic Apps)
   - Copy-pasteable **Replay This Recorded Case** command
   - Copy-pasteable **Onboard to Microsoft Fabric** and **Databricks** commands

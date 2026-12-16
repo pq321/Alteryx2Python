@@ -164,7 +164,7 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
     assert {row["render_filename"] for row in workbook_rows} == {name for name, _ in workbooks}
     assert len(report["sinks"]) == len(workbooks) + (sink is not None)
     for row in workbook_rows:
-        assert row["o0_vs_o2_match"]
+        assert set(row["targets"]) == {"o2"}
         assert {target["status"] for target in row["targets"].values()} == {expected}
         if mode == "render":
             assert row["targets"]["o2"]["diff"]["coarse_match_eligible"]
@@ -277,10 +277,6 @@ def test_target_reports_active_email_and_command_before_execution(tmp_path, monk
     ET.SubElement(events, "Event", name="RunCommand", When="AfterRun", cmd_Program=program.name)
     workflow.write_text(ET.tostring(document, encoding="unicode"), encoding="utf-8")
     case = tmp_path / "case"
-    # Simulate pre-existing Designer evidence with Email present. Preparation normally requires
-    # a dedicated native adapter for this tool. No SMTP or external command is run by this test.
-    local_tools = runner._dynamic_local_tools()
-    monkeypatch.setattr(runner, "_dynamic_local_tools", lambda: local_tools | {"Email"})
     prepare_migration(workflow, case, event_commands=(str(program),), target_backend=True, include_probes=False)
     manifest = verify_manifest(case / "native")
     (case / "native" / manifest["sink_files"][sink]).write_bytes(b"Code\r\nsample\r\n")
@@ -302,8 +298,8 @@ def test_target_reports_active_email_and_command_before_execution(tmp_path, monk
         for detail in report["blocker_details"][reason]:
             assert detail in terminal
             assert detail in summary
-    email_detail, command_detail, event_detail = report["blocker_details"][reason]
-    assert f"Tool {email} Email" in email_detail and "SMTP" in email_detail
+    command_detail, event_detail = report["blocker_details"][reason]
+    assert report["notes"]["excluded_email"]["tools"] == [str(email)]
     assert f"Tool {command} RunCommand" in command_detail and program.name in command_detail
     assert "Workflow event 0 (after)" in event_detail and program.name in event_detail
     assert "stopped before standalone packages could be built" in summary
@@ -360,7 +356,7 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert "Phase 1" not in (report_path.parent / "comparison-summary.md").read_text(encoding="utf-8")
     assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
     captured = capsys.readouterr().out
-    assert "-O0 package:" in captured and "-O2 package:" in captured
+    assert "-O0" not in captured and "-O2 package:" in captured
     module = Path(report["targets"]["o2"]["package"]) / "transforms.py"
     original = module.read_bytes()
     module.write_bytes(original + b"\n# changed\n")
@@ -617,3 +613,35 @@ def test_inspect_summary_includes_configuration_field_for_unverified_path():
     assert "Conversion blockers: 0" in summary
     assert "Non-blocking notices: 1" in summary
     assert "Node 1 DynamicInput: unverified_configuration_path (Configuration/InputConfiguration/Configuration/FormatSpecificOptions/ForceSqlWcharSupport)" in summary
+
+
+def test_compare_file_outputs_excludes_smtp_without_discarding_package_drafts(tmp_path, capsys):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["sample"]])
+    sink = str(builder.add_csv_output("result.csv"))
+    email = builder._node("Email", "<From>from@example.test</From><To>to@example.test</To>", (300, 200))
+    for node in (int(sink), email):
+        builder.connect(source, node)
+    workflow = tmp_path / "mail.yxmd"
+    xml = ET.fromstring(builder.render())
+    events = ET.SubElement(xml.find("Properties"), "Events")
+    event = ET.SubElement(events, "Event", EventType="Email", When="AfterRun")
+    ET.SubElement(event, "email_From").text = "from@example.test"
+    ET.SubElement(event, "email_To").text = "to@example.test"
+    workflow.write_text(ET.tostring(xml, encoding="unicode"), encoding="utf-8")
+
+    case = tmp_path / "case"
+    prepare_migration(workflow, case, target_backend=True, include_probes=False)
+    manifest = verify_manifest(case / "native")
+    isolated = ET.parse(case / "native" / manifest["instrumented_file"])
+    assert isolated.find(f".//Node[@ToolID='{email}']") is None
+    assert isolated.find("./Properties/Events/Event") is None
+    (case / "native" / manifest["sink_files"][sink]).write_bytes(b"Code\r\nsample\r\n")
+    _designer_outputs(case, manifest)
+    assert main(["demo", "compare", "--case", str(case)]) == 0
+    assert "Email delivery was excluded" in capsys.readouterr().out
+    result = json.loads((case / "compare/acceptance.json").read_bytes())
+    assert set(result["targets"]) == {"o2"}
+    assert result["notes"]["excluded_email"] == {"tools": [str(email)], "events": ["0"]}
+    assert not (case / "compare/o0").exists()
+    assert (case / "compare/o2/package/config.toml").read_text(encoding="utf-8").count('mode = "draft"') == 2

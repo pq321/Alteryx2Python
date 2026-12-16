@@ -36,10 +36,18 @@ from .target_delivery import verify_target_delivery, verify_target_receipt
 def add_parser(subparsers, handler):
     demo = subparsers.add_parser("demo", help="Inspect, run Designer, compare, and present a migration")
     steps = demo.add_subparsers(dest="step", required=True)
+    convert = steps.add_parser("convert", help="Export an optimized Python package without running Designer")
+    convert.add_argument("workflow", nargs="?", type=Path, help="Saved workflow, or omit after inspect")
+    convert.add_argument("--output-dir", "--output", type=Path, help="Parent folder for the new workflow package")
+    convert.add_argument("--answers", type=Path, help="JSON with non-secret parameter defaults")
+    convert.add_argument("--case", type=Path, help="Reuse verified input snapshots from a matching prepared case")
+    convert.add_argument("--bind-input", action="append", default=[], metavar="NODE_ID=PATH")
+    convert.add_argument("--macro-root", type=Path, action="append", default=[])
+    convert.add_argument("-v", "--verbose", action="store_true", help="List configuration items to review")
     inspect = steps.add_parser("inspect", help="Choose or inspect a workflow and start a presentation case")
     inspect.add_argument("workflow", nargs="?")
     inspect.add_argument("-v", "--verbose", action="store_true", help="Include detailed checks and report paths")
-    inspect.add_argument("--answers", type=Path, help="App answers JSON for answer-specialized preflight")
+    inspect.add_argument("--answers", type=Path, help="App answers JSON for preflight and default export parameters")
     inspect.add_argument("--macro-root", type=Path, action="append", default=[], help="Additional macro search directory")
     inspect.add_argument("--output-dir", type=Path, metavar="PATH",
                          help="Parent directory for this inspection and its migration case")
@@ -127,6 +135,11 @@ def _archive_path(path):
     return candidate
 
 
+def fresh_package_path(parent, source):
+    destination = parent / _workflow_slug(source.stem)
+    return _archive_path(destination) if os.path.lexists(destination) else destination
+
+
 def _remove_readonly(remove, filename, error):
     if os.name != "nt" or not isinstance(error[1], PermissionError) or os.stat(filename).st_mode & stat.S_IWRITE:
         raise error[1]
@@ -177,6 +190,11 @@ def _refresh_directory(path):
 def format_result(args, report, exit_code):
     """Give every terminal result, including an exception, one step and verdict."""
     step = args.step
+    if step == "convert":
+        if exit_code:
+            reason = report.get("error", {}).get("message") or report.get("display", "Unknown error")
+            return f"[CONVERT] FAILED\n{getattr(args, 'stage', 'Selecting workflow')}: {reason}"
+        return "[CONVERT] SUCCESS\n" + report["display"]
     number = ("inspect", "designer", "compare", "deliver").index(step) + 1
     status = report.get("status")
     verdict = "FAILED" if exit_code else "OK"
@@ -230,7 +248,9 @@ def _inspect_display(report, verbose, format_inspect):
     if not verbose:
         lines.append(f'Reports: {Path(report["inspect_report"]).parent}')
     if report["status"] == "completed" and not unsupported:
-        lines.append("Next: demo designer")
+        lines.append("Next: demo convert (export Python) or demo designer (verify outputs)")
+    elif unsupported and report["phase_two"]["status"] == "compiled":
+        lines.append("Python export is available with demo convert. Resolve capture issues before Designer verification.")
     else:
         lines.append("Review the issues above before running Designer.")
     return "\n".join(lines), bool(unsupported)
@@ -239,6 +259,22 @@ def _inspect_display(report, verbose, format_inspect):
 def run(args, inspect_workflow, format_inspect):
     root = (Path.home() / "Downloads" / "Alteryx2Python" if os.name == "nt" else Path("reports")).resolve()
     state_file = root / "demo" / "latest.json"
+    if args.step == "convert":
+        from .conversion import convert
+
+        latest = _read(state_file) if not args.workflow and state_file.is_file() else {}
+        if args.case and not args.workflow:
+            latest = {"workflow": _read(args.case / "native" / "manifest.json")["original_source"]}
+        if not args.workflow and not latest.get("workflow"):
+            raise ValueError("Specify a workflow path or run inspect first.")
+        source = Path(args.workflow or latest["workflow"]).resolve(strict=True)
+        slug = _workflow_slug(source.stem)
+        parent = (args.output_dir or root / "packages").resolve()
+        parent.mkdir(parents=True, exist_ok=True)
+        destination = fresh_package_path(parent, source)
+        profile_file = Path(latest.get("profile") or root / "demo-inspect" / slug / "profile.json")
+        profile = _read(profile_file) if profile_file.is_file() else None
+        return convert(args, source, destination, profile)
     if args.step == "inspect":
         workflow = args.workflow
         if workflow is None:
@@ -273,11 +309,22 @@ def run(args, inspect_workflow, format_inspect):
             source = Path(report["workflow"]["source_file"])
             profile_path = inspection / "profile.json"
             source_hash = file_hash(source)
+            from .conversion import saved_answers
+
+            defaults = {}
+            if getattr(args, "answers", None):
+                defaults = saved_answers(report["questions"], _read(args.answers))
+            elif profile_path.is_file():
+                previous = _read(profile_path)
+                if previous.get("sha256") == source_hash and previous.get("workflow") == str(source):
+                    defaults = saved_answers(report["questions"], previous.get("answers") or previous.get("defaults") or {})
             write_json(staged / profile_path.name, {
                 "workflow": str(source),
                 "sha256": source_hash,
                 "inspection": str(inspection),
                 "answers": None,
+                "defaults": defaults,
+                "macro_roots": [str(path.resolve()) for path in getattr(args, "macro_root", ())],
                 "log_event_ids": None,
                 "probe_mode": "outputs_only",
                 "case": None,
@@ -409,7 +456,10 @@ def _designer(args, state_file, state):
                         diagnostic[filename] = _read(case / filename)
                 write_json(failure, diagnostic)
                 note = "\nPrevious case retained." if refreshing else ""
-                raise ValueError(f"{error}{note}\nAttempt details: {failure}") from error
+                raise ValueError(
+                    f"{error}{note}\nAttempt details: {failure}\n"
+                    "To export Python without staging inputs, run: python -m alteryx2python convert"
+                ) from error
 
             if (case / "answers.json").is_file():
                 profile["answers"] = _read(case / "answers.json")
@@ -433,6 +483,8 @@ def _designer(args, state_file, state):
             if failure.is_file():
                 failure.replace(failure.with_name("previous-designer-failure.json"))
     lines = [f"Case: {case}"] if verbose else []
+    if manifest.get("excluded_email"):
+        lines.append("Email excluded from Designer capture. The Python package defaults to local drafts.")
     path_report = _show_path_warnings(case)
     if path_report.is_file():
         lines.append(f"Path diagnostics: {path_report}")
@@ -1224,7 +1276,8 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     for reason in result.get("reasons", ()):
         display.extend(result.get("blocker_details", {}).get(reason) or [reason])
     if result["status"] == "match":
-        display.append(f"Designer and Python (-O0, -O2) matched on {len(result['sinks'])} outputs.")
+        count = len(result["sinks"])
+        display.append(f"Designer and Python (-O2) matched on {count} output{'s' if count != 1 else ''}.")
     for key, target in result["targets"].items():
         line = f"-O{key[1:]} execution: {target['status']}"
         if failure := target.get("failure"):
@@ -1247,26 +1300,26 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         "# Designer and Python target comparison", "",
         f"Overall status **{result['status']}**", "",
     ]
+    if result.get("notes", {}).get("excluded_email"):
+        note = "Comparison covers file outputs only. Email delivery was excluded."
+        display.append(note)
+        markdown.extend([note, ""])
     if blocker_notes := _target_blocker_notes(result):
         markdown.extend(["## Verification issues", "", *blocker_notes, ""])
     if result["sinks"]:
-        markdown.extend(["| Tool ID | -O0 | -O2 | -O0 vs -O2 | Summary |", "| --- | --- | --- | --- | --- |"])
+        markdown.extend(["| Tool ID | Python -O2 | Summary |", "| --- | --- | --- |"])
     else:
         markdown.append("No sink outputs were compared.")
     details = []
     workbook_diffs = {}
     for row in result["sinks"]:
-        o0 = row["targets"].get("o0", {})
-        o2 = row["targets"].get("o2", {})
-        o0_o2 = "identical" if row.get("o0_vs_o2_match") is True else ("DIFFERENT" if row.get("o0_vs_o2_match") is False else "—")
-        diff_obj = o2.get("diff") or o0.get("diff")
-        note = diff_obj.get("primary_reason", "—") if diff_obj else ("match" if o0.get("status") == "match" and o2.get("status") == "match" else "—")
-        if not diff_obj:
-            note = o2.get("reason") or o0.get("reason") or note
+        o2 = row["targets"]["o2"]
+        diff_obj = o2.get("diff")
+        note = (diff_obj.get("primary_reason") if diff_obj else o2.get("reason")) or o2.get("status", "—")
         shared = False
         if diff_obj and diff_obj.get("kind") == "workbook":
             workbook = Path(row["native"])
-            payload = (o0.get("diff"), o2.get("diff"))
+            payload = diff_obj
             previous = workbook_diffs.setdefault(workbook, [])
             for owner, owner_payload in previous:
                 if payload == owner_payload:
@@ -1277,64 +1330,59 @@ def _write_target_summary(args, case, destination, result, *, verbose):
                 previous.append((row["node_id"], payload))
         label = row["node_id"]
         if row.get("render_filename") or row.get("multi_file_name"):
-            filename = Path(o2.get("path") or o0.get("path") or row["native"]).name
+            filename = Path(o2.get("path") or row["native"]).name
             label = f"{label} ({_table_text(filename, code=True)})"
-        markdown.append(f"| {label} | {o0.get('status', '—')} | {o2.get('status', '—')} | {o0_o2} | {_table_text(note)} |")
+        markdown.append(f"| {label} | {o2.get('status', '—')} | {_table_text(note)} |")
         if filename := row.get("multi_file_name"):
             note = f"{filename}: {note}"
-        if not diff_obj and (o0.get("reason") or o2.get("reason")):
+        if not diff_obj and o2.get("reason"):
             if all(target["status"] == "success" for target in result["targets"].values()):
                 display.append(f"Tool {row['node_id']}: {note}")
         if shared:
             display.append(f"Tool {row['node_id']}: {note}")
             continue
         if diff_obj:
-            is_coarse = (
-                diff_obj.get("coarse_match_eligible") is True
-                or (o0.get("status") in {"match", "coarse_match"} and o2.get("status") in {"match", "coarse_match"})
-            )
+            is_coarse = diff_obj.get("coarse_match_eligible") is True or o2.get("status") == "coarse_match"
             if is_coarse:
-                display.append(f"Tool {row['node_id']}: coarse_match (-O0 vs -O2 {o0_o2}) - {note}")
+                display.append(f"Tool {row['node_id']}: coarse_match - {note}")
             else:
-                display.append(f"Tool {row['node_id']} diff (-O0 vs -O2 {o0_o2}): {note}")
-                row_mismatches: list[str] = []
+                display.append(f"Tool {row['node_id']} diff: {note}")
+            row_mismatches: list[str] = []
+            if diff_obj.get("kind") == "workbook":
+                row_mismatches = [
+                    f"{sh['sheet']} (Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']})"
+                    for sh in diff_obj.get("sheets", [])
+                    if sh.get("rows_alteryx") != sh.get("rows_python")
+                ]
+            elif diff_obj.get("kind") == "delimited" and diff_obj.get("rows_alteryx") != diff_obj.get("rows_python"):
+                row_mismatches = [f"Alteryx={diff_obj.get('rows_alteryx')} vs Python={diff_obj.get('rows_python')}"]
+            if row_mismatches:
+                display.append("  Row count mismatch: " + "; ".join(row_mismatches))
+            else:
+                col_summaries: list[str] = []
                 if diff_obj.get("kind") == "workbook":
-                    row_mismatches = [
-                        f"{sh['sheet']} (Alteryx={sh['rows_alteryx']} vs Python={sh['rows_python']})"
-                        for sh in diff_obj.get("sheets", [])
-                        if sh.get("rows_alteryx") != sh.get("rows_python")
-                    ]
-                elif diff_obj.get("kind") == "delimited" and diff_obj.get("rows_alteryx") != diff_obj.get("rows_python"):
-                    row_mismatches = [f"Alteryx={diff_obj.get('rows_alteryx')} vs Python={diff_obj.get('rows_python')}"]
-                if row_mismatches:
-                    display.append("  Row count mismatch: " + "; ".join(row_mismatches))
-                else:
-                    col_summaries: list[str] = []
-                    if diff_obj.get("kind") == "workbook":
-                        for sh in diff_obj.get("sheets", []):
-                            for col_entry in sh.get("columns_with_diffs", []):
-                                cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
-                                col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows: {cats})")
-                                if len(col_summaries) >= 8:
-                                    break
+                    for sh in diff_obj.get("sheets", []):
+                        for col_entry in sh.get("columns_with_diffs", []):
+                            cats = ", ".join(f"{k}={v}" for k, v in col_entry["categories"].items())
+                            col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows: {cats})")
                             if len(col_summaries) >= 8:
                                 break
-                    elif diff_obj.get("kind") == "delimited":
-                        for col_entry in diff_obj.get("columns_with_diffs", [])[:8]:
-                            col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows)")
-                    if col_summaries:
-                        display.append("  Affected columns: " + "; ".join(col_summaries))
-                    for sample in diff_obj.get("samples", [])[:5] if verbose else ():
-                        display.append(
-                            f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
-                            f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
-                        )
+                        if len(col_summaries) >= 8:
+                            break
+                elif diff_obj.get("kind") == "delimited":
+                    for col_entry in diff_obj.get("columns_with_diffs", [])[:8]:
+                        col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows)")
+                if col_summaries and (verbose or not is_coarse):
+                    display.append("  Affected columns: " + "; ".join(col_summaries))
+                for sample in diff_obj.get("samples", [])[:5] if verbose else ():
+                    display.append(
+                        f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
+                        f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
+                    )
         if not diff_obj:
             continue
         details.extend(["", f"## Tool {row['node_id']} differences (`{Path(row['native']).name}`)", ""])
         details.append(f"- Primary finding: **{diff_obj.get('primary_reason', 'differs')}**")
-        if row.get("o0_vs_o2_match") is not None:
-            details.append(f"- `-O0` vs `-O2` logical content: **{'identical' if row['o0_vs_o2_match'] else 'DIFFERENT'}**")
         if diff_obj.get("kind") == "workbook":
             for sh in diff_obj.get("sheets", []):
                 details.append(
@@ -1401,40 +1449,38 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
     slug = _workflow_slug(workflow_name)
     deploy_root = case.parent
 
-    o0_status = result.get("targets", {}).get("o0", {}).get("status", "—")
     o2_status = result.get("targets", {}).get("o2", {}).get("status", "—")
     md = [
         f"# Delivery Summary — {workflow_name}",
         "",
         f"- **Designer / Target Status**: `{result['status']}` "
-        f"(Designer: `{result.get('native_status', '—')}`, `-O0`: `{o0_status}`, `-O2`: `{o2_status}`)",
+        f"(Designer: `{result.get('native_status', '—')}`, `-O2`: `{o2_status}`)",
         "- **Comparison Report**: [comparison-summary.md](comparison-summary.md)",
         "- **Acceptance Report**: [acceptance.json](acceptance.json)",
         "",
     ]
     if blocker_notes := _target_blocker_notes(result):
         md.extend(["## Verification issues", "", *blocker_notes, ""])
+    if result.get("notes", {}).get("excluded_email"):
+        md.extend(["Email was excluded from comparison. The package writes local drafts by default.", ""])
     md.extend(["## Outputs (Alteryx vs Python)", ""])
     rows = [row for row in result.get("sinks", []) if not node_filter or row["node_id"] == node_filter]
+    levels = list(result.get("targets") or {"o2": {}})
     if rows:
-        md.extend([
-            "| Tool ID | Status | Alteryx Designer Output | Python `-O2` Output | Python `-O0` Output |",
-            "| --- | --- | --- | --- | --- |",
-        ])
+        columns = " | ".join(f"Python `-{level.upper()}` Output" for level in levels)
+        md.extend([f"| Tool ID | Status | Alteryx Designer Output | {columns} |",
+                   "| --- | --- | --- |" + " --- |" * len(levels)])
     else:
         md.append(f"No outputs were compared for Tool {node_filter}." if node_filter else "No sink outputs were compared.")
     for row in rows:
-        o2_entry = row.get("targets", {}).get("o2", {})
-        o0_entry = row.get("targets", {}).get("o0", {})
-        o2_status, o0_status = o2_entry.get("status"), o0_entry.get("status")
-        if o2_status and o0_status and o2_status != o0_status:
-            sink_status = f"`-O2 {o2_status}` / `-O0 {o0_status}`"
-        else:
-            sink_status = f"`{o2_status or o0_status or '—'}`"
-        native_out = _table_text(str(row.get("native", "—")), code=True) if row.get("native") else "—"
-        o2_out = _table_text(str(o2_entry["path"]), code=True) if o2_entry.get("path") else "—"
-        o0_out = _table_text(str(o0_entry["path"]), code=True) if o0_entry.get("path") else "—"
-        md.append(f"| {row['node_id']} | {sink_status} | {native_out} | {o2_out} | {o0_out} |")
+        entries = [row["targets"].get(level, {}) for level in levels]
+        statuses = [entry.get("status", "—") for entry in entries]
+        status = statuses[0] if len(set(statuses)) == 1 else " / ".join(
+            f"-{level.upper()} {value}" for level, value in zip(levels, statuses)
+        )
+        paths = " | ".join(_table_text(str(entry["path"]), code=True) if entry.get("path") else "—"
+                           for entry in [dict(path=row.get("native")), *entries])
+        md.append(f"| {row['node_id']} | `{status}` | {paths} |")
 
     md.extend(["", "## Standalone Python Package", ""])
     if not packages:

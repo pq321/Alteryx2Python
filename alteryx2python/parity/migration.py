@@ -555,6 +555,7 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
                        isolate_multi_file="target_workflow_sha256" in frozen_receipt,
+                       isolate_email="target_workflow_sha256" in frozen_receipt,
                        as_of=as_of if dynamic_inputs or has_render or "target_workflow_sha256" in frozen_receipt else None,
                        include_probes=include_probes, tool_commands=tool_commands, command_base=source.parent,
                        blob_source_dir=source.parent)

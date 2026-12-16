@@ -82,7 +82,7 @@ def test_delivery_policy_does_not_hide_real_primary_blocker(tmp_path):
     assert row["wave"] == 3 and primary["category"] == "io_format_or_connector"
     assert "PreSQL" in primary["message"] and primary["code"] == "compiler_blocked"
     policy, = [item for item in row["findings"] if item["category"] == "delivery_policy"]
-    assert policy["node_id"] == str(email) and policy["code"] == "delivery_profile_required"
+    assert policy["node_id"] == str(email) and policy["code"] == "email_draft_default"
     assert policy not in row["blockers"] and not policy.get("primary")
 
 
