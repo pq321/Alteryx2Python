@@ -554,6 +554,7 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
                        capture_reference=False, allow_missing_inputs=allow_missing,
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
+                       isolate_multi_file="target_workflow_sha256" in frozen_receipt,
                        as_of=as_of if dynamic_inputs or has_render or "target_workflow_sha256" in frozen_receipt else None,
                        include_probes=include_probes, tool_commands=tool_commands, command_base=source.parent,
                        blob_source_dir=source.parent)
@@ -564,8 +565,9 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
             node.get("ToolID"): ET.tostring(node.find("Properties/Configuration"))
             for node in ET.parse(instrumented).iter("Node")
             if node.get("ToolID") in manifest.get("render_folders", {})
+            or node.get("ToolID") in manifest.get("multi_file_folders", {})
             or node.findtext("Properties/Configuration/ModifyFilename_Field", "").startswith("__capture_blob_path_")
-            or any(field.get("field", "").startswith("__capture_blob_path_")
+            or any(field.get("field", "").startswith(("__capture_blob_path_", "__capture_xlsx_path_"))
                    for field in node.findall("Properties/Configuration/FormulaFields/FormulaField"))
         }
         for node in configured.iter("Node"):
@@ -655,16 +657,14 @@ def resume_migration(directory, *, native_outcome=None, failed_nodes=(), skipped
     return result
 
 
-def launch_designer(directory, mode, pid, launcher=None, timeout=600):
+def launch_designer(directory, mode, pid, launcher=None, timeout=600, *, verbose=False):
     verify_manifest(directory / "native")
-    if (directory / "answers.json").is_file():
-        print(f"Using recorded App answers from {directory / 'answers.json'}.", file=sys.stderr, flush=True)
     return launch_designer_plan(
-        directory / "designer-plan.json", directory / "designer-run.json", mode, pid, launcher, timeout=timeout,
+        directory / "designer-plan.json", directory / "designer-run.json", mode, pid, launcher, timeout=timeout, verbose=verbose,
     )
 
 
-def launch_designer_plan(plan, report, mode, pid=None, launcher=None, *, log=None, timeout=600):
+def launch_designer_plan(plan, report, mode, pid=None, launcher=None, *, log=None, timeout=600, verbose=False):
     runner = Path(__file__).resolve().parents[2] / "scripts" / "designer_click_run.ps1"
     shell = shutil.which("pwsh")
     if shell is None or not runner.is_file():
@@ -679,6 +679,8 @@ def launch_designer_plan(plan, report, mode, pid=None, launcher=None, *, log=Non
         command.extend(["-DesignerLauncher", str(launcher.resolve(strict=True))])
     previous = _report_signature(report)
     if log is None:
+        if not verbose:
+            command.append("-QuietProgress")
         result = subprocess.run(command, stdout=sys.stderr, check=False)
     else:
         with log.open("wb") as stream:

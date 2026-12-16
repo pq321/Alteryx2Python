@@ -31,7 +31,8 @@ from alteryx2python.tools.table_files import EXCEL_SUFFIXES, logical_file_key, w
 from alteryx2python.tools.registry import TOOL_REGISTRY
 
 from .local_adapters import (
-    add_blob_output_receipt, bind_blob_path, bind_formula_clock, blob_path_formula, drop_blob_path_field,
+    add_blob_output_receipt, bind_blob_path, bind_formula_clock, blob_path_formula, drop_path_field,
+    dynamic_output_issue, isolate_excel_output,
     field_reference, formula_text, insert_input_formula, isolated_workbook_name, project_report_snapshot,
     report_projection_nodes, workbook_artifacts, workbook_digest,
 )
@@ -268,10 +269,15 @@ def native_sink_artifacts(directory: Path, manifest: dict) -> dict:
     return artifacts
 
 
+def workbook_folders(manifest: dict) -> dict[str, str]:
+    """Workbook outputs discovered after the run, grouped by original tool."""
+    return {**manifest.get("render_folders", {}), **manifest.get("multi_file_folders", {})}
+
+
 def native_render_artifacts(directory: Path, manifest: dict) -> dict:
     return {
         name: file_artifacts(directory / name)
-        for name in manifest.get("render_folders", {}).values()
+        for name in workbook_folders(manifest).values()
     }
 
 
@@ -575,7 +581,7 @@ def file_handoff_order(workflow):
 def prepare(
     workflow_path: Path, destination: Path, *, answers: dict | None = None,
     event_commands: tuple[str, ...] = (),
-    capture_reference: bool = True, allow_missing_inputs: bool = False,
+    capture_reference: bool = True, allow_missing_inputs: bool = False, isolate_multi_file: bool = False,
     instrumented_filename: str | None = None, log_event_ids=(),
     dynamic_inputs: dict | None = None, isolate_xlsx_render: bool = False, as_of=None, best_effort=False,
     tool_commands=(), command_base: Path | None = None,
@@ -779,6 +785,7 @@ def prepare(
     blob_outputs = {}
     blob_input_adapters = {}
     sink_files = {}
+    multi_file_folders = {}
     sink_seeds = {}
     excel_sinks = {}
     sink_owners = {}
@@ -808,9 +815,16 @@ def prepare(
             file_node = original_node.find("Properties/Configuration/File")
             if file_node is None or not file_node.text:
                 raise ValueError("Output sink is missing a file path")
-            multifile = original_node.find("Properties/Configuration/MultiFile")
-            if multifile is not None and multifile.get("value", "False").lower() in {"true", "1"}:
-                raise ValueError("Automatic capture requires fixed destination output files")
+            cfg = node.config["normalized"]
+            if cfg.get("multi_file"):
+                issue = dynamic_output_issue(cfg)
+                if issue:
+                    raise ValueError(f"Output Data {node.node_id}: {issue}")
+                if not isolate_multi_file:
+                    raise ValueError(f"Output Data {node.node_id}: dynamic XLSX capture requires demo designer "
+                                     "in default target mode (omit --legacy and --probes).")
+                multi_file_folders[node.node_id] = f"xlsx-{node.node_id}"
+                continue
             raw, marker, sheet = file_node.text.partition("|||")
             filename = f"native-sink-{node.node_id}{PureWindowsPath(raw).suffix}"
             if PureWindowsPath(raw).suffix.lower() in EXCEL_SUFFIXES:
@@ -928,7 +942,7 @@ def prepare(
                 insert_input_formula(root, node.node_id, next_id, path_field, expression)
                 bind_blob_path(config, folder / "input.bin", path_field)
                 next_id += 1
-                drop_blob_path_field(root, siblings, node.node_id, next_id, path_field)
+                drop_path_field(root, siblings, node.node_id, next_id, path_field)
                 blob_input_adapters[node.node_id] = str(next_id)
                 next_id += 1
         if node.tool_type == "BlobOutput":
@@ -977,7 +991,14 @@ def prepare(
         if node.tool_type == "DbFileOutput":
             file_node = original_node.find("Properties/Configuration/File")
             _, marker, sheet = file_node.text.partition("|||")
-            file_node.text = str(destination / sink_files[node.node_id]) + marker + sheet
+            if node.node_id in multi_file_folders:
+                folder = destination / multi_file_folders[node.node_id]
+                folder.mkdir()
+                next_id = isolate_excel_output(
+                    root, siblings, node.node_id, next_id, original_node.find("Properties/Configuration"), folder,
+                )
+            else:
+                file_node.text = str(destination / sink_files[node.node_id]) + marker + sheet
         if node.node_id in renders:
             filename, _, group, _ = renders[node.node_id]
             folder = destination / f"render-{node.node_id}"
@@ -1104,6 +1125,7 @@ def prepare(
         **({"input_origins": blob_origins} if blob_origins else {}),
         **({"input_patterns": input_patterns} if input_patterns else {}),
         "sink_files": sink_files,
+        **({"multi_file_folders": multi_file_folders} if multi_file_folders else {}),
         **({"blob_output_folders": blob_outputs} if blob_outputs else {}),
         **({"sink_owners": sink_owners} if sink_owners else {}),
         **({"sink_seeds": sink_seeds} if sink_seeds else {}),

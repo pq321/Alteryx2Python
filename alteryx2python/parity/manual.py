@@ -7,7 +7,6 @@ import base64
 import json
 import shutil
 import inspect
-import re
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -21,6 +20,7 @@ from alteryx2python.tools.registry import TOOL_REGISTRY
 
 from .amp_export import _is_amp
 from .runner import (
+    workbook_folders,
     CaptureContext,
     file_artifacts,
     file_hash,
@@ -108,13 +108,13 @@ def attest_native(
             if not allow_incomplete:
                 raise ValueError(f"Successful review is missing native sink {filename}")
             incomplete = True
-    for node_id, folder in manifest.get("render_folders", {}).items():
+    for node_id, folder in workbook_folders(manifest).items():
         workbooks = workbook_artifacts(directory / folder)
         if outcomes[node_id] == "skipped" and workbooks:
-            raise ValueError(f"Skipped Render {node_id} produced a workbook")
+            raise ValueError(f"Skipped tool {node_id} produced a workbook")
         if status == "success" and outcomes[node_id] != "skipped" and not workbooks:
             if not allow_incomplete:
-                raise ValueError(f"Successful review is missing an XLSX workbook from Render {node_id}")
+                raise ValueError(f"Successful review is missing an XLSX workbook from tool {node_id}")
             incomplete = True
     review = {
         "status": "incomplete" if incomplete else status,
@@ -127,7 +127,7 @@ def attest_native(
         **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
         **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),
         **({"sink_artifacts": sink_artifacts} if manifest.get("sink_files") else {}),
-        **({"render_artifacts": native_render_artifacts(directory, manifest)} if manifest.get("render_folders") else {}),
+        **({"render_artifacts": native_render_artifacts(directory, manifest)} if workbook_folders(manifest) else {}),
         "reviewer": reviewer,
         "note": note,
         "method": "Designer/manual outcome attestation",

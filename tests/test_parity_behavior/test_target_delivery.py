@@ -374,6 +374,51 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert json.loads(report_path.read_bytes()) == report
 
 
+def test_target_isolates_and_pairs_dynamic_excel_outputs(tmp_path, capsys):
+    builder = WorkflowBuilder()
+    business = tmp_path / "business"
+    source = builder.add_text_input(["Path", "Value"], [
+        [f"{business}/one.xlsx|||First", "A"], [f"{business}/two.xlsx|||Second", "B"],
+    ])
+    sink = str(builder._node("DbFileOutput", f"""
+        <File FileFormat="25">{business}/Book1.xlsx|||Sheet1</File>
+        <MultiFile value="True"/><MultiFileType>Path</MultiFileType>
+        <MultiFileField>Path</MultiFileField><KeepField value="False"/>
+    """, (300, 100)))
+    builder.connect(source, int(sink))
+    workflow = tmp_path / "report.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    case = tmp_path / "case"
+    prepare_migration(workflow, case, include_probes=False, target_backend=True)
+    native = case / "native"
+    manifest = verify_manifest(native)
+    folder = native / manifest["multi_file_folders"][sink]
+    root = ET.parse(native / manifest["instrumented_file"])
+    config = root.find(f".//Node[@ToolID='{sink}']/Properties/Configuration")
+    assert Path(config.findtext("File").split("|||")[0]).parent == folder
+    field = config.findtext("MultiFileField")
+    assert field != "Path"
+    assert folder.as_posix() in root.find(f".//FormulaField[@field='{field}']").get("expression")
+    assert root.find(".//SelectField[@field='Path']").get("selected") == "False"
+
+    for name, sheet, value in [("one.xlsx", "First", "A"), ("two.xlsx", "Second", "B")]:
+        book = Workbook()
+        book.active.title = sheet
+        book.active.append(["Value"])
+        book.active.append([value])
+        book.save(folder / name)
+        book.close()
+    _designer_outputs(case, manifest)
+    assert main(["demo", "compare", "--case", str(case)]) == 0
+    assert "[3/4 COMPARE] OK" in capsys.readouterr().out
+    report = json.loads((case / "compare/acceptance.json").read_bytes())
+    assert {row["multi_file_name"] for row in report["sinks"]} == {"one.xlsx", "two.xlsx"}
+    assert not business.exists()
+    (folder / "one.xlsx").unlink()
+    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 2
+    assert "[4/4 DELIVER] FAILED" in capsys.readouterr().out
+
+
 def test_target_dynamic_input_uses_the_same_frozen_files(tmp_path, monkeypatch):
     (tmp_path / "template.csv").write_bytes(b"Code\r\nunused\r\n")
     data = tmp_path / "source.csv"

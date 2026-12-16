@@ -90,7 +90,7 @@ Official capability references. [Alteryx Designer](https://help.alteryx.com/desi
 .\scripts\presentation.ps1 inspect 'C:/approved-test/workflow.yxwz'
 ```
 
-一屏查看节点与连接数、App 问题、外部依赖、活跃问题的节点 ID 和 Phase 2 编译预检结果。完整的 inspect.json 和 audit.json 自动保存。省略路径时可用 Windows 文件选择器。验证 macro 时，选调用它的 workflow。
+终端首行显示步骤和结果。`[1/4 INSPECT] OK` 表示通过编译预检，Designer 尚未运行。遇到无法隔离的动态输出，终端会指出 Output Data 节点和原因。加 `--verbose` 查看 App 问题、外部依赖和运行时检查。完整结果保存在 `inspect.json` 和 `audit.json`。省略路径时可用 Windows 文件选择器。验证 macro 时，选调用它的 workflow。
 
 输入摘要会解析 `%User.*%` 等工作流常量，并按原工作流目录解释相对路径。Dynamic Input 的设计模板和路径字段记录在 `inspect.json`，实际读取的文件在第 2 步根据上游数据和 App 答案确定。
 
@@ -98,7 +98,7 @@ Phase 2 预检按第 2 步将绝对输入路径暂存到案例目录的方式检
 
 在 Windows 上，四步流程的报告、输入快照和 Phase 2 包默认保存在 `%USERPROFILE%\Downloads\Alteryx2Python`。更新后重新运行 `inspect` 即可在 Downloads 开始新案例。
 
-可在第一步指定本地目录、映射盘或 UNC 共享路径。每次检查会在该目录内创建一个独立的 `inspect-*` 子目录，后续三步自动使用其中的案例。
+可在第一步指定本地目录、映射盘或 UNC 共享路径。默认按工作流名称复用检查目录。加 `--archive` 可保留独立的历史目录。
 
 ```powershell
 .\scripts\presentation.ps1 inspect 'C:\Work\example.yxmd' --output-dir '\\server\share\Migration Cases'
@@ -112,19 +112,23 @@ Phase 2 预检按第 2 步将绝对输入路径暂存到案例目录的方式检
 
 脚本创建独立案例，记录答案、输入快照和 Event，再用 auto 模式打开 Designer。App 按终端提示填值，日期填 YYYY-MM-DD。脚本在日历中切到目标月份并选中日期，同时回读支持的输入控件。全部答案验证后，脚本点击 Finish；遇到需要人工填写的控件时，终端会提示。运行期间识别到的 Alteryx One 注册提示会自动关闭。只记录日志的 After Run Event 按提示选择 ID，原来的批处理由本地 JSONL 记录替代。
 
-Designer 完成后看实际 Results。命令会给出结果截图、案例目录和下一步。需要 AMP 探针导出时，第 3 步会自动处理。
+`PREPARED` 表示只准备了副本，`OK` 表示 Designer 已产出可供比对的结果。准备失败、App 失败和输出超时会显示具体阶段并以非零状态退出。准备失败时，本次错误和已记录的答案保存在检查目录的 `last-designer-failure.json`。旧案例和它的答案保持一致。重新运行 `designer` 成功前，后续命令不会自动使用旧结果。
+
+默认模式支持 Output Data 的 XLSX 动态路径（`MultiFileType=Path`）。Designer 副本将每个工具的工作簿写入 `case/native/xlsx-<ToolID>/`，保留实际文件名、工作表选择和 `KeepField` 行为。各输出节点应使用不同文件名，每个活跃输出至少需要一份可比对的工作簿。此配置请使用默认模式，省略 `--legacy` 和 `--probes`。
 
 用案例中的 `inputs.json` 核对原始输入路径 `source` 和用于重放的缓存路径 `snapshot`。Dynamic Input 的模板来源在 `native/manifest.json` 的 `dynamic_inputs` 中。
 
 输入路径打不开时，终端会显示完整路径、工具名和 Tool ID。Dynamic Input 还会列出路径字段。详情保存在案例的 `path-issues.json`。Designer 进度或结果报告写入失败时，终端会显示写入操作及报告路径。
 
-### 第 3 步 · Phase 1 对照
+### 第 3 步 · 比对输出
 
 ```powershell
 .\scripts\presentation.ps1 compare
 ```
 
-命令直接读取 Step 2 的 Designer 结果和探针，自动确认有证据的跳过节点。零行探针可继续对照。只要字段和记录连同重复次数一致，单纯的排列变化记为「重排后匹配」。Sort 输出及依赖行位置的工具输入仍按原始行序校验。终端显示状态、差异数量和 comparison-summary.md 的路径。
+默认模式运行独立的 `-O0` 和 `-O2` Python 包，按 Tool ID 和文件名比对 Designer 工作簿。结果为 `MISMATCH` 时查看差异，`INCOMPLETE` 时检查缺失文件或执行错误，`COARSE MATCH` 表示仍有差异，三者均返回非零退出码。详细结果见 `comparison-summary.md`。
+
+使用 `designer --probes` 时，命令读取第 2 步的 Designer 结果和探针，自动确认有证据的跳过节点。零行探针可继续对照。只要字段和记录连同重复次数一致，单纯的排列变化记为「重排后匹配」。Sort 输出及依赖行位置的工具输入仍按原始行序校验。终端显示状态、差异数量和 comparison-summary.md 的路径。
 
 Markdown 的节点表按输出、文件、执行或独立输入差异定位问题。**Unmatched anchors** 列只列出 Designer 与 Phase 1 已确认不匹配的数据接口。**Side-by-side comparison (HTML)** 列提供分页对照表的链接。写文件或执行失败时，如果有捕获的输入，可在这一列查看输入上下文。同一条连线两端重复的差异记在上游输出。证据不足显示在节点状态，完整检查结果可从页首的 JSON 链接查看。独立手动运行的案例可用 `--outcome` 记录观察结果。
 
@@ -136,7 +140,9 @@ Markdown 的节点表按输出、文件、执行或独立输入差异定位问�
 .\scripts\presentation.ps1 deliver
 ```
 
-沿用第 3 步选择的节点，显示生成脚本位置。命令将同一案例的 Alteryx 和 Python 产物复制到 `side-by-side`，在 Windows 上打开首对可预览文件，方便查看差异。若独立 Phase 2 产物缺失，报告会注明可用的 Phase 1 副本。终端可找到 VS Code 时跳到对应行。只想生成和显示路径可加 --paths-only。现场演示业务规则变更时，才运行另存的脚本副本。
+默认模式显示已验证的 Python 包位置和 `delivery-summary.md`。报告包含输出对照、配置和重放命令。比对未通过时，报告仅供排查。用 `--paths-only` 跳过自动打开文件。
+
+旧版 Phase 1 模式沿用第 3 步选择的节点，显示生成脚本位置。命令将同一案例的 Alteryx 和 Python 产物复制到 `side-by-side`，在 Windows 上打开首对可预览文件，方便查看差异。若独立 Phase 2 产物缺失，报告会注明可用的 Phase 1 副本。终端可找到 VS Code 时跳到对应行。只想生成和显示路径可加 --paths-only。现场演示业务规则变更时，才运行另存的脚本副本。
 
 交付显示 `package/pipeline.py`、`package/config.toml` 和验收报告。换输入时，用另一个 `--config` 运行同一个包。核心 `transform` 接收数据表和业务参数，返回最终数据。
 
@@ -144,10 +150,10 @@ Markdown 的节点表按输出、文件、执行或独立输入差异定位问�
 
 - designer --prepare-only 只生成隔离案例和 Designer 副本。随后用 designer --case '<案例路径>' 启动。已有答案时，用 designer --answers '<answers.json>'。已确认的日志 Event 可用 --log-event ID。需要执行其他 Event 时，沿用 --allow-event-command。
 - 本地运行 Designer 案例或 Phase 2 包时，按 workflow 配置执行启用的 Run Command 节点。Designer 案例记录解析后的程序路径和哈希供后续验证。`--allow-command` 可用于主动限制可执行程序。
-- Designer 会优先复用可用的 2025.1 窗口，现有 Workflow 标签页可以保留。多个候选窗口无法自动确定时，用 `designer --designer-pid <PID>`。界面阻塞时命令以非零状态退出，终端和 `designer-run.json` 会显示停在哪一步。每个案例的自动化总时限为 180 秒。
+- Designer 会优先复用可用的 2025.1 窗口，现有 Workflow 标签页可以保留。多个候选窗口无法自动确定时，用 `designer --designer-pid <PID>`。界面阻塞时命令以非零状态退出，终端和 `designer-run.json` 会显示停在哪一步。默认超时为 600 秒，可用 `--timeout` 调整。
 - 魔法棒查找超时或控件不可用时，auto 会通过 Options 打开 App。若上次停在启动阶段且尚无输出，可用 `designer --case '<案例路径>' --app-launch options` 复用已暂存的输入和答案。
 - compare 和 deliver 可用 --case '<案例路径>' 打开指定的历史案例。报告包括输入快照、暂存后的审计、Designer 状态、逐节点对照和独立运行结果。
-- 路径、文件和工作表不匹配时，从第 3 步打印的报告定位原生节点和差异。直接重跑 `designer` 会建立新的案例目录和 Designer 副本，保留历史快照、输出及报告，沿用已保存的 App 答案和日志 Event 选择。
+- 路径、文件和工作表不匹配时，从第 3 步打印的报告定位原生节点和差异。重新运行 `designer` 会刷新案例并沿用已保存的 App 答案和日志 Event 选择。如需保留历史案例，使用 `designer --archive`。
 
 ### 演示彩排与备用案例
 

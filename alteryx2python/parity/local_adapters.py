@@ -7,7 +7,6 @@ from pathlib import Path, PureWindowsPath
 import re
 from xml.etree import ElementTree as ET
 
-from alteryx2python.comparison.workbook import trim_workbook_padding, workbook_snapshot
 from alteryx2python.workflow_generator import WorkflowBuilder
 
 from .snapshot import encode_value
@@ -69,7 +68,52 @@ def insert_input_formula(root, target_id, new_id, field, expression):
     ET.SubElement(edge, "Destination", ToolID=target_id, Connection="Input")
 
 
-def drop_blob_path_field(root, parent, node_id, new_id, field):
+def dynamic_output_issue(cfg):
+    """Check the saved Output Data settings shared by inspect and Designer preparation."""
+    if cfg.get("multi_file_type", "").casefold() != "path":
+        return f"unsupported MultiFile mode {cfg.get('multi_file_type')!r}. Use a fixed output or XLSX Path mode."
+    filename = cfg.get("file", "").partition("|||")[0]
+    if PureWindowsPath(filename).suffix.lower() != ".xlsx" or cfg.get("file_attributes", {}).get("FileFormat") != "25":
+        return "dynamic Path capture requires an XLSX template (FileFormat 25)."
+    try:
+        field_reference(cfg.get("multi_file_field"))
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def isolate_excel_output(root, parent, node_id, new_id, config, folder):
+    """Route this branch through a wide, disposable path field in the Designer copy."""
+    field = config.findtext("MultiFileField")
+    keep = config.find("KeepField")
+    if keep is None:
+        keep = ET.SubElement(config, "KeepField")
+    preserve = keep.get("value", "").casefold() in {"true", "1"}
+    temp = f"__capture_xlsx_path_{node_id}"
+    if field.casefold() == temp.casefold():
+        raise ValueError(f"Output Data {node_id} has a conflicting isolation field {field!r}")
+
+    # Only a basename and optional worksheet/range can follow the fixed directory.
+    # Never pass through a drive, UNC prefix, subdirectory or alternate data stream.
+    value = f'Replace(Trim({field_reference(field)}), CharFromInt(92), "/")'
+    leaf = f'REGEX_Replace({value}, "^.*/", "")'
+    valid = f'Regex_Match({leaf}, "^[^<>:/|?*]+[.]xlsx([|]{{3}}[^<>/|?*]+)?$")'
+    valid += f' AND !Contains({leaf}, CharFromInt(34))'
+    valid += f' AND !Regex_Match({leaf}, "^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.].*)?$")'
+    prefix = formula_text(folder.as_posix() + "/")
+    expression = f"IF {valid} THEN {prefix} + {leaf} ELSE Null() ENDIF"
+    insert_input_formula(root, node_id, new_id, temp, expression)
+    if not preserve:
+        drop_path_field(root, parent, str(new_id), new_id + 1, field)
+    config.find("MultiFileField").text = temp
+    keep.set("value", "False")
+    template = config.find("File")
+    _, marker, sheet = template.text.partition("|||")
+    template.text = str(folder / "template.xlsx") + marker + sheet
+    return new_id + (1 if preserve else 2)
+
+
+def drop_path_field(root, parent, node_id, new_id, field):
     builder = WorkflowBuilder(next_tool_id=new_id)
     builder.add_select([(field, "False")])
     parent.append(ET.fromstring(builder.nodes_xml[-1]))

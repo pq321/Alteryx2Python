@@ -11,6 +11,7 @@ param(
     [switch]$ManualAppInputs,
     [switch]$UseAppDefaults,
     [switch]$CaptureBrowseCache,
+    [switch]$QuietProgress,
     [Parameter(DontShow)][switch]$Worker
 )
 
@@ -51,7 +52,7 @@ function Set-DesignerStage([string]$Stage, [int]$Seconds = 20) {
         case_deadline = $script:caseDeadline
     }
     Write-DesignerJson $script:stage "$Report.progress"
-    Write-Host "Designer: $Stage"
+    if (-not $QuietProgress) { Write-Host "Designer: $Stage" }
 }
 
 function New-DesignerBlocked($Progress, [string]$Detail, [string]$Reason) {
@@ -948,6 +949,9 @@ function Get-PreparedCase($Entry) {
     if ($manifest.Contains('render_folders')) {
         $renderFolders = @($manifest.render_folders.Values | ForEach-Object { Join-Path $folder $_ })
     }
+    if ($manifest.Contains('multi_file_folders')) {
+        $renderFolders += @($manifest.multi_file_folders.Values | ForEach-Object { Join-Path $folder $_ })
+    }
     $app = $filename.EndsWith('.yxwz')
     $numeric = $null
     $answers = @()
@@ -1638,7 +1642,7 @@ function Run-AnalyticApp($Case) {
         detail = $detail
         workflow = $Case.path
         designer_pid = $script:sessionId
-        expected_output_count = $Case.artifacts.Count
+        expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count
         output_files = $files + $workbooks
         screenshot = $capture
         app_answer = $Case.numeric.value
@@ -1737,7 +1741,7 @@ function Run-Case($Case) {
         return @{ status = 'requires_app_inputs'; workflow = $Case.path }
     }
     if (-not $Case.artifacts.Count -and -not $Case.renderFolders.Count) { throw 'No probe or output file was declared for the workflow.' }
-    if (@(Get-RenderWorkbooks $Case).Count) { throw 'Render output already exists. Use a fresh run.' }
+    if (@(Get-RenderWorkbooks $Case).Count) { throw 'Workbook output already exists. Use a fresh run.' }
     foreach ($path in $Case.artifacts) {
         if (Test-Path -LiteralPath $path) {
             if (-not $Case.seeds -or -not $Case.seeds.ContainsKey($path) -or
@@ -1774,13 +1778,15 @@ function Run-Case($Case) {
         $missing = @($Case.artifacts | Where-Object { -not (Get-ReadyArtifact $Case $_ $freshSince) })
         if ($missing.Count -eq 0 -and (Test-RenderFolders $Case)) { $true }
     } $TimeoutSeconds
-    if ($complete -and $Case.artifacts.Count) {
+    if ($complete -and ($Case.artifacts.Count -or $Case.renderFolders.Count)) {
         Start-Sleep -Milliseconds 750
         # Wait until large output files (e.g. 300k-row workbooks) finish flushing and release write locks.
         $stableSizes = @{}
         $complete = Wait-For {
             $allSettled = $true
-            foreach ($artifact in $Case.artifacts) {
+            $outputs = @($Case.artifacts) + @(Get-RenderWorkbooks $Case | ForEach-Object FullName)
+            if (-not (Test-RenderFolders $Case)) { return }
+            foreach ($artifact in $outputs) {
                 $item = Get-ReadyArtifact $Case $artifact $freshSince
                 if (-not $item) { $allSettled = $false; break }
                 $prev = $stableSizes[$artifact]
@@ -1824,7 +1830,7 @@ function Run-Case($Case) {
         stage = if (-not $idle) { "wait for $name to finish" }
         designer_pid = $script:sessionId
         output_files = @($Case.artifacts | Where-Object { Test-Path -LiteralPath $_ }) + @(Get-RenderWorkbooks $Case | ForEach-Object FullName)
-        expected_output_count = $Case.artifacts.Count
+        expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count
         screenshot = $capture
         browse_cache = $browse
     }
@@ -1875,7 +1881,7 @@ function Invoke-DesignerBatch {
         if ($row.status -in @('blocked', 'tab_close_blocked', 'designer_not_idle')) { break }
     }
     if (-not $rows.Count) { Write-DesignerJson $rows $reportPath }
-    $rows | ForEach-Object { Write-Output "$($_.status) $($_.workflow) $($_.detail)" }
+    if (-not $QuietProgress) { $rows | ForEach-Object { Write-Output "$($_.status) $($_.workflow) $($_.detail)" } }
     $script:batchFailed = -not $rows.Count -or @($rows | Where-Object status -ne 'outputs_ready').Count
 }
 

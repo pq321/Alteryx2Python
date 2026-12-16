@@ -603,14 +603,15 @@ def test_inspect_preflights_external_user_input_using_staging_paths(tmp_path, ca
     source, input_id = constant_input_fixture(original, "yxwz", csv)
     digest = file_hash(source)
     raw = audit_workflow(XmlWorkflowParser().parse(source), parameter_mode="specialized")
-    assert raw["phase_two"]["status"] == "blocked"
-    assert "portable binding" in raw["phase_two"]["issues"][0]["reason"]
+    # Absolute paths compile directly. Only Step 2 attempts to read the file.
+    assert raw["phase_two"]["status"] == "compiled"
+    assert raw["execution"]["status"] == "not_requested"
 
     inspection = tmp_path / "inspect"
     assert main(["inspect", str(source), "--summary", "--output-dir", str(inspection)]) == 0
     assert "Phase 2 compile: compiled" in capsys.readouterr().out
     audit = json.loads((inspection / "audit.json").read_text(encoding="utf-8"))
-    assert audit["phase_two"] == {"status": "compiled", "staged_input_nodes": [input_id]}
+    assert audit["phase_two"] == {"status": "compiled", "staged_input_nodes": [input_id], "file_outputs": 1}
     assert audit["execution"]["status"] == "not_requested"
     assert not csv.exists()
     assert file_hash(source) == digest
@@ -630,7 +631,6 @@ def test_external_input_snapshots_reach_standalone_package(tmp_path, monkeypatch
     import os
     from pathlib import Path
     import tomllib
-    from xml.sax.saxutils import escape
 
     from openpyxl import load_workbook
 

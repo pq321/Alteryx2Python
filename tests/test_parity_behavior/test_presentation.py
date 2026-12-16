@@ -48,7 +48,7 @@ def test_demo_keeps_case_between_commands_and_requires_native_evidence(tmp_path,
     assert not (case / "delivery").exists()
 
 
-def test_demo_rolls_back_failed_case_refresh_and_archives_on_request(tmp_path, monkeypatch, demo_reports_dir):
+def test_demo_rolls_back_failed_case_refresh_and_archives_on_request(tmp_path, monkeypatch, demo_reports_dir, capsys):
     from pathlib import Path
     from stat import S_IREAD
 
@@ -95,12 +95,16 @@ def test_demo_rolls_back_failed_case_refresh_and_archives_on_request(tmp_path, m
     assert json.loads(state_file.read_text(encoding="utf-8")) == prepared
     assert launched[0].is_file()
     assert not (case / "partial.json").exists()
+    assert json.loads((case.parent / "last-designer-failure.json").read_bytes())["previous_case_retained"]
+    assert main(["demo", "compare"]) == 2
+    assert "latest Designer preparation failed" in capsys.readouterr().out
 
     monkeypatch.setattr(presentation, "prepare_migration", prepare_migration)
     assert main(["demo", "designer"]) == 0
     assert json.loads(state_file.read_text(encoding="utf-8")) == prepared
     assert launched[0].name != launched[1].name
     assert not launched[0].exists()
+    assert not (case.parent / "last-designer-failure.json").exists()
     assert launched[1].is_file()
 
     assert main(["demo", "designer", "--archive"]) == 0
@@ -430,7 +434,6 @@ def test_workbook_detail_locates_first_different_cell(tmp_path):
 @pytest.mark.parametrize("false_probe_present", [True, False])
 def test_demo_lists_only_unmatched_output_anchors(tmp_path, monkeypatch, capsys, false_probe_present):
     import pandas as pd
-    import re
 
     from alteryx2python.parity import runner
     from alteryx2python.parity.migration import prepare_migration

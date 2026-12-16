@@ -691,9 +691,10 @@ def render_io_utils_py(
 
     # Output writer
     if spec.outputs:
+        output_type = "Path | dict[Path, str | None] | None" if render else "Path | None"
         writer_code = textwrap.dedent(
             f"""
-            def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict, *, logical_reference=None) -> Path:
+            def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict, *, logical_reference=None) -> {output_type}:
                 fmt = entry.get("format", "csv")
                 runtime = config.get("runtime", {{}})
                 logical_base = entry.get("logical_base")
@@ -796,7 +797,7 @@ def render_io_utils_py(
                         paths = {render}(out_df, resolve_output_path(config, entry), entry, workflow_base=workflow_base)
                         for path in paths:
                             {record_write}(runtime, path, fmt, kind="render")
-                        return next(iter(paths)) if len(paths) == 1 else None
+                        return paths
                     """
                 )
                 .strip()
@@ -926,9 +927,15 @@ def render_io_utils_py(
                 written_path = _write_output_impl(out_df, config, entry)
                 if audit is not None:
                     audit.record_io("output", key, tool_label, out_df, written_path, (time.perf_counter() - t0) * 1000.0)
+            __RENDER_RESULT__
                 return written_path
             """
-        ).strip().replace("__PREPARE_OUTPUT__", prepare_output).replace(
+        ).strip().replace(
+            "__RENDER_RESULT__",
+            "    if isinstance(written_path, dict):\n"
+            "        return next(iter(written_path)) if len(written_path) == 1 else None"
+            if render else "",
+        ).replace("__PREPARE_OUTPUT__", prepare_output).replace(
             "__EMAIL_DISPATCH__",
             '    if entry["format"].startswith("email_"):\n'
             "        path = _deliver_output_email(df, config, entry, output_paths)\n"

@@ -21,8 +21,14 @@ uv run alteryx2python demo compare --verbose --timeout 600
 uv run alteryx2python demo deliver --paths-only
 ```
 
-Pass `--verbose` (`-v`) to `demo compare` or `demo deliver` to stream live
-stage progress, file sizes, timings, and failure log paths to stderr. Pass
+Each command prints its step number and result. Inspect checks compilation
+and reports unsupported dynamic output settings. Designer runs separately.
+`PREPARED` means the workflow has only been staged. A failed App or missing
+outputs return a nonzero exit code. A failed refresh keeps the earlier case
+and profile together, saves the current error in `last-designer-failure.json`
+and stops automatic comparison and delivery until another preparation succeeds.
+
+Use `--verbose` (`-v`) for detailed checks, progress or replay commands. Pass
 `--timeout SECONDS` (default `600`) to `demo compare` for large workbooks.
 For `.xlsx` and `.xlsm` files, integrity verification checks logical worksheet
 cell contents (and VBA bytes for `.xlsm`) whenever container bytes change, so
@@ -36,9 +42,17 @@ to stage the inputs and generate a candidate package before opening Designer.
 
 The default case saves the original workflow IR and stages the input files.
 The Designer run captures final outputs. Compare runs independent `-O0`
-and `-O2` packages against those artifacts. Deliver lists the accepted
-package paths, case configurations, outputs, and replay commands after
-checking the recorded hashes. Generated `config.yaml` uses JSON-compatible
+and `-O2` packages against those artifacts. For XLSX Output Data in MultiFile
+Path mode, the Designer copy writes to `native/xlsx-<ToolID>/`. Capture keeps
+the filename, worksheet and KeepField behavior. Comparison pairs actual files
+by tool and filename. Each active output needs a captured workbook. Use
+distinct filenames across independent outputs. Legacy and probe modes do
+not support this adapter.
+
+Only an exact match produces an OK verification verdict. A coarse match
+returns a nonzero comparison result. Deliver can still display a review
+summary for a coarse match. See `delivery-summary.md` for package paths,
+case configurations, output pairs and replay commands. Generated `config.yaml` uses JSON-compatible
 YAML and supplies package defaults. Pass `--config <file.toml>` or
 `--config <file.json>` to override them.
 

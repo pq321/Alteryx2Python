@@ -23,12 +23,12 @@ from uuid import uuid4
 from alteryx2python.yxdb_amp import UnsupportedAmpFeature, YxdbAmpFormatError
 
 from .amp_export import EXPORT_DIR, _is_amp, native_probe_path, prepare_amp_export
-from .designer_evidence import record_designer_evidence
+from .designer_evidence import designer_outcome, record_designer_evidence
 from .diagnostic_brief import write_diagnostic_brief
 from .migration import launch_designer, launch_designer_plan, prepare_migration, resume_migration
 from .output_comparison import build_output_comparison
 from .path_access import PathAccessError, format_path_issue, record_path_issue
-from .runner import file_hash, read_yxdb, verify_manifest, write_json
+from .runner import file_hash, read_yxdb, verify_manifest, workbook_folders, write_json
 from .table_reports import checkpoint_tool_label
 from .target_delivery import verify_target_delivery, verify_target_receipt
 
@@ -38,6 +38,7 @@ def add_parser(subparsers, handler):
     steps = demo.add_subparsers(dest="step", required=True)
     inspect = steps.add_parser("inspect", help="Choose or inspect a workflow and start a presentation case")
     inspect.add_argument("workflow", nargs="?")
+    inspect.add_argument("-v", "--verbose", action="store_true", help="Include detailed checks and report paths")
     inspect.add_argument("--answers", type=Path, help="App answers JSON for answer-specialized preflight")
     inspect.add_argument("--macro-root", type=Path, action="append", default=[], help="Additional macro search directory")
     inspect.add_argument("--output-dir", type=Path, metavar="PATH",
@@ -173,6 +174,65 @@ def _refresh_directory(path):
         shutil.rmtree(previous, onerror=_remove_readonly)
 
 
+def format_result(args, report, exit_code):
+    """Give every terminal result, including an exception, one step and verdict."""
+    step = args.step
+    number = ("inspect", "designer", "compare", "deliver").index(step) + 1
+    status = report.get("status")
+    verdict = "FAILED" if exit_code else "OK"
+    if error := report.get("error"):
+        stage = getattr(args, "stage", None)
+        message = error["message"] or error["type"]
+        if re.match(r"Unsupported native Action destination: [0-9]+(?=\s|$)", message):
+            reason, separator, details = message.partition("\n")
+            hint = "The Action specifies only a tool. Select its target configuration field in Designer."
+            message = f"{reason}\n{hint}{separator}{details}"
+        body = f"{stage}: {message}" if stage else message
+    else:
+        body = report["display"]
+        if status in {"cancelled", "needs_review", "blocked", "incomplete", "mismatch", "coarse_match"}:
+            verdict = status.replace("_", " ").upper()
+        elif step == "designer":
+            if report.get("designer", {}).get("status") == "blocked":
+                verdict = "BLOCKED"
+            elif args.prepare_only:
+                verdict = "PREPARED"
+    header = f"[{number}/4 {step.upper()}] {verdict}"
+    separator = " | " if step == "compare" and "native_vs_phase_one" in report else "\n"
+    return header + separator + body
+
+
+def _inspect_display(report, verbose, format_inspect):
+    workflow = report["workflow"]
+    lines = [format_inspect(report)] if verbose else [
+        f'Workflow: {Path(workflow["source_file"]).name}',
+        f'Graph: {workflow["node_count"]} nodes, {workflow["edge_count"]} connections',
+        f'Phase 2 compile: {report["phase_two"]["status"]} | Designer: not run',
+    ]
+    if not verbose:
+        if report.get("question_error"):
+            lines.append(f'App questions: {report["question_error"]}')
+        for issue in report["blockers"][:3]:
+            reason = issue.get("reason") or issue.get("message") or issue.get("code")
+            site = f'Tool {issue["node_id"]}' if issue.get("node_id") else "Conversion"
+            lines.append(f"{site}: {reason}")
+        if report["blockers"]:
+            lines.append(f'Blocker details: {report["blocker_details_report"]}')
+    outputs = report.get("dynamic_outputs", [])
+    unsupported = [out for out in outputs if out["capture_issue"]]
+    for out in unsupported[:3]:
+        lines.append(f'Designer capture blocked at Output Data {out["node_id"]}: {out["capture_issue"]}')
+    if outputs and not unsupported:
+        lines.append(f"Dynamic XLSX outputs: {len(outputs)}. Designer resolves filenames in Step 2.")
+    if not verbose:
+        lines.append(f'Reports: {Path(report["inspect_report"]).parent}')
+    if report["status"] == "completed" and not unsupported:
+        lines.append("Next: demo designer")
+    else:
+        lines.append("Review the issues above before running Designer.")
+    return "\n".join(lines), bool(unsupported)
+
+
 def run(args, inspect_workflow, format_inspect):
     root = (Path.home() / "Downloads" / "Alteryx2Python" if os.name == "nt" else Path("reports")).resolve()
     state_file = root / "demo" / "latest.json"
@@ -230,16 +290,33 @@ def run(args, inspect_workflow, format_inspect):
             "workflow": str(source), "sha256": source_hash,
             "inspection": str(inspection), "profile": str(profile_path),
         })
-        return {**report, "display": format_inspect(report) + "\nNext: demo designer"}, status
+        display, blocked = _inspect_display(report, args.verbose, format_inspect)
+        if blocked:
+            report["status"], status = "blocked", 2
+        return {**report, "display": display}, status
     state = _read(state_file) if state_file.is_file() else {}
     if args.step == "designer":
+        args.stage = "Preparing case (Designer not launched)"
         return _designer(args, state_file, state)
+    if not args.case and state.get("inspection"):
+        failure = Path(state["inspection"]) / "last-designer-failure.json"
+        if failure.is_file():
+            raise ValueError(f"The latest Designer preparation failed. Run demo designer again. Details: {failure}")
     case_value = args.case or state.get("case")
     if case_value is None:
         raise ValueError("Run demo designer first, or supply --case.")
     case = Path(case_value).resolve()
     if args.step == "compare":
-        return _compare(args, case)
+        args.stage = "Checking Designer evidence"
+        try:
+            return _compare(args, case)
+        except Exception:
+            # Preserve reports, without silently selecting an older run for delivery.
+            selection = case / "presentation-result.json"
+            if selection.is_file():
+                selection.replace(case / "previous-presentation-result.json")
+            raise
+    args.stage = "Checking comparison and delivery files"
     return _deliver(args, case)
 
 
@@ -253,11 +330,13 @@ def _show_path_warnings(case):
 
 
 def _designer(args, state_file, state):
+    verbose = args.verbose
     if args.case is not None:
         case = args.case.resolve()
         result = _read(case / "migration.json")
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        _save_latest(state_file, {**state, "case": str(case)})
+        if result.get("status") == "incomplete":
+            raise ValueError(result.get("failure", {}).get("message") or "Incomplete case. Run demo designer again.")
     else:
         if "workflow" not in state:
             raise ValueError("Run demo inspect <workflow> first.")
@@ -283,7 +362,7 @@ def _designer(args, state_file, state):
             event_ids = list(args.log_event)
         elif not reprompt and profile.get("log_event_ids") is not None:
             event_ids = list(profile["log_event_ids"])
-            if event_ids:
+            if event_ids and verbose:
                 print(f"Reusing saved logging event IDs from profile: {', '.join(event_ids)}",
                       file=sys.stderr, flush=True)
         else:
@@ -295,13 +374,15 @@ def _designer(args, state_file, state):
         elif is_app and not reprompt and isinstance(profile.get("answers"), dict):
             supplied_answers = dict(profile["answers"])
             interactive_answers = False
-            print(f"Reusing saved App answers from {profile_path} (pass --reprompt to change).",
+            print("Reusing saved App answers (--reprompt to change).",
                   file=sys.stderr, flush=True)
         else:
             supplied_answers = None
             interactive_answers = is_app and bool(saved.get("questions"))
 
-        print(f"Preparing case: {case}", file=sys.stderr, flush=True)
+        if verbose:
+            print(f"Preparing case: {case}", file=sys.stderr, flush=True)
+        failure = inspection / "last-designer-failure.json"
         with nullcontext(False) if archive else _refresh_directory(case) as refreshing:
             # Designer can still have the prior instrumented workflow open under its original name.
             instrumented_filename = f"instrumented-{uuid4().hex[:12]}{source.suffix.lower()}" if refreshing else None
@@ -313,18 +394,19 @@ def _designer(args, state_file, state):
                     include_probes=include_probes, tool_commands=args.allow_command,
                     target_backend=target_backend,
                 )
-            except (OSError, ValueError) as error:
-                # Keep new App answers for the retry while latest.json still points to the prior case.
-                if (case / "answers.json").is_file():
-                    profile["answers"] = _read(case / "answers.json")
-                    profile["log_event_ids"] = list(event_ids)
-                    write_json(profile_path, profile)
-                for note in getattr(error, "__notes__", ()):
-                    print(note, file=sys.stderr, flush=True)
-                report = _show_path_warnings(case)
-                if report.is_file():
-                    print(f"Path diagnostics: {report}", file=sys.stderr, flush=True)
-                raise
+            except Exception as error:
+                # A refresh can restore an older case. Keep this attempt separate
+                # so the restored profile and its answers still belong together.
+                diagnostic = {
+                    "source": str(source), "sha256": state["sha256"], "error": str(error),
+                    "previous_case_retained": refreshing,
+                }
+                for filename in ("answers.json", "path-issues.json"):
+                    if (case / filename).is_file():
+                        diagnostic[filename] = _read(case / filename)
+                write_json(failure, diagnostic)
+                note = "\nPrevious case retained." if refreshing else ""
+                raise ValueError(f"{error}{note}\nAttempt details: {failure}") from error
 
             if (case / "answers.json").is_file():
                 profile["answers"] = _read(case / "answers.json")
@@ -335,30 +417,36 @@ def _designer(args, state_file, state):
             profile["case"] = str(case)
             write_json(profile_path, profile)
             _save_latest(state_file, {**state, "case": str(case), "profile": str(profile_path)})
+            failure.unlink(missing_ok=True)
     try:
         manifest = verify_manifest(case / "native")
     except PathAccessError as error:
         record_path_issue(case, error.issue)
         raise
-    lines = [f"Case: {case}", f'Inputs: {case / "inputs.json"}', f'Events: {case / "events.json"}',
-             f'Engine: {manifest["engine_mode"]}', f'Designer workflow: {result["native_workflow"]}']
+    if args.case is not None:
+        _save_latest(state_file, {**state, "case": str(case)})
+        if state.get("inspection"):
+            failure = Path(state["inspection"]) / "last-designer-failure.json"
+            if failure.is_file():
+                failure.replace(failure.with_name("previous-designer-failure.json"))
+    lines = [f"Case: {case}"] if verbose else []
     path_report = _show_path_warnings(case)
     if path_report.is_file():
         lines.append(f"Path diagnostics: {path_report}")
-    if result.get("phase_two_package"):
-        lines.append(f'Phase 2 candidate (unverified): {result["phase_two_package"]}')
-    elif result.get("phase_two_failure"):
-        lines.append(f'Phase 2 compilation failed: {result["phase_two_failure"]["message"]}')
-    if result.get("answers"):
-        lines.append(f'App answers: {result["answers"]}')
+    if result.get("phase_two_failure"):
+        lines.append(f'Warning: Python candidate compilation failed: {result["phase_two_failure"]["message"]}')
     if args.prepare_only:
+        lines.insert(0, "Designer was not launched by this command.")
+        lines.append(f'Designer workflow: {result["native_workflow"]}')
         lines.append(f'Next: demo designer --case "{case}"')
         return {**result, "display": "\n".join(lines)}, 0
+    args.stage = "Launching Designer"
     timeout = int(getattr(args, "timeout", 600) or 600)
     if not 5 <= timeout <= 3600:
         raise ValueError("Designer timeout must be between 5 and 3600 seconds")
     try:
-        receipt = launch_designer(case, args.app_launch, args.designer_pid, args.designer_launcher, timeout)
+        receipt = launch_designer(case, args.app_launch, args.designer_pid, args.designer_launcher, timeout,
+                                  **({"verbose": True} if verbose else {}))
     except PathAccessError as error:
         record_path_issue(case, error.issue)
         raise
@@ -368,23 +456,34 @@ def _designer(args, state_file, state):
     if args.designer_launcher:
         result["designer_launcher"] = str(args.designer_launcher.resolve())
     write_json(case / "migration.json", result)
-    lines.extend((f'Designer: {receipt["status"]}', f'Results: {case / "designer-run.json"}'))
-    if receipt.get("session") and receipt.get("designer_pid"):
-        lines.append(f'Designer session: {receipt["session"]} (PID {receipt["designer_pid"]})')
-    if receipt.get("stage"):
-        lines.append(f'Designer stage: {receipt["stage"]}')
-    if receipt.get("finish_clicked"):
-        lines.append("Designer clicked Finish after verifying the supported App answers.")
-    if receipt.get("dismissed_alteryx_one"):
-        lines.append(f'Alteryx One prompts dismissed: {receipt["dismissed_alteryx_one"]}')
-    if receipt.get("screenshot"):
-        lines.append(f'Results screenshot: {receipt["screenshot"]}')
-    completed = receipt["status"] in {"outputs_ready", "app_failed"} or receipt.get("app_outcome") in {"success", "failed"}
-    if manifest["engine_mode"] == "amp" and completed and manifest.get("probes"):
-        lines.append("Compare will read AMP probes directly and export unsupported formats if needed.")
-    elif manifest.get("probe_mode") == "outputs_only":
-        lines.append("Probe mode: outputs_only (--fast).")
-    if receipt.get("detail"):
+    outcome = designer_outcome(Path(result["native_workflow"]), manifest, receipt)
+    ready = receipt["status"] == "outputs_ready" and outcome == "success"
+    if ready:
+        lines.insert(0, "Designer outputs ready. Comparison pending.")
+    else:
+        stage = receipt.get("stage") or ("App execution" if receipt["status"] == "app_failed" else "Output capture")
+        if receipt["status"] == "outputs_ready":
+            lines.insert(0, "App execution or answers could not be verified.")
+        else:
+            reason = {"app_failed": "App failed", "output_timeout": "Timed out waiting for outputs"}.get(
+                receipt["status"], receipt["status"].replace("_", " "),
+            )
+            lines.insert(0, f"{stage}: {reason}")
+        if receipt["status"] == "output_timeout":
+            missing = [node for node, folder in workbook_folders(manifest).items()
+                       if not any((case / "native" / folder).glob("*.xlsx"))]
+            missing.extend(node for node, path in manifest.get("sink_files", {}).items()
+                           if not (case / "native" / path).is_file())
+            if missing:
+                lines.append("Missing output from Tool " + ", ".join(missing))
+            else:
+                lines.append("Designer did not finish writing all required output files in time.")
+    if verbose or not ready:
+        if (case / "designer-run.json").is_file():
+            lines.append(f'Results: {case / "designer-run.json"}')
+        if receipt.get("screenshot"):
+            lines.append(f'Results screenshot: {receipt["screenshot"]}')
+    if receipt.get("detail") and (verbose or not ready and receipt.get("app_outcome") != "success"):
         lines.append(receipt["detail"])
         if receipt.get("status") == "app_failed":
             detail = receipt["detail"].replace("\\", "/").casefold()
@@ -396,7 +495,7 @@ def _designer(args, state_file, state):
                     lines.append(str(issue))
             if path_report.is_file() and f"Path diagnostics: {path_report}" not in lines:
                 lines.append(f"Path diagnostics: {path_report}")
-    if completed:
+    if ready:
         lines.append("Next: demo compare")
     elif receipt["status"] == "blocked":
         if "timed out" in str(receipt.get("detail", "")).lower():
@@ -406,7 +505,7 @@ def _designer(args, state_file, state):
             )
         else:
             lines.append(f'Retry this prepared case after clearing the Designer blocker: demo designer --case "{case}"')
-    return {**result, "display": "\n".join(lines)}, 0 if completed else 1
+    return {**result, "display": "\n".join(lines)}, 0 if ready else 1
 
 
 def _choose_logging_events(source, *, interactive=False):
@@ -420,9 +519,9 @@ def _choose_logging_events(source, *, interactive=False):
         return []
     default_ids = [str(event["id"]) for event in options]
     if not interactive:
-        summary = ", ".join(f'{event["id"]} ({event["program"]})' for event in options)
+        summary = ", ".join(default_ids)
         print(
-            f"Auto-migrating After Run command(s) to local JSONL logging: {summary} "
+            f"Auto-migrating After Run command(s) to local JSONL logging (event IDs: {summary}) "
             "(pass --reprompt or --log-event to override).",
             file=sys.stderr,
             flush=True,
@@ -713,6 +812,10 @@ def _compare(args, case):
     native = case / "native"
     manifest = verify_manifest(native)
     if manifest.get("target_workflow_sha256") or getattr(args, "target", False):
+        if not args.outcome and (case / "migration.json").is_file():
+            last_run = _read(case / "migration.json").get("designer", {})
+            if last_run.get("reason") == "designer_report_unavailable":
+                raise ValueError(last_run["detail"])
         return _compare_target(args, case, manifest)
     validation_seconds = perf_counter() - started
     migration = _read(case / "migration.json")
@@ -751,6 +854,7 @@ def _compare(args, case):
                                  skip_amp_probes=skip_amp_probes)
     if verbose:
         print(f"[compare] Running legacy Phase 1 / Phase 2 comparison on {case}...", file=sys.stderr, flush=True)
+    args.stage = "Comparing Phase 1 and Phase 2"
     with warnings.catch_warnings(record=True) as recorded_warnings:
         result = resume_migration(case, native_outcome=None if export_issue else outcome,
                                   failed_nodes=failed, skipped_nodes=skipped,
@@ -793,7 +897,7 @@ def _compare(args, case):
                                   business_outputs, comparisons)
                                  for item in group if item.get("node_id")), None)
     overview = [
-        f'Overall: {result["status"]} | Designer / Phase 1: {result["native_vs_phase_one"]} | '
+        f'Designer / Phase 1: {result["native_vs_phase_one"]} | '
         f'Phase 1 / Phase 2: {result["phase_one_vs_phase_two"]} | Standalone: {result["standalone_execution"]}',
         f'Designer / Phase 1: {len(mismatches)} anchor mismatches, {len(incomplete)} incomplete anchors, '
         f'{len(artifacts)} output differences.',
@@ -1086,12 +1190,14 @@ def _compare_target(args, case, manifest):
         if verbose:
             print(f"[compare] Recording Designer evidence in {native}...", file=sys.stderr, flush=True)
         record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path, skip_amp_probes=True)
+    args.stage = "Running Python and comparing final outputs"
     archive = bool(getattr(args, "archive", False))
     destination = case / "compare"
     if archive:
         destination = _archive_path(destination)
     with nullcontext() if archive else _refresh_directory(destination):
         result = verify_target_delivery(case, destination, manifest=manifest, timeout=timeout, verbose=verbose)
+        args.stage = "Writing comparison report"
         return _write_target_summary(args, case, destination, result, verbose=verbose)
 
 
@@ -1111,7 +1217,11 @@ def _target_blocker_notes(result):
 
 
 def _write_target_summary(args, case, destination, result, *, verbose):
-    display = [f"Designer / Target: {result['status']}", f"Designer outcome: {result['native_status']}"]
+    display = [f"Designer outcome: {result['native_status']}"] if verbose else []
+    for reason in result.get("reasons", ()):
+        display.extend(result.get("blocker_details", {}).get(reason) or [reason])
+    if result["status"] == "match":
+        display.append(f"Designer and Python (-O0, -O2) matched on {len(result['sinks'])} outputs.")
     for key, target in result["targets"].items():
         line = f"-O{key[1:]} execution: {target['status']}"
         if failure := target.get("failure"):
@@ -1119,12 +1229,15 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         elif target["status"] != "success":
             stderr_log = destination / key / "stderr.log"
             if stderr_log.is_file():
-                line += f" (see {stderr_log})"
-        display.append(line)
+                from .target_delivery import _stderr_tail
+
+                line += f" - {_stderr_tail(stderr_log, 1)} (see {stderr_log})"
+        if verbose or target["status"] != "success":
+            display.append(line)
+        if extra := target.get("unexpected_files"):
+            display.append(f"-O{key[1:]} unexpected outputs: {', '.join(extra)}")
     if result["status"] == "coarse_match":
         display.append("Coarse match. See the comparison report for the exact differing values.")
-    elif result["status"] != "match" and not verbose:
-        display.append("Tip: re-run with --verbose for step-by-step progress, file sizes, and error logs.")
     if args.node or args.anchor:
         display.append("This comparison covers attested final sink artifacts.")
     markdown = [
@@ -1160,10 +1273,15 @@ def _write_target_summary(args, case, destination, result, *, verbose):
             else:
                 previous.append((row["node_id"], payload))
         label = row["node_id"]
-        if row.get("render_filename"):
+        if row.get("render_filename") or row.get("multi_file_name"):
             filename = Path(o2.get("path") or o0.get("path") or row["native"]).name
             label = f"{label} ({_table_text(filename, code=True)})"
         markdown.append(f"| {label} | {o0.get('status', '—')} | {o2.get('status', '—')} | {o0_o2} | {_table_text(note)} |")
+        if filename := row.get("multi_file_name"):
+            note = f"{filename}: {note}"
+        if not diff_obj and (o0.get("reason") or o2.get("reason")):
+            if all(target["status"] == "success" for target in result["targets"].values()):
+                display.append(f"Tool {row['node_id']}: {note}")
         if shared:
             display.append(f"Tool {row['node_id']}: {note}")
             continue
@@ -1203,7 +1321,7 @@ def _write_target_summary(args, case, destination, result, *, verbose):
                             col_summaries.append(f"{col_entry['column']} ({col_entry['diff_rows']} rows)")
                     if col_summaries:
                         display.append("  Affected columns: " + "; ".join(col_summaries))
-                    for sample in diff_obj.get("samples", [])[:5]:
+                    for sample in diff_obj.get("samples", [])[:5] if verbose else ():
                         display.append(
                             f"  Row {sample.get('row')} [{sample.get('column')}] ({sample.get('category')}): "
                             f"Alteryx={sample.get('alteryx')} | Python={sample.get('python')}"
@@ -1253,7 +1371,11 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     ])
     summary = destination / "comparison-summary.md"
     summary.write_text("\n".join(markdown), encoding="utf-8")
+    if not verbose and len(display) > 8:
+        display = display[:8] + ["More issues in the comparison report."]
     display.append(f"Comparison report: {summary}")
+    if result["status"] == "match":
+        display.append("Next: demo deliver")
     write_json(case / "presentation-result.json", {"report": result["report"], "node": args.node})
     return {**result, "display": "\n".join(display)}, 0 if result["status"] == "match" else 1
 
@@ -1395,13 +1517,25 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
 
 
 def _deliver_target(args, result, directory, case):
-    lines = [f"Designer / Target: {result['status']}", f"Acceptance report: {result['report']}"]
+    verbose = bool(getattr(args, "verbose", False))
+    verified = result["status"] == "match"
+    if verified:
+        lines = ["Verified Python package and comparison files are available."]
+    else:
+        lines = ["Exact verification did not pass. Files are available for review only."]
+        lines.extend(_target_blocker_notes(result)[:3])
+        if result["status"] == "mismatch":
+            lines.append(f"See Step 3 differences in {directory / 'comparison-summary.md'}")
+    if verbose:
+        lines.append(f"Acceptance report: {result['report']}")
     previews = []
     replay_commands = {}
     for level, target in result["targets"].items():
         if package := target.get("package"):
-            lines.append(f"-O{level[1:]} package: {package}")
-            lines.append(f"-O{level[1:]} case configuration: {target['config']}")
+            if verbose or args.paths_only or level == "o2":
+                lines.append(f"-O{level[1:]} package: {package}")
+            if verbose:
+                lines.append(f"-O{level[1:]} case configuration: {target['config']}")
             command = [
                 "python -I -X utf8", _powershell_arg(package),
                 "--config", _powershell_arg(target["config"]),
@@ -1411,15 +1545,17 @@ def _deliver_target(args, result, directory, case):
             ]
             replay_cmd = " ".join(command)
             replay_commands[level] = replay_cmd
-            lines.append("Replay recorded case: " + replay_cmd)
+            if verbose:
+                lines.append("Replay recorded case: " + replay_cmd)
     for row in result["sinks"]:
         if args.node and row["node_id"] != args.node:
             continue
-        if native := row.get("native"):
+        if (verbose or args.node) and (native := row.get("native")):
             lines.append(f"Alteryx output {row['node_id']}: {native}")
         for level, target in row["targets"].items():
             if path := target.get("path"):
-                lines.append(f"-O{level[1:]} output {row['node_id']}: {path}")
+                if verbose or args.node:
+                    lines.append(f"-O{level[1:]} output {row['node_id']}: {path}")
                 if level == "o2" and Path(path).is_file():
                     previews.append(Path(path))
     delivery_summary = directory / "delivery-summary.md"
@@ -1431,7 +1567,7 @@ def _deliver_target(args, result, directory, case):
     if not args.paths_only and os.name == "nt":
         preview = next((path for path in previews if path.suffix.lower() in {".csv", ".tsv", ".txt", ".xlsx", ".xlsm"}), None)
         pipeline = directory / "o2" / "package" / "pipeline.py"
-        for path in (delivery_summary, pipeline, preview):
+        for path in (delivery_summary, pipeline if verified else None, preview if verified else None):
             if path and path.is_file():
                 try:
                     os.startfile(str(path))
@@ -1446,7 +1582,7 @@ def _deliver_target(args, result, directory, case):
 
 def _deliver(args, case):
     if not (case / "presentation-result.json").is_file():
-        raise ValueError("Run demo compare first.")
+        raise ValueError("No current comparison result. Run demo compare first.")
     selection = _read(case / "presentation-result.json")
     report_path = Path(selection["report"])
     result = _read(report_path)

@@ -53,7 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         exit_code = 2
     display = _format_inspect_summary if args.command == "inspect" and args.summary else None
     if args.command == "demo":
-        display = lambda result: result.get("display") or f'Demo error: {result["error"]["message"]}'
+        from alteryx2python.parity.presentation import format_result
+
+        def display(result):
+            return format_result(args, result, exit_code)
     if args.command == "onboard" and not args.json:
         display = _format_onboard_summary
     if args.command == "verify-fabric" and not args.json:
@@ -417,7 +420,7 @@ def _inspect_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 def _inspection_report(workflow: Any) -> dict[str, Any]:
     unsupported_nodes = _unsupported_nodes(workflow)
-    inputs, dynamic_inputs = _inspect_input_paths(workflow)
+    inputs, dynamic_inputs, dynamic_outputs = _inspect_file_paths(workflow)
     return {
         "command": "inspect",
         "status": "ok",
@@ -438,16 +441,18 @@ def _inspection_report(workflow: Any) -> dict[str, Any]:
         "configured_file_references": list(workflow.external_dependencies),
         "input_paths": inputs,
         "dynamic_inputs": dynamic_inputs,
+        "dynamic_outputs": dynamic_outputs,
         "unsupported_nodes": unsupported_nodes,
         "warnings": list(workflow.warnings),
     }
 
 
-def _inspect_input_paths(workflow):
+def _inspect_file_paths(workflow):
+    from alteryx2python.parity.local_adapters import dynamic_output_issue
     from alteryx2python.runtime.scheduling import container_guards, detour_exclusions
     from alteryx2python.runtime.variables import resolve_variable_tokens, workflow_variables
 
-    inputs, dynamic_inputs = [], []
+    inputs, dynamic_inputs, dynamic_outputs = [], [], []
     variables = workflow_variables(workflow)
     source = Path(workflow.source_file).absolute()
     nodes = {node.node_id: node for node in workflow.nodes}
@@ -457,6 +462,11 @@ def _inspect_input_paths(workflow):
         if node.node_id in skipped or (not is_app and None in container_guards(node, nodes, ())):
             continue
         config = node.config.get("normalized", {})
+        if node.tool_type == "DbFileOutput" and config.get("multi_file"):
+            dynamic_outputs.append({
+                "node_id": node.node_id, "field": config.get("multi_file_field"),
+                "mode": config.get("multi_file_type"), "capture_issue": dynamic_output_issue(config),
+            })
         if node.tool_type == "DynamicInput":
             dynamic_inputs.append({
                 "node_id": node.node_id,
@@ -479,7 +489,7 @@ def _inspect_input_paths(workflow):
                     filename = os.path.abspath(source.parent / filename)
             entry["source"] = filename + separator + selector
         inputs.append(entry)
-    return inputs, dynamic_inputs
+    return inputs, dynamic_inputs, dynamic_outputs
 
 
 def _pick_inspection_workflow() -> Path | None:
@@ -568,6 +578,7 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
         "external_dependencies": inspection["external_dependencies"],
         "input_paths": inspection["input_paths"],
         "dynamic_inputs": inspection["dynamic_inputs"],
+        "dynamic_outputs": inspection["dynamic_outputs"],
         "warnings": inspection["warnings"],
         "analysis_mode": perspective,
         "blockers": blockers,

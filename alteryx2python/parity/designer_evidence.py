@@ -10,6 +10,7 @@ from alteryx2python.runtime.scheduling import container_members, detour_exclusio
 
 from .amp_export import _is_amp
 from .runner import (
+    workbook_folders,
     file_artifacts, file_hash, instrumented_path, native_render_artifacts, native_sink_artifacts,
     native_sink_content_artifacts, read_native_probe, verify_sink_artifacts, write_json,
 )
@@ -31,7 +32,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     instrumented = instrumented_path(directory, manifest)
     if not receipt.get("workflow") or Path(receipt["workflow"]).resolve() != instrumented.resolve():
         raise ValueError("Designer run receipt belongs to another workflow")
-    status = _outcome(instrumented, manifest, receipt)
+    status = designer_outcome(instrumented, manifest, receipt)
     if status == "blocked":
         evidence = {
             "method": "designer_automation", "status": status, "designer_status": receipt["status"],
@@ -76,7 +77,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     if "render_artifacts" in previous and previous["render_artifacts"] != renders:
         raise ValueError("Native delivery artifacts changed after Designer evidence was recorded")
     emitted.update(sinks)
-    emitted.update(node for node, folder in manifest.get("render_folders", {}).items() if renders[folder])
+    emitted.update(node for node, folder in workbook_folders(manifest).items() if renders[folder])
     skipped, containers = _skips(manifest, snapshots, expected, emitted, status)
     outcomes = {}
     for node in manifest["nodes"]:
@@ -87,7 +88,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
             outcomes[node_id] = ("success" if all((node_id, anchor) in snapshots for anchor in expected[node_id])
                                  else "unknown")
         else:
-            artifact_node = node_id in manifest.get("sink_files", {}) or node_id in manifest.get("render_folders", {})
+            artifact_node = node_id in manifest.get("sink_files", {}) or node_id in workbook_folders(manifest)
             outcomes[node_id] = "success" if node_id in emitted or (status == "success" and not artifact_node) else "unknown"
     evidence = {
         "method": "designer_automation", "status": status, "designer_status": receipt["status"],
@@ -97,7 +98,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         **({"designer_receipt_sha256": receipt_hash} if receipt_hash else {}),
         **({"sink_artifacts": sinks} if manifest.get("sink_files") else {}),
         **({"sink_content_artifacts": sink_contents} if sink_contents else {}),
-        **({"render_artifacts": renders} if manifest.get("render_folders") else {}),
+        **({"render_artifacts": renders} if workbook_folders(manifest) else {}),
         **({"event_artifacts": file_artifacts(directory / "native-events")} if manifest.get("event_commands_sha256") else {}),
         **({"command_artifacts": file_artifacts(directory / "commands")} if manifest.get("command_bindings") else {}),
     }
@@ -105,16 +106,18 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     return evidence
 
 
-def _outcome(instrumented, manifest, receipt):
+def designer_outcome(instrumented, manifest, receipt):
     native_status = receipt["status"]
     if native_status == "blocked":
         return "blocked"
+    if native_status == "output_timeout":
+        return "incomplete"
     if instrumented.suffix.lower() != ".yxwz":
         return "success" if native_status == "outputs_ready" else "incomplete"
     answers = manifest.get("answers") or {}
     if answers and (not receipt.get("finish_clicked") or not _answers_match(answers, receipt)):
         return "incomplete"
-    if native_status in {"outputs_ready", "app_failed", "output_timeout"}:
+    if native_status in {"outputs_ready", "app_failed"}:
         outcome = receipt.get("app_outcome")
         if outcome in {"success", "failed"}:
             return outcome

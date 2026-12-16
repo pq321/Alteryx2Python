@@ -104,6 +104,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                 self.scope = scope
                 self.records: list[dict] = []
                 self._step_counter = 0
+                self.output_groups = {}
                 self._started_perf = time.perf_counter()
                 norm_level = str(level or "INFO").strip().upper()
                 self.enabled = bool(enabled) and norm_level != "OFF"
@@ -185,7 +186,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                 key: str,
                 tool_label: str,
                 df: pd.DataFrame,
-                path: Path | str | None,
+                path: Path | str | dict[Path, str | None] | None,
                 duration_ms: float,
                 *,
                 matched: int = 1,
@@ -193,7 +194,12 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
             ) -> None:
                 self._step_counter += 1
                 shape = _frame_shape(df)
+                if isinstance(path, dict):
+                    self.output_groups[key] = {file.name: group for file, group in path.items()}
+                    path = next(iter(path)) if len(path) == 1 else None
                 artifact_name = Path(path).name if path else key
+                if kind == "output" and path:
+                    self.output_groups.setdefault(key, {}).setdefault(artifact_name, None)
                 direction = "<-" if kind in {"input", "reference"} else "->"
                 col_preview = shape["columns"][:6]
                 col_str = "[" + ", ".join(col_preview) + (", ..." if len(shape["columns"]) > 6 else "") + "]"
@@ -364,7 +370,10 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                     "status": "completed",
                     "steps_executed": self._step_counter,
                     "outputs": out_names,
-                    "output_groups": {key: value for key, value in (outputs or {}).items() if isinstance(value, dict)},
+                    "output_groups": {
+                        **self.output_groups,
+                        **{key: value for key, value in (outputs or {}).items() if isinstance(value, dict)},
+                    },
                     "duration_ms": round(total_ms, 2),
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
