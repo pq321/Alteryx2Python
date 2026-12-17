@@ -416,7 +416,7 @@ def test_compiled_union_values_and_schema(tmp_path, level, mode):
     union = builder._node("Union", f"<Mode>{mode}</Mode><ByName_ErrorMode>Ignore</ByName_ErrorMode>", (200, 0))
     builder.connect(a, union)
     builder.connect(b, union)
-    actual = _compiled_result(tmp_path, builder, {f"input_{a}": left, f"input_{b}": right}, level)
+    actual = _compiled_result(tmp_path, builder, {"left": left, "right": right}, level)
     expected = union_tool({"Input": left, "Input_2": right},
                           {"mode": mode, "by_name_error_mode": "Ignore"}, WorkflowContext())["Output"]
     pd.testing.assert_frame_equal(actual, expected, check_exact=True)
@@ -434,7 +434,7 @@ def test_compiled_autofield_and_select(tmp_path, level):
                                 field_types={"flag": ("Bool", 1), "day": ("Date", 10)})
     builder.connect(source, auto)
     builder.connect(auto, select)
-    actual = _compiled_result(tmp_path, builder, {f"input_{source}": frame}, level)
+    actual = _compiled_result(tmp_path, builder, {"source": frame}, level)
     auto_config = {"fields": ["units"]}
     select_config = {"select_fields": [{"source": name, "dtype": {"flag": "Bool", "day": "Date"}.get(name)}
                                        for name in frame]}
@@ -456,7 +456,7 @@ def test_compiled_modern_select_uses_native_text_and_preserves_legacy_overflow(t
     source = _add_compiler_input(builder, "source", (0, 0))
     select = builder.add_select([(name, "True") for name in frame], False, field_types=types)
     builder.connect(source, select)
-    actual = _compiled_result(tmp_path, builder, {f"input_{source}": frame}, level, semantics="modern")
+    actual = _compiled_result(tmp_path, builder, {"source": frame}, level, semantics="modern")
     config = {"select_fields": [{"source": name, "dtype": kind, "size": size}
                                 for name, (kind, size) in types.items()]}
     context = WorkflowContext(runtime_config={"semantics": "modern"})

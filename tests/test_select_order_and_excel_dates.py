@@ -48,8 +48,10 @@ def _select_output(builder, sink, tmp_path, level, monkeypatch):
         return run_workflow_graph(workflow, WorkflowContext()).node_results[str(sink)].outputs["Output"]
     source = workflow.nodes[0].node_id
     inputs = run_workflow_graph(workflow, WorkflowContext(), target_node_ids={source}).node_results
-    return _compile(workflow, tmp_path, level, monkeypatch).transform(
-        {}, references={f"reference_{source}": inputs[source].outputs["Output"]},
+    package = _compile(workflow, tmp_path, level, monkeypatch)
+    key, = import_module(f"{package.__name__}.io_utils").load_config()["references"]
+    return package.transform(
+        {}, references={key: inputs[source].outputs["Output"]},
     )
 
 

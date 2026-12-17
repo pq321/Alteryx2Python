@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import textwrap
 
+from alteryx2python.generator.adapter_templates import mounted_adapters
 from alteryx2python.generator.config_extractor import ConfigSpec
 
 
-def _scoped_dispatch(native_email: bool) -> str:
+def _scoped_dispatch(native_email: bool, mounted: bool) -> str:
     scope_setup = textwrap.dedent("""
         def scoped_config(section, key, binding):
             entry = dict(config[section][key])
             if entry.pop("action_file_format", None) is not None:
-                if __package__:
-                    from .io_utils import apply_table_binding
-                else:
-                    from io_utils import apply_table_binding
+                from .io_utils import apply_table_binding
 
                 fallback = entry["path"]
                 if selector := entry.pop("action_selector", None):
@@ -49,12 +47,7 @@ def _scoped_dispatch(native_email: bool) -> str:
             active = scoped_config(section, key, binding)
             if isinstance(adapter, LocalFilesystemAdapter):
                 return adapter, {"config_override": active}
-            if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):
-                from copy import copy
-
-                view = copy(adapter)
-                view.config = active
-                return view, {}
+            __MOUNTED_BINDING__
             if hasattr(adapter, "with_bindings"):
                 return adapter.with_bindings(active), {}
             # Custom adapters that own their own data locations still receive
@@ -117,6 +110,15 @@ def _scoped_dispatch(native_email: bool) -> str:
     if native_email:
         scope_setup += "\n" + textwrap.indent(email, "    ")
     scope_setup += "\n" + write_body
+    mounted_binding = textwrap.dedent("""
+        if isinstance(adapter, _MountedFilesystemAdapter):
+            from copy import copy
+
+            view = copy(adapter)
+            view.config = active
+            return view, {}
+    """).strip() if mounted else ""
+    scope_setup = scope_setup.replace("    __MOUNTED_BINDING__\n", textwrap.indent(mounted_binding, "    ") + "\n")
     return textwrap.indent(scope_setup, "    ")
 
 
@@ -127,6 +129,8 @@ def render_runner_py(
     *,
     debug_trace: bool = False,
     uses_scope: bool = False,
+    business: bool = False,
+    target: str = "local",
 ) -> str:
     imports = (
         ["from functools import partial"] if spec.operations or "file_exists" in operation_helpers else []
@@ -138,13 +142,14 @@ def render_runner_py(
     native_email = any(entry.get("format", "").startswith("email_") for entry in spec.outputs.values())
     if native_email:
         io_helpers = [*io_helpers, "queue_email_delivery", "flush_email_deliveries"]
-    pipeline_imports = "_BindingScope, _transform" if uses_scope else "_transform"
+    mounted = mounted_adapters(target)
     relative = [
-        "from .audit_utils import create_audit_logger",
-        f"from .pipeline import {pipeline_imports}",
+        "from .audit_utils import create_audit_logger" + (", SOURCE_LABELS" if business else ""),
+        "from .pipeline import _transform",
+        *(["from .bindings import _BindingScope"] if uses_scope else []),
         "from .adapters.base import IOAdapter, RuntimeConfig",
-        "from .adapters.databricks import DatabricksAdapter",
-        "from .adapters.fabric_onelake import FabricOneLakeAdapter",
+        *(["from .adapters._mounted import _MountedFilesystemAdapter"] if mounted else []),
+        *(f"from .adapters.{module} import {name}" for module, name in mounted.items()),
         "from .adapters.local_fs import LocalFilesystemAdapter",
     ]
     if io_helpers:
@@ -159,8 +164,7 @@ def render_runner_py(
         relative.append("from ._yxdb_amp import read_amp_yxdb_if_present")
     if operation_helpers:
         relative.append(f"from .helpers import {', '.join(dict.fromkeys(operation_helpers.values()))}")
-    imports.extend(["if __package__:", *[f"    {line}" for line in relative], "else:"])
-    imports.extend(f"    {line.replace('from .', 'from ', 1)}" for line in relative)
+    imports.extend(relative)
 
     blocks = ["\n".join(imports)]
     if "directory" in operation_helpers:
@@ -303,7 +307,6 @@ def render_runner_py(
         '    runtime.setdefault("original_input_dir", config.get("workflow_base"))',
         '    config = {**config, "runtime": runtime}',
         '    parameters = config.get("parameters", {})',
-        "    audit = create_audit_logger(config)",
         "    written_outputs = {}",
         "    operations = {}",
     ]
@@ -345,30 +348,35 @@ def render_runner_py(
             "    if adapter is None:",
             '        profile = config.get("profile", {})',
             '        adapter_kind = profile.get("adapter", "local_fs")',
-            '        if adapter_kind == "fabric_onelake":',
-            "            adapter = FabricOneLakeAdapter(",
+        ]
+    )
+    branch = "if"
+    for module, name in mounted.items():
+        lines += [
+            f'        {branch} adapter_kind == "{module}":',
+            f"            adapter = {name}(",
             f"                config=config, read_local=read_table, write_local={writer}, operations=operations,",
             '                **profile.get("options", {}),',
             "            )",
-            '        elif adapter_kind == "databricks":',
-            "            adapter = DatabricksAdapter(",
-            f"                config=config, read_local=read_table, write_local={writer}, operations=operations,",
-            '                **profile.get("options", {}),',
-            "            )",
-            '        elif adapter_kind != "local_fs":',
-            '            raise ValueError(f"Unknown I/O adapter profile: {adapter_kind}")',
-            "    elif isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):",
+        ]
+        branch = "elif"
+    lines += [
+        f'        {branch} adapter_kind != "local_fs":',
+        '            raise ValueError(f"Unavailable I/O adapter profile: {adapter_kind}")',
+    ]
+    if mounted:
+        lines += [
+            "    elif isinstance(adapter, _MountedFilesystemAdapter):",
             "        from copy import copy",
             "",
             "        adapter = copy(adapter)",
             '        adapter.config = {**adapter.config, "runtime": {**adapter.config.get("runtime", {}),',
             '                          **tracking, "return_frames": runtime.get("return_frames")}}',
-            "    if isinstance(adapter, (FabricOneLakeAdapter, DatabricksAdapter)):",
+            "    if isinstance(adapter, _MountedFilesystemAdapter):",
             '        runtime = {**runtime, "input_dir": adapter.input_dir, "output_dir": adapter.output_dir,',
             '                   "fallback_to_input_dir": True,',
             '                   "input_map": config.get("profile", {}).get("input_map", {})}',
         ]
-    )
     if spec.operations:
         lines.extend(["", '    input_dir = Path(runtime.get("input_dir", "."))'])
         for key in spec.operations:
@@ -392,7 +400,7 @@ def render_runner_py(
             f"        adapter = LocalFilesystemAdapter(read_table, {writer}, operations)",
         ]
     )
-    if sink:
+    if sink and not uses_scope:
         lines.extend(["", "    def write_adapter_result(frame, key, label):"])
         if native_email:
             lines.extend(
@@ -425,14 +433,20 @@ def render_runner_py(
     else:
         lines.append("    bound_operations = operations")
     if uses_scope:
-        lines.extend(["", _scoped_dispatch(native_email)])
+        sink = ""
+        lines.extend(["", _scoped_dispatch(native_email, bool(mounted))])
+    reader = "adapter.read_table"
+    if business:
+        reader = "read_source"
+        lines += ["", "    def read_source(section, key):", "        return adapter.read_table(section, key, SOURCE_LABELS[section][key])"]
     scope_arg = ", macro_scope=macro_scope" if uses_scope else ""
     lines.extend(
         [
             "",
-            "    audit.start_pipeline(parameters=parameters)",
+            "    audit = create_audit_logger(config)",
             "    try:",
-            f"        result = _transform(adapter.read_table, parameters, bound_operations{scope_arg}, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
+            "        audit.start_pipeline(parameters=parameters)",
+            f"        result = _transform({reader}, parameters, bound_operations{scope_arg}, run_stage=audit.run_stage, audit=audit{sink}{trace_call})",
             *(["        flush_email_deliveries(email_queue)"] if native_email else []),
             "    except Exception as exc:",
             "        audit.fail_pipeline(exc)",

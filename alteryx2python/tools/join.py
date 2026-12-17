@@ -66,7 +66,8 @@ def _selected_output(joined, select_fields, left_columns, right_columns, order_c
     return output
 
 
-def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_position):
+def join_records(left, right, left_keys, right_keys, by_position):
+    """Return matched and unmatched records in workflow order, before column selection."""
     if not by_position and (not left_keys or len(left_keys) != len(right_keys)):
         raise ValueError("Join requires equally many Left and Right fields")
     ensure_fields_exist(left, left_keys)
@@ -102,13 +103,16 @@ def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_po
     ]
     if schema:
         joined.attrs["alteryx_schema"] = schema
-    if fields:
-        output = _selected_output(joined, fields, left.columns, right.columns, order_changed)
-    else:
-        output = joined
-    return (output.reset_index(drop=True),
+    return (joined,
             left.iloc[[idx for idx in range(len(left)) if idx not in left_matched]].reset_index(drop=True),
             right.iloc[[idx for idx in range(len(right)) if idx not in right_matched]].reset_index(drop=True))
+
+
+def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_position):
+    joined, left_only, right_only = join_records(left, right, left_keys, right_keys, by_position)
+    if fields:
+        joined = _selected_output(joined, fields, left.columns, right.columns, order_changed)
+    return joined.reset_index(drop=True), left_only, right_only
 
 
 def join_tool(

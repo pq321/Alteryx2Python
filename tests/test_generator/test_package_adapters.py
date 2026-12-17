@@ -1,6 +1,5 @@
 """Exercise the generated adapter boundary without importing the compiler at runtime."""
 
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -22,13 +21,14 @@ def test_generated_adapters_and_source_mapping(tmp_path: Path, level: int):
     builder.connect(formula, sink)
     workflow = tmp_path / "list.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
-    artifact = ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=level)
+    artifact = ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=level, target="portable")
     artifact.write(tmp_path / "generated")
     entry = next(item for item in artifact.manifest["nodes"] if item["node_id"] == str(formula))
     assert entry["file"] == "transforms.py"
     assert artifact.files[entry["file"]].splitlines()[entry["line"] - 1].startswith(f"def {entry['function']}(")
     assert "result.csv" not in artifact.files["transforms.py"]
-    assert json.loads(artifact.files["config.yaml"])["profile"]["adapter"] == "local_fs"
+    assert "config.yaml" not in artifact.files
+    assert artifact.manifest["target"] == "portable"
 
     worker = f"""
 import sys
@@ -36,7 +36,7 @@ from pathlib import Path
 import pandas as pd
 sys.path.insert(0, str(Path.cwd()))
 from generated.io_utils import load_config
-from generated.pipeline import run_pipeline
+from generated import run_pipeline
 
 class MemoryAdapter:
     def read_table(self, section, key, label):
@@ -51,7 +51,7 @@ traces = []
 config = load_config()
 config["profile"] = {{"adapter": "local_fs"}}
 results = run_pipeline(config, adapter=MemoryAdapter(){', trace_hook=lambda node, anchor, frame: traces.append((node, anchor))' if level == 0 else ''})
-assert list(results["outputs"].values()) == ["memory/output_{sink}"]
+assert list(results["outputs"].values()) == ["memory/result"]
 assert traces == {[(str(source), "Output"), (str(formula), "Output")] if level == 0 else []!r}
 assert not any(name.startswith("alteryx2python") for name in sys.modules)
 config["profile"] = {{

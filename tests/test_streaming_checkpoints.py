@@ -35,6 +35,29 @@ def _archive(path):
         archive.writestr(path.with_suffix(".yxmd").name, _workflow())
 
 
+def test_batch_resume_rejects_changed_package_settings(tmp_path, monkeypatch):
+    source, output = tmp_path / "sample.yxmd", tmp_path / "converted"
+    source.write_text(_workflow(), encoding="utf-8")
+    options = {"target": "databricks", "jobs": 1}
+    batch.batch_convert([source], output, **options)
+    manifest, = (output / "packages").rglob("manifest.json")
+    assert _json(manifest)["target"] == "databricks"
+    assert (manifest.parent / "adapters/databricks.py").exists()
+    assert not (manifest.parent / "adapters/fabric_onelake.py").exists()
+    batch.batch_convert([source], output, resume=True, **options)
+    before = _checkpoint(output)
+    for change in ({"target": "fabric"}, {"semantics": "modern"}, {"optimization_level": "0"},
+                   {"delivery_profile": "local"}):
+        with pytest.raises(ValueError, match="settings changed"):
+            batch.batch_convert([source], output, resume=True, **{**options, **change})
+    monkeypatch.setattr(batch, "PACKAGE_TEMPLATE_VERSION", "new-template")
+    with pytest.raises(ValueError, match="settings changed"):
+        batch.batch_convert([source], output, resume=True, **options)
+    assert _checkpoint(output) == before
+    with pytest.raises(ValueError, match="target"):
+        batch.batch_convert([source], output, resume=True, platform="fabric", **options)
+
+
 def test_scan_refreshes_while_earlier_archive_is_still_running(tmp_path, monkeypatch):
     slow = tmp_path / "a-slow.yxzp"
     fast = tmp_path / "z-fast.yxmd"

@@ -28,7 +28,8 @@ from .diagnostics import (
 from .generator.macro_sources import (
     collect_macro_sources, explicit_macro_roots, local_macro_sources, package_macro_roots, portfolio_macro_roots,
 )
-from .generator.package_compiler import ModularPackageGenerator
+from .generator.business_layout import TARGETS
+from .generator.package_compiler import ModularPackageGenerator, PACKAGE_TEMPLATE_VERSION
 from .ir.validators import validate_workflow_ir
 from .parser.xml_parser import XmlWorkflowParser
 from .portfolio import (
@@ -142,6 +143,7 @@ def _compile_one(
     macro_roots: tuple[Path, ...],
     levels: tuple[int, ...],
     semantics: str,
+    target: str,
     delivery_profile: str | None,
     write_package,
     cached: bool = False,
@@ -150,6 +152,7 @@ def _compile_one(
     entry: dict[str, Any] = {
         "source": str(source),
         "members": list(members),
+        "target": target,
         **workflow_identity(source, members, workflow_path if cached else None),
         "status": "blocked",
         "semantics": semantics,
@@ -190,7 +193,7 @@ def _compile_one(
                     workflow,
                     optimization_level=level,
                     delivery_profile=delivery_profile,
-                    semantics=semantics,
+                    semantics=semantics, target=target,
                 )
                 target_dir = destination / f"o{level}" if len(levels) > 1 else destination
                 stage = "emit"
@@ -278,6 +281,7 @@ def batch_convert(
     *,
     optimization_level: str = "2",
     semantics: str = "strict",
+    target: str | None = None,
     delivery_profile: str | None = None,
     macro_roots: tuple[Path, ...] = (),
     jobs: int = 4,
@@ -292,6 +296,9 @@ def batch_convert(
 
         if platform not in PLATFORMS:
             raise ValueError("platform must be 'fabric' or 'databricks'")
+    target = target or platform or "local"
+    if target not in TARGETS or (platform and target not in ("portable", platform)):
+        raise ValueError("Package target must include the requested deployment platform")
     if optimization_level == "both":
         levels = (0, 2)
     elif optimization_level in {"0", "2"}:
@@ -312,6 +319,16 @@ def batch_convert(
     packages_root = output_dir / "packages"
     packages_root.mkdir(exist_ok=True)
     pending_root = output_dir / ".pending-packages"
+    if resume and checkpoint.records:
+        try:
+            previous = json.loads((output_dir / "batch-report.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError("Cannot verify batch compiler settings. Use a fresh output directory.") from error
+        if not isinstance(previous, dict) or any(previous.get(key) != value for key, value in {
+            "target": target, "template_version": PACKAGE_TEMPLATE_VERSION, "semantics": semantics,
+            "optimization_levels": list(levels), "delivery_profile": delivery_profile,
+        }.items()):
+            raise ValueError("Batch compiler settings changed. Use a fresh output directory.")
     if resume:
         _recover_publications(pending_root, packages_root, checkpoint.records)
 
@@ -334,6 +351,7 @@ def batch_convert(
         blocked = len(results) - converted
         return {
             "command": "batch-convert",
+            "target": target, "template_version": PACKAGE_TEMPLATE_VERSION,
             "status": "completed_with_blockers" if status == "completed" and blocked else status,
             "output_dir": str(output_dir),
             "semantics": semantics,
@@ -436,7 +454,7 @@ def batch_convert(
                     for path, members, destination, roots in sorted(tasks, key=lambda task: len(task[2].parts)):
                         records.append(_compile_one(
                             path, source=source, members=members, destination=destination, macro_roots=roots,
-                            levels=levels, semantics=semantics, delivery_profile=delivery_profile,
+                            levels=levels, semantics=semantics, target=target, delivery_profile=delivery_profile,
                             write_package=write_package, **({'cached': True} if cached else {}),
                         ))
 

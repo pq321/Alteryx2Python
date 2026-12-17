@@ -1,6 +1,7 @@
 """Web editor backend: graph compilation and standalone codegen equivalence."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,35 @@ from backend import compile_workflow  # noqa: E402
 from workflow_documents import import_workflow  # noqa: E402
 from alteryx2python.parser.xml_parser import XmlWorkflowParser  # noqa: E402
 from alteryx2python.equivalence import find_output_node, run_python_workflow  # noqa: E402
+
+
+def test_package_contents_are_independent_of_single_file_preview(tmp_path, monkeypatch):
+    import backend
+
+    def preview_blocked(*args, **kwargs):
+        raise backend.UnsupportedLowering("preview only")
+
+    monkeypatch.setattr(backend.ReadablePythonGenerator, "generate", preview_blocked)
+    graph = {**_demo_graph("sales.csv"), "packageTarget": "fabric"}
+    result = compile_workflow(graph, tmp_path)
+    assert result["phase2Status"] == "blocked"
+    assert result["blockers"][0]["message"] == "preview only"
+    assert result["packageStatus"] == "compiled"
+    package = result["package"]
+    assert json.loads(package["manifest.json"]) == result["packageManifest"]
+    assert result["packageManifest"]["target"] == "fabric"
+    assert "adapters/fabric_onelake.py" in package and "adapters/databricks.py" not in package
+    assert {"workflow.ir.json", "audit.json", "reports/maintainability.json", "README.md", "requirements.txt"} <= package.keys()
+    assert package["pipeline.py"] == result["pipelinePython"]
+    assert package["config.toml"] == result["configToml"]
+
+
+def test_package_blocker_keeps_the_successful_preview(tmp_path):
+    graph = {**_demo_graph("sales.csv"), "packageTarget": "unknown"}
+    result = compile_workflow(graph, tmp_path)
+    assert result["phase2Status"] == "compiled" and result["python"]
+    assert result["packageStatus"] == "blocked" and "package" not in result
+    assert "Unknown package target" in result["packageBlockers"][0]["message"]
 
 
 def _demo_graph(output_file: str) -> dict:

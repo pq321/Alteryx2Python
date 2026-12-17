@@ -4,6 +4,7 @@ from email import policy
 from email.parser import BytesParser
 import importlib
 import json
+import tomllib
 import time
 
 import pandas as pd
@@ -272,14 +273,12 @@ def test_delays_are_counted_once_and_use_original_ancestors():
 ])
 def test_onboarding_defaults_only_recognized_delays(tmp_path, monkeypatch, platform, seconds, configured_skip):
     workflow, _, _ = _delay_workflow(tmp_path, seconds)
-    package, _ = _compile(workflow, tmp_path)
-    config_path = package / "config.yaml"
-    original = json.loads(config_path.read_bytes())
+    package, _ = _compile(workflow, tmp_path, target=platform)
+    config_path = package / "config.toml"
+    original = tomllib.loads(config_path.read_text(encoding="utf-8"))
     if configured_skip is not None:
         original["runtime"] = {"skip_delay_commands": configured_skip}
-        config_path.write_text(json.dumps(original), encoding="utf-8")
-        toml = package / "config.toml"
-        with toml.open("a", encoding="utf-8") as stream:
+        with config_path.open("a", encoding="utf-8") as stream:
             stream.write(f"\n[runtime]\nskip_delay_commands = {json.dumps(configured_skip)}\n")
 
     deployment = tmp_path / "deployment"
@@ -290,7 +289,7 @@ def test_onboarding_defaults_only_recognized_delays(tmp_path, monkeypatch, platf
     bundle = deployment / report["package"]
     config = json.loads((deployment / report["config"]).read_bytes())
     assert json.loads((bundle / f"config.{platform}.yaml").read_bytes()) == config
-    assert json.loads(config_path.read_bytes()) == original
+    assert tomllib.loads(config_path.read_text(encoding="utf-8")) == original
     checklist = (deployment / report["required_inputs_doc"]).read_text(encoding="utf-8")
     if seconds is None:
         assert "runtime" not in config

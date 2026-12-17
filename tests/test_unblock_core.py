@@ -89,7 +89,7 @@ def test_external_paths_are_preserved_offline_and_can_be_redirected(tmp_path, mo
     io = importlib.import_module(f"{package.__name__}.io_utils")
     assert io.resolve_input_path({}, next(iter(entries.values()))) == Path(paths[0])
     config = io.load_config(input_dir=tmp_path)
-    assert io.resolve_input_path(config, config["inputs"]["input_1"]) == tmp_path / "book.xlsx"
+    assert io.resolve_input_path(config, config["inputs"][artifact.config_spec.input_key_by_node[str(sources[0])]]) == tmp_path / "book.xlsx"
 
 
 def test_blank_file_browse_binds_saved_workbook_without_probing(tmp_path, monkeypatch):
@@ -119,7 +119,7 @@ def test_blank_file_browse_binds_saved_workbook_without_probing(tmp_path, monkey
     artifact = ModularPackageGenerator().generate(workflow)
     config = tomllib.loads(artifact.files["config.toml"])
     assert config["parameters"]["workbook"] == ""
-    entry = config["inputs"][f"input_{source}"]
+    entry = config["inputs"]["workbook"]
     assert entry["path"] == path
     assert entry["parameter"] == "workbook"
     assert entry["sheet_name"] == "Sheet1"
@@ -180,9 +180,9 @@ def test_crew_barriers_route_copies_and_order_downstream_chains(tmp_path, monkey
     assert runtime.execution_order.index(str(earlier)) < runtime.execution_order.index(str(later))
     artifact = ModularPackageGenerator().generate(workflow)
     package = _package(artifact, tmp_path, monkeypatch, f"crew_barrier_{two_inputs}")
-    references = {"reference_1": pd.DataFrame({"x": [1]})}
+    references = {"lookup_x": pd.DataFrame({"x": [1]})}
     if two_inputs:
-        references["reference_2"] = pd.DataFrame({"x": [2]})
+        references["lookup_x_2"] = pd.DataFrame({"x": [2]})
     result = package.transform({}, references=references)
     assert [frame["x"].tolist() for frame in result.values()] == [[11], [2 if two_inputs else 1]]
 
@@ -201,7 +201,7 @@ def test_crew_wait_and_ensure_fields_lower_without_macro_sources(tmp_path, monke
     package = _package(artifact, tmp_path, monkeypatch, "crew_fields_pkg")
     waits = []
     monkeypatch.setattr(time, "sleep", waits.append)
-    result = package.transform({}, references={"reference_1": pd.DataFrame({"x": [1, 2]})})
+    result = package.transform({}, references={"lookup_x": pd.DataFrame({"x": [1, 2]})})
     assert result.to_dict("list") == {"x": [1, 2], "missing": [None, None], "other": [None, None]}
     assert waits == [2, 2]
 
@@ -287,7 +287,7 @@ def test_frequency_table_data_anchor_and_python_debug(tmp_path, monkeypatch, cap
     artifact = ModularPackageGenerator().generate(workflow)
     package = _package(artifact, tmp_path, monkeypatch, "frequency_debug_pkg")
     with caplog.at_level(logging.DEBUG, logger="workflow.python"):
-        result = package.transform({}, references={"reference_1": pd.DataFrame({"x": ["a", "a", "b"]})})
+        result = package.transform({}, references={"lookup_x": pd.DataFrame({"x": ["a", "a", "b"]})})
     assert result.to_dict("list") == {"x": ["a", "b"], "Count": [2, 1]}
     assert "counting" in caplog.messages
 
@@ -308,4 +308,4 @@ def test_control_container_log_precedes_guarded_consumer(tmp_path, monkeypatch):
     workflow.nodes.sort(key=lambda node: node.node_id != str(sink))
     artifact = ModularPackageGenerator().generate(workflow)
     package = _package(artifact, tmp_path, monkeypatch, "control_log_pkg")
-    assert package.transform({}, references={"reference_1": pd.DataFrame({"x": [1]})})["x"].tolist() == [1]
+    assert package.transform({}, references={"lookup_x": pd.DataFrame({"x": [1]})})["x"].tolist() == [1]

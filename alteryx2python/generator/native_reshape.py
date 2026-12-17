@@ -4,10 +4,24 @@ from pprint import pformat
 from alteryx2python.generator.source_linker import UnsupportedLowering
 
 
+def column_selection(frame, selections, *, keys=(), result="fields"):
+    """Emit only exceptions to the unknown-column rule, in source column order."""
+    keep = bool(selections.get("*Unknown", False))
+    exceptions = [name for name, selected in selections.items() if bool(selected) != keep and name not in keys]
+    if keep:
+        exceptions = list(dict.fromkeys([*keys, *exceptions]))
+    if not exceptions:
+        return [f"{result} = list({frame}.columns)" if keep else f"{result} = []"]
+    names = "excluded" if keep else "included"
+    membership = "not in" if keep else "in"
+    return [f"{names} = {pformat(tuple(exceptions), width=86)}",
+            f"{result} = [name for name in {frame} if name {membership} {names}]"]
+
+
 def lower_reshape(compiler, kind, config, frame):
     if kind == 'Transpose':
         from alteryx2python.comparison.schema_diff import ensure_fields_exist
-        from alteryx2python.tools.transpose import transpose_fields, transpose_frame
+        from alteryx2python.tools.transpose import transpose_frame
 
         keys = config.get('key_fields', [])
         configured = config.get('data_fields', [])
@@ -15,11 +29,10 @@ def lower_reshape(compiler, kind, config, frame):
         required = keys if str(config.get('error_warn', '')).lower() in {'warn', 'ignore'} else [*keys, *fields]
         validate = compiler.linker.function(ensure_fields_exist)
         lines = [f'{validate}({frame}, {pformat(required, width=75)})'] if required else []
-        select_fields = compiler.linker.function(transpose_fields)
         function = compiler.linker.function(transpose_frame)
-        lines += [f'selections = {pformat(configured, width=75, sort_dicts=False)}',
-                  f'data_fields = {select_fields}({frame}.columns, {keys!r}, selections)',
-                  f'return {function}({frame}, {keys!r}, data_fields)']
+        selections = {field["field"]: field.get("selected", False) for field in configured}
+        lines += column_selection(frame, selections, keys=keys, result="data_fields")
+        lines.append(f'return {function}({frame}, {keys!r}, data_fields)')
         return lines
     if kind == 'AutoField':
         from alteryx2python.tools.autofield import _auto_convert

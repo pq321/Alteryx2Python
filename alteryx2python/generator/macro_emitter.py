@@ -34,7 +34,7 @@ def _macro_scope_setup(spec, config):
         ]
     return [
         "    if _macro_scope is None:",
-        "        from ..pipeline import _BindingScope",
+        "        from ..bindings import _BindingScope",
         "        _macro_scope = _BindingScope(None, None, {})",
     ]
 
@@ -68,23 +68,19 @@ def _append_macro_bindings(opt, config, macro_configs):
     from alteryx2python.runtime.scheduling import normalize_static_file_path, scheduling_dependencies
 
     reads, writes, predecessors = [], [], {}
+    labels = {"inputs": {}, "outputs": {}}
 
-    def visit(workflow, local, path):
+    def visit(workflow, local, path, scope):
         by_id = {node.node_id: node for node in workflow.nodes}
         for before, after in scheduling_dependencies(workflow.nodes, workflow.edges):
             predecessors.setdefault((*path, after), set()).add((*path, before))
-        sources = {key: f"input_{node_id}" for node_id, key in local.input_key_by_node.items()}
-        sinks = {key: f"output_{node_id}" for node_id, key in local.output_key_by_node.items()}
-        aliases = {"inputs": sources, "outputs": sinks, "operations": {}}
         if path:
-            for section, by_key in aliases.items():
+            for section in ("inputs", "outputs", "operations"):
                 for key, entry in getattr(local, section).items():
-                    scoped = _scoped_binding_key(
-                        path, by_key.get(key, key), operation=section == "operations"
-                    )
+                    scoped = _scoped_binding_key(scope, key, operation=section == "operations")
                     bound = deepcopy(entry)
                     if producer := bound.get("generated_from_output"):
-                        bound["generated_from_output"] = _scoped_binding_key(path, sinks[producer])
+                        bound["generated_from_output"] = _scoped_binding_key(scope, producer)
                     # The child supplies resolved overrides using its own parameters.
                     for name in ("parameter", "parameter_required", "parameter_prefix", "parameter_suffix"):
                         bound.pop(name, None)
@@ -94,17 +90,21 @@ def _append_macro_bindings(opt, config, macro_configs):
             ("outputs", local.output_key_by_node, writes),
         ):
             for node_id, key in ids.items():
-                cfg = by_id[node_id].normalized_config
+                node = by_id[node_id]
+                cfg = node.normalized_config
+                scoped = _scoped_binding_key(scope, key) if scope else key
+                if scope:
+                    labels[section][scoped] = f"{node.tool_type} #{node.source_tool_id or node_id}"
                 if physical := normalize_static_file_path(cfg.get("file"), cfg.get("base_dir")):
-                    scoped = _scoped_binding_key(path, aliases[section][key]) if path else key
                     records.append((path, node_id, physical, scoped))
         for node in workflow.nodes:
             macro_key = node.metadata.get("loop_macro_key") or node.metadata.get("reusable_macro_key")
             if macro_key:
                 macro = opt.loop_macros.get(macro_key) or opt.reusable_macros[macro_key]
-                visit(macro.workflow, macro_configs[macro_key], (*path, node.node_id))
+                visit(macro.workflow, macro_configs[macro_key], (*path, node.node_id),
+                      (*scope, local.macro_name_by_node[node.node_id]))
 
-    visit(opt.workflow, config, ())
+    visit(opt.workflow, config, (), ())
     for read_path, read_node, physical, key in reads:
         same_file = set()
         for write_path, write_node, candidate, output_key in writes:
@@ -128,6 +128,7 @@ def _append_macro_bindings(opt, config, macro_configs):
                     pending.extend(predecessors.get(current, ()))
         if same_file:
             config.inputs[key]["macro_output_predecessors"] = sorted(same_file)
+    return labels
 
 
 def _render_reusable_macro_module(
@@ -370,30 +371,8 @@ def _adapt_macro_body_module(
             and statement.module.startswith("macros.")
         ):
             statement.module = statement.module.removeprefix("macros.")
-    # Fix helper imports inside macros/ subpackage (`if __package__ and "." in __package__: from ..helpers ... else: from helpers ...`)
-    for node in tree.body:
-        if isinstance(node, ast.If) and any(
-            isinstance(s, ast.ImportFrom) and s.module in {"helpers", "io_utils"} and s.level == 1
-            for s in node.body
-        ):
-            node.test = ast.BoolOp(
-                op=ast.And(),
-                values=[
-                    ast.Name(id="__package__", ctx=ast.Load()),
-                    ast.Compare(
-                        left=ast.Constant(value="."),
-                        ops=[ast.In()],
-                        comparators=[ast.Name(id="__package__", ctx=ast.Load())],
-                    ),
-                ],
-            )
-            for stmt in node.body:
-                if (
-                    isinstance(stmt, ast.ImportFrom)
-                    and stmt.module in {"helpers", "io_utils"}
-                    and stmt.level == 1
-                ):
-                    stmt.level = 2
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 1 and statement.module in {"helpers", "io_utils"}:
+            statement.level = 2
 
     stage_by_id = {stage["node_id"]: stage["function"] for stage in stages}
     for idx, m_in in enumerate(in_nodes):

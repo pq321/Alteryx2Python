@@ -8,10 +8,21 @@ import inspect
 import textwrap
 import warnings
 import re
+from collections import Counter
+from functools import lru_cache
 
 
 class UnsupportedLowering(ValueError):
     """The compiler cannot preserve this operation using audited templates."""
+
+
+def _literal(value):
+    """Emit stable set literals across hash seeds. Preserve all ordered containers."""
+    expr = ast.parse(repr(value), mode="eval").body
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Set):
+            node.elts.sort(key=ast.unparse)
+    return expr
 
 
 class _SuitePreservingTransformer(ast.NodeTransformer):
@@ -59,7 +70,7 @@ class _Simplify(_SuitePreservingTransformer):
         if isinstance(node.func, ast.Name) and node.func.id in conversions and not node.keywords:
             try:
                 values = [ast.literal_eval(arg) for arg in node.args]
-                return ast.copy_location(ast.parse(repr(conversions[node.func.id](*values)), mode='eval').body, node)
+                return ast.copy_location(_literal(conversions[node.func.id](*values)), node)
             except (ValueError, TypeError, SyntaxError, OverflowError):
                 pass
         return node
@@ -360,6 +371,22 @@ def strip_annotations(tree):
     return tree
 
 
+@lru_cache(maxsize=256)
+def _share_scalar_helper(function, names):
+    """Skip cloning long helpers when literal arguments can remove little code."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
+    size = tree.end_lineno - tree.lineno
+    if size < 16:
+        return False
+    conditional = sum(
+        node.end_lineno - node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.If, ast.IfExp))
+        and any(isinstance(ref, ast.Name) and ref.id in names for ref in ast.walk(node.test))
+    )
+    return conditional * 4 < size
+
+
 class SourceLinker:
     """Copy a closed, versioned source dependency set; never import the runtime."""
 
@@ -401,7 +428,7 @@ class SourceLinker:
                                       and function.__name__ == 'project_batch_schema'
                                   ) and not (
                                       module == 'alteryx2python.generator.native_relational'
-                                      and function.__name__ == 'resolve_join_output_names'
+                                      and function.__name__ in {'resolve_join_output_names', 'project_join_columns'}
                                   ) and not (
                                       module == 'alteryx2python.generator.native_document'
                                       and function.__name__ in {
@@ -460,7 +487,7 @@ class SourceLinker:
                 raise UnsupportedLowering('Nested helper shadows bound configuration')
             class InlineConfig(ast.NodeTransformer):
                 def visit_Name(self, node):
-                    return ast.copy_location(ast.parse(repr(bindings['config']), mode='eval').body, node) if node.id == 'config' and isinstance(node.ctx, ast.Load) else node
+                    return ast.copy_location(_literal(bindings['config']), node) if node.id == 'config' and isinstance(node.ctx, ast.Load) else node
             tree = InlineConfig().visit(tree)
         tracing = RemoveTracing()
         tree = tracing.apply(tree)
@@ -473,7 +500,7 @@ class SourceLinker:
                 pairs = [(arg, default) for arg, default in zip(tree.args.kwonlyargs, tree.args.kw_defaults) if arg.arg not in bindings]
                 tree.args.kwonlyargs = [arg for arg, _ in pairs]
                 tree.args.kw_defaults = [default for _, default in pairs]
-                tree.body[0:0] = [ast.Assign(targets=[ast.Name(id=key, ctx=ast.Store())], value=ast.parse(repr(value), mode='eval').body) for key, value in bindings.items() if key != 'config' or not inline_config]
+                tree.body[0:0] = [ast.Assign(targets=[ast.Name(id=key, ctx=ast.Store())], value=_literal(value)) for key, value in bindings.items() if key != 'config' or not inline_config]
         from alteryx2python.generator.partial_eval import specialize
         if not isinstance(tree, ast.ClassDef):
             tree = specialize(tree)
@@ -493,6 +520,10 @@ class SourceLinker:
         if not isinstance(tree, ast.ClassDef):
             tree = specialize(tree)
         linker = self
+        calls = Counter(
+            node.func.id for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        )
         class BindStaticCalls(_Lexical):
             def visit_Call(self, node):
                 node = self.generic_visit(node)
@@ -555,6 +586,10 @@ class SourceLinker:
                         except (ValueError, TypeError):
                             pass
                 if not bindings:
+                    return node
+                if (calls.get(node.func.id, 0) > 1 and "config" not in bindings
+                        and all(isinstance(value, (bool, int, float, str, type(None))) for value in bindings.values())
+                        and _share_scalar_helper(function, tuple(sorted(bindings)))):
                     return node
                 node.func.id = linker.function(function, bindings)
                 node.args = [argument for index, argument in enumerate(node.args) if index not in remove]
@@ -620,10 +655,11 @@ class SourceLinker:
             elif isinstance(value, (dict, list, tuple, set, str, int, float, bool, type(None))):
                 constant = '_' + module_name.rsplit('.', 1)[-1] + '_' + name
                 try:
-                    ast.literal_eval(repr(value))
+                    literal = _literal(value)
+                    ast.literal_eval(literal)
                 except (ValueError, SyntaxError) as exc:
                     raise UnsupportedLowering(f'Non-literal global: {name}') from exc
-                self.definitions[constant] = f'{constant} = {value!r}'
+                self.definitions[constant] = f'{constant} = {ast.unparse(literal)}'
                 renames[name] = constant
             elif not hasattr(builtins, name):
                 raise UnsupportedLowering(f'Unsupported global: {name}')
@@ -634,6 +670,46 @@ class SourceLinker:
 
     def future_imports(self):
         return sorted(item for item in self.imports if item.startswith('from __future__ import '))
+
+    def retain_dependencies(self, roots, *, shared=None):
+        """Keep the transitive dependencies of emitted calls. Reuse proven equal helper closures."""
+        def loads(code):
+            return {n.id for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+
+        dependencies = {name: loads(code) for name, code in self.definitions.items()}
+        reusable = set()
+        if shared is not None:
+            # A suffix is only local to one linker. Equal names and even equal
+            # bodies can refer to different specializations further down.
+            candidates = {name for name, code in self.definitions.items() if shared.definitions.get(name) == code}
+            symbols = self.definitions.keys() | shared.definitions.keys()
+            while True:
+                rejected = {name for name in candidates if dependencies[name] & (symbols - candidates)}
+                if not rejected:
+                    break
+                candidates -= rejected
+            reusable = {name for identity, name in self._names.items()
+                        if name in candidates and shared._names.get(identity) == name}
+
+        pending, keep, borrowed = set(roots), set(), set()
+        while pending:
+            name = pending.pop()
+            if name in reusable:
+                borrowed.add(name)
+            elif name in dependencies and name not in keep:
+                keep.add(name)
+                pending.update(dependencies[name])
+        self.definitions = {name: code for name, code in self.definitions.items() if name in keep}
+        used = set(roots).union(*(dependencies[name] for name in keep))
+        imports = set(self.future_imports())
+        for source in self.imports - imports:
+            for statement in ast.parse(source).body:
+                statement.names = [alias for alias in statement.names if (alias.asname or alias.name.split('.')[0]) in used]
+                if statement.names:
+                    imports.add(ast.unparse(statement))
+        if borrowed:
+            imports.add(f"from .helpers import {', '.join(sorted(borrowed))}")
+        self.imports = imports
 
     def render(self, *, include_future=True):
         future = self.future_imports()

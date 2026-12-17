@@ -146,7 +146,10 @@ def _load_native_renders(directory, manifest, evidence):
     raw = evidence.get("render_artifacts")
     content = evidence.get("render_workbooks") or {}
     if raw:
-        actual = native_render_artifacts(directory, manifest)
+        captured_paths = None
+        if evidence.get("app_outcome") == "failed":
+            captured_paths = {(directory / folder / name).resolve() for folder, files in raw.items() for name in files}
+        actual = native_render_artifacts(directory, manifest, captured_paths=captured_paths)
         changed = [folder for folder, files in raw.items() if actual.get(folder) != files]
         if changed:
             labels = {folder: f"Tool {node} ({folder})" for node, folder in folders.items()}
@@ -296,7 +299,7 @@ def _target_workbook_files(artifact, audit_log, render_names, by_name):
     return files
 
 
-def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeout):
+def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, package_target):
     trial = destination / f"o{level}"
     package_dir = trial / "package"
     outputs = trial / "outputs"
@@ -304,7 +307,7 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
                 if any(char in value.partition("|||")[0] for char in "*?")}
     log_event_ids = manifest.get("log_event_ids") or ()
     artifact = ModularPackageGenerator().generate(
-        workflow, optimization_level=level, portable_staged_inputs=True, input_bindings=patterns,
+        workflow, optimization_level=level, portable_staged_inputs=True, input_bindings=patterns, target=package_target,
         log_event_ids=log_event_ids, delivery_profile=XLSX_PROFILE if manifest.get("render_folders") else None,
     )
     files = _outputs_for_sinks(artifact, manifest)
@@ -372,13 +375,14 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     }
 
 
-def _run_logged_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, verbose):
+def _run_logged_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, verbose, package_target):
     started = perf_counter()
     _vprint(verbose, f"Compiling and running -O{level}"
                      f" standalone package (timeout={timeout}s)...")
     try:
         target = _run_target(
             workflow, destination, manifest, runtime, level=level, as_of=as_of, timeout=timeout,
+            package_target=package_target,
         )
     except (ValueError, RuntimeError, OSError, KeyError, ExpressionError, subprocess.TimeoutExpired) as error:
         _vprint(verbose, f"  -O{level} failed after {perf_counter() - started:.1f}s: {type(error).__name__}: {error}")
@@ -432,14 +436,15 @@ def _sink_pairs(manifest, sink_hashes, targets, rendered):
             yield node, name, node, "multi_file_name" if node in manifest.get("multi_file_folders", {}) else "render_filename"
 
 
-def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False):
-    """Compare both optimizations with attested native final sinks."""
+def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False, package_target="local"):
+    """Compare the standalone target with attested native final sinks."""
     started = perf_counter()
     native = case / "native"
     _vprint(verbose, f"Validating case manifest and Designer outputs in {case}")
     manifest = verify_manifest(native) if manifest is None else manifest
     evidence, sink_hashes, sink_content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
     native_status = evidence.get("status", "incomplete")
+    app_failed = native_status == "failed" and evidence.get("app_outcome") == "failed"
     for node_id, filename in sorted(manifest.get("sink_files", {}).items()):
         sink_path = native / filename
         _vprint(verbose, f"  native sink Tool {node_id}: {filename} ({_format_size(sink_path)})")
@@ -462,14 +467,19 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         "targets": {},
         "sinks": [],
     }
+    if app_failed:
+        report.update(comparison_scope="outputs_from_failed_app", native_error=evidence.get("detail"))
     blockers = {}
-    if native_status != "success":
+    if native_status != "success" and not app_failed:
         detail = evidence.get("detail") or evidence.get("reason")
         blockers["native_success_unverified"] = [
             f"Designer outcome is {native_status}." + (f" {detail}" if detail else "")
         ]
-    if gaps := _native_evidence_gaps(native, active, manifest, sink_hashes, rendered):
+    gaps = _native_evidence_gaps(native, active, manifest, sink_hashes, rendered)
+    if gaps and not (app_failed and (any(sink_hashes.values()) or any(rendered.values()))):
         blockers["native_sink_evidence_incomplete"] = gaps
+    elif gaps:
+        report["unverified_native_sinks"] = gaps
     if effects := _external_side_effect_details(workflow, manifest, active):
         blockers["non_sink_side_effects_require_separate_verification"] = effects
     if log_event_ids := manifest.get("log_event_ids"):
@@ -501,8 +511,8 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()
         }
         report["targets"] = {"o2": _run_logged_target(
-            workflow, destination, comparison_manifest, runtime,
-            level=2, as_of=report["as_of"], timeout=timeout, verbose=verbose,
+            workflow, destination, manifest if app_failed else comparison_manifest, runtime,
+            level=2, as_of=report["as_of"], timeout=timeout, verbose=verbose, package_target=package_target,
         )}
         _vprint(verbose, "Comparing target outputs against Designer outputs...")
         from alteryx2python.comparison.fast_xlsx import describe_file_difference
@@ -555,7 +565,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             if is_office:
                 candidates = [
                     path for key, path in output_paths.items()
-                    if report["targets"][key]["status"] == "success" and path.is_file()
+                    if (report["targets"][key]["status"] == "success" or app_failed) and path.is_file()
                     and (native_path, path) not in comparisons
                 ]
                 if candidates:
@@ -574,14 +584,15 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                 cmp_t0 = perf_counter()
                 try:
                     target_entry: dict[str, object] = {"status": status}
-                    if target["status"] != "success":
+                    compare_output = target["status"] == "success" or (app_failed and target["status"] == "failed")
+                    if not compare_output:
                         target_entry["reason"] = f"-O{key[1:]} target execution {target['status']}."
                     elif not path or not path.is_file():
                         target_entry["reason"] = f"No target output for {native_filename}."
                     if path and path.is_file():
                         target_entry["path"] = str(path)
                         target_entry["sha256"] = raw_hashes[path].result() if path in raw_hashes else file_hash(path)
-                    if target["status"] == "success" and path and path.is_file():
+                    if compare_output and path and path.is_file():
                         if is_office:
                             expected_digest = native_digest_cache.get(native_path)
                             if expected_digest is None:
@@ -657,9 +668,9 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             report["sinks"].append(row)
         statuses = {item["status"] for row in report["sinks"] for item in row["targets"].values()}
         unexpected = any(target.get("unexpected_files") for target in report["targets"].values())
-        if "mismatch" in statuses or unexpected:
+        if "mismatch" in statuses or (unexpected and not report.get("unverified_native_sinks")):
             report["status"] = "mismatch"
-        elif statuses and statuses <= {"match", "coarse_match"}:
+        elif not gaps and statuses and statuses <= {"match", "coarse_match"}:
             report["status"] = "coarse_match" if "coarse_match" in statuses else "match"
     write_json(destination / "acceptance.json", report)
     verify_manifest(native)

@@ -162,12 +162,12 @@ def test_mifid_generated_cli_accepts_saved_default_and_quoted_cookie(tmp_path, l
     package_dir = tmp_path / "package"
     artifact = ModularPackageGenerator().generate(workflow, optimization_level=level)
     artifact.write(package_dir)
-    assert artifact.config_spec.parameters["text_box_57"] == "''"
+    assert artifact.config_spec.parameters["omr_cookie"] == "''"
     input_file = (directory / "ROB-102928 Input template - EQ.xlsx").relative_to(ROOT)
     with LocalHttpTestServer({("POST", "/omr"): post_omr}) as server:
         command = [package_dir / "cli.py", "--input-dir", directory.relative_to(ROOT),
-                   "--file-browse-10", input_file, "--user-omr-url", f"{server.url}/omr", "--log-level", "OFF"]
-        for name, flags in [("default", []), ("cookie", ["--text-box-57", COOKIE])]:
+                   "--select-input-template", input_file, "--user-omr-url", f"{server.url}/omr", "--log-level", "OFF"]
+        for name, flags in [("default", []), ("cookie", ["--omr-cookie", COOKIE])]:
             output = tmp_path / name
             result = _call(*command, "--output-dir", output, *flags)
             assert result.returncode == 0, result.stderr

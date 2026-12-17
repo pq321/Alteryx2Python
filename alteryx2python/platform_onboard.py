@@ -24,7 +24,6 @@ from alteryx2python._fabric_runtime import (
     _normalize_mount_subdir,
     _resolve_clock_parameter,
 )
-from alteryx2python.config_data import parse_settings
 from alteryx2python.tools.delivery import command_delay_seconds
 from alteryx2python.tools.table_files import logical_file_key, output_file_reference, source_path_key
 
@@ -33,8 +32,7 @@ PLATFORMS = ("fabric", "databricks")
 FILES_ROOT = "/lakehouse/default/Files"
 TABLES_ROOT = "/lakehouse/default/Tables"
 VOLUME_ROOT = "/Volumes/main/default/files"
-_PACKAGE_FILES = {"pipeline.py", "runner.py"}
-_CONFIG_FILES = {"config.toml", "config.yaml"}
+_PACKAGE_FILES = {"pipeline.py", "runner.py", "config.toml"}
 _PACKAGE_INIT = "from .pipeline import transform\nfrom .runner import run_pipeline\n"
 _PROFILE_PARAMETERS = {
     "databricks": {"VOLUME_ROOT": "volume_root", "CATALOG": "catalog", "SCHEMA": "schema"},
@@ -57,13 +55,12 @@ _VERSION = re.compile(
 
 
 def is_generated_package(path: Path) -> bool:
-    return (all((path / name).is_file() for name in _PACKAGE_FILES)
-            and any((path / name).is_file() for name in _CONFIG_FILES))
+    return all((path / name).is_file() for name in _PACKAGE_FILES)
 
 
 def _validate_package(path: Path) -> None:
     if not is_generated_package(path):
-        raise ValueError(f"Expected a generated Python package with pipeline.py, runner.py and config.toml or config.yaml: {path}")
+        raise ValueError(f"Expected a generated Python package with pipeline.py, runner.py and config.toml: {path}")
 
 
 def _validate_platform(platform: str) -> None:
@@ -103,24 +100,7 @@ def _operation_delay(entry: dict[str, Any]) -> int | float | None:
 
 
 def _source_config(package: Path) -> dict[str, Any]:
-    toml = package / "config.toml"
-    yaml = package / "config.yaml"
-    if not toml.is_file():
-        return parse_settings(yaml.read_bytes(), yaml.name)
-    standalone = tomllib.loads(toml.read_text(encoding="utf-8-sig"))
-    manifest = package / "manifest.json"
-    if not yaml.is_file() or (manifest.is_file() and _json_object(manifest).get("config_file") == toml.name):
-        return standalone
-    # Unversioned packages with no declared source of truth retain the legacy check.
-    config = parse_settings(yaml.read_bytes(), yaml.name)
-    if config != standalone:
-        differences = sorted(
-            key for key in (config.keys() | standalone.keys()) - {"profile"}
-            if config.get(key, {}) != standalone.get(key, {})
-        )
-        if differences:
-            raise ValueError(f"config.toml and config.yaml disagree in: {', '.join(differences)}")
-    return config
+    return tomllib.loads((package / "config.toml").read_text(encoding="utf-8-sig"))
 
 
 def _file_parameter_keys(config: dict[str, Any], manifest: dict[str, Any]) -> set[str]:
@@ -432,6 +412,7 @@ def _package_members(package_dir: Path):
         relative = path.relative_to(package_dir)
         if path.is_file() and "__pycache__" not in relative.parts and (
             path.suffix.lower() in {".py", ".yaml", ".toml", ".json"}
+            or relative.as_posix() in {"requirements.txt", "README.md"}
             or relative.parts[0] in {"references", "adapters"}
         ):
             yield relative.as_posix(), path
@@ -890,6 +871,8 @@ def onboard_package(
     config = _source_config(package_dir)
     manifest_path = package_dir / "manifest.json"
     manifest = _json_object(manifest_path) if manifest_path.is_file() else {}
+    if manifest.get("target") and manifest["target"] not in ("portable", platform):
+        raise ValueError(f"Package lacks the {platform} adapter. Regenerate with --target {platform}.")
     if case_config is not None:
         _apply_case_config(config, case_config, manifest)
     clock_parameter = _resolve_clock_parameter(manifest, config)
@@ -1017,12 +1000,12 @@ def _discover_packages(source_dir: Path, output_dir: Path) -> tuple[list[Path], 
     for folder, children, files in os.walk(source_dir, onerror=record_unreadable):
         path = Path(folder)
         children[:] = sorted(name for name in children if path / name != output_dir and name != "__pycache__")
-        if _PACKAGE_FILES.issubset(files) and _CONFIG_FILES.intersection(files):
+        if _PACKAGE_FILES.issubset(files):
             if path != source_dir and path.name == "o0" and is_generated_package(path.with_name("o2")):
                 skipped.append({"source": str(path), "reason": "Preferred sibling -O2 package"})
             else:
                 packages.append(path)
-        elif len((_PACKAGE_FILES | _CONFIG_FILES).intersection(files)) >= 2:
+        elif len(_PACKAGE_FILES.intersection(files)) >= 2:
             skipped.append({"source": str(path), "reason": "Incomplete generated package"})
     return packages, skipped
 

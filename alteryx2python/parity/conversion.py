@@ -1,16 +1,16 @@
 """Offline, single-workflow package export. No input staging or Designer run."""
 from __future__ import annotations
 
-import ast
 from dataclasses import asdict
 import hashlib
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from alteryx2python.generator.config_extractor import secret_parameter
 from alteryx2python.generator.macro_sources import explicit_macro_roots, portfolio_macro_roots
 from alteryx2python.generator.package_compiler import ModularPackageGenerator
+from alteryx2python.generator.package_docs import setup_notes
 from alteryx2python.input_bindings import parse_input_bindings
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.app_config import list_questions
@@ -53,43 +53,6 @@ def _snapshot_bindings(case, workflow):
     return bindings
 
 
-def _requirements(files):
-    # Import names are not necessarily distribution names. Only emit known
-    # dependencies, leaving application-specific imports for the operator.
-    packages = {"pandas", "numpy", "openpyxl", "xlsxwriter", "pyarrow", "requests", "scipy",
-                "matplotlib", "lxml", "polars", "reportlab", "pyxlsb", "xlrd", "sqlalchemy",
-                "pyodbc", "dateutil", "yaml", "PIL", "sklearn", "bs4", "httpx", "boto3"}
-    names = {"dateutil": "python-dateutil", "yaml": "PyYAML", "PIL": "Pillow",
-             "sklearn": "scikit-learn", "bs4": "beautifulsoup4"}
-    imported = set()
-    for filename, content in files.items():
-        if not filename.endswith(".py"):
-            continue
-        for node in ast.walk(ast.parse(content)):
-            if isinstance(node, ast.Import):
-                imported.update(item.name.partition(".")[0] for item in node.names)
-            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
-                imported.add(node.module.partition(".")[0])
-    return sorted(names.get(module, module) for module in imported & packages)
-
-
-def _setup_notes(spec):
-    notes = []
-    for key, item in spec.inputs.items():
-        if not item.get("generated_from_output") and "path" in item:
-            notes.append(f"Check inputs.{key}.path ({PureWindowsPath(item['path']).name or 'empty'})")
-    for key, value in spec.parameters.items():
-        if key in spec.parameter_env:
-            notes.append(f"Set environment variable {spec.parameter_env[key]} for {key}")
-        elif value == "" and key != spec.python_param_names.get("__as_of__"):
-            notes.append(f"Review empty parameter {key}")
-    emails = [entry for entry in [*spec.outputs.values(), *spec.events] if entry.get("mode") == "draft"
-              and entry.get("enabled", True)]
-    if emails:
-        notes.append(f"{len(emails)} email actions save local .eml drafts. SMTP is off.")
-    return notes
-
-
 def convert(args, source, destination, profile=None):
     args.stage = "Reading the saved workflow"
     workflow = XmlWorkflowParser().parse(source)
@@ -116,16 +79,19 @@ def convert(args, source, destination, profile=None):
     bindings.update(parse_input_bindings(args.bind_input))
     args.stage = "Generating optimized Python"
     roots = tuple(path.resolve(strict=True) for path in macro_roots)
+    extra_notes = [f"Settings loaded from {reused}."] if reused else []
+    if args.case:
+        extra_notes.append(f"Input paths reference snapshots in {args.case.resolve()}. Keep the case or update the paths.")
     with explicit_macro_roots(roots), portfolio_macro_roots((source.parent, *roots)):
         artifact = ModularPackageGenerator().generate(
-            workflow, answers=answers or None, input_bindings=bindings, optimization_level=2,
+            workflow, answers=answers or None, input_bindings=bindings, optimization_level=2, target=args.target,
+            setup_notes=tuple(extra_notes),
         )
     args.stage = "Writing the package"
-    notes = _setup_notes(artifact.config_spec)
-    dependencies = _requirements(artifact.files)
+    notes = setup_notes(artifact.config_spec)
     report = {
         "status": "generated", "source": str(source), "source_sha256": workflow.source_hash,
-        "package": str(destination), "optimization_level": 2, "native_equivalence": "unverified",
+        "package": str(destination), "target": args.target, "optimization_level": 2, "native_equivalence": "unverified",
         "designer": "not_run", "node_count": len(workflow.nodes), "edge_count": len(workflow.edges),
         "settings_source": reused or "workflow defaults", "snapshot_case": str(args.case) if args.case else None,
         "before_running": notes,
@@ -133,25 +99,7 @@ def convert(args, source, destination, profile=None):
     with TemporaryDirectory(dir=destination.parent, prefix=".convert-") as temp:
         package = Path(temp) / "package"
         artifact.write(package)
-        (package / "reports").mkdir()
         (package / "reports/conversion.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        (package / "requirements.txt").write_text("".join(f"{dep}\n" for dep in dependencies), encoding="utf-8")
-        guide = [
-            f"# {source.stem}", "", "Exported from the saved workflow. Designer verification has not run.",
-            "", "## Run locally", "", "Use Python 3.11 or later. Review config.toml and install any additional",
-            "dependencies used by embedded Python scripts. Relative inputs resolve beside config.toml.",
-            "Outputs go to output/ by default.", "", "~~~powershell",
-            "python -m pip install -r requirements.txt", "python cli.py", "~~~", "",
-            "## Before running", "", *(f"- {note}" for note in notes),
-        ]
-        if reused:
-            guide.extend(["", f"Settings loaded from {reused}."])
-        if args.case:
-            guide.extend(["", f"Input paths reference snapshots in {args.case.resolve()}. Keep the case or update the paths."])
-        if any("SMTP" in note for note in notes):
-            guide.extend(["", 'For live delivery set mode = "smtp" on the selected email output or event.',
-                          "Configure the server and supply SMTP_USERNAME and SMTP_PASSWORD through the environment."])
-        (package / "README.md").write_text("\n".join(guide) + "\n", encoding="utf-8")
         package.rename(destination)
     lines = [f"Package: {destination}", f"Workflow: {len(workflow.nodes)} tools, {len(workflow.edges)} connections",
              "Designer: not run (unverified)"]

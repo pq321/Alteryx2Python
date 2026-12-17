@@ -4,8 +4,9 @@ import ast
 import textwrap
 from copy import deepcopy
 
-from .source_linker import UnsupportedLowering
+from .business_layout import table_name, unique_key
 from .parameters import validation_lines
+from .source_linker import UnsupportedLowering
 
 
 FRAME_TOOLS = {
@@ -61,12 +62,14 @@ class ReusablePipeline:
         self.sources, self.sinks = {}, {}
         self.needs_clock = False
         self.omitted = omitted
+        names = set()
         for node in workflow.nodes:
             kind, node_id = node.tool_type, node.node_id
-            if kind == 'DbFileInput':
-                self.sources[node_id] = {'parameter': f'input_file_{node_id}'}
-            elif kind == 'DbFileOutput':
-                self.sinks[node_id] = {'parameter': f'output_file_{node_id}'}
+            if kind in {'DbFileInput', 'DbFileOutput'}:
+                section, table = ('inputs', self.sources) if kind == 'DbFileInput' else ('outputs', self.sinks)
+                stem = table_name(node, section, path=node.normalized_config.get('file'))
+                name = unique_key(f"{section[:-1]}_{stem}", names, "file")
+                table[node_id] = {'parameter': name}
             elif kind not in FRAME_TOOLS:
                 raise UnsupportedLowering(f'Reusable delivery needs a transform boundary for {kind} (node {node_id})')
         if not self.sinks:

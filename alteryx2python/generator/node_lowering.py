@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+from itertools import groupby
 import textwrap
 from pprint import pformat
 from typing import Any
@@ -22,7 +23,7 @@ from alteryx2python.generator.binding_lowering import (
     lower_action_sqlite,
     lower_action_tabular,
 )
-from alteryx2python.generator.expression_layout import row_helper, series_assignment
+from alteryx2python.generator.expression_layout import column_list, row_helper, series_assignment
 from alteryx2python.generator.field_lowering import (
     _binding_params,
     _collect_expr_params,
@@ -58,21 +59,43 @@ def _compact_select_field(field: dict[str, Any]) -> str | dict[str, Any]:
     dtype = field.get("dtype")
     selected = bool(field.get("selected", True))
     size = field.get("size")
-    forced = bool(field.get("forced", False))
-    if rename == source and dtype is None and selected and size is None and not forced:
+    if not selected:
+        return {"source": source, "selected": False}
+    if rename == source and dtype is None and size is None:
         return source
     compact: dict[str, Any] = {"source": source}
     if rename != source:
         compact["rename"] = rename
     if dtype is not None:
         compact["dtype"] = dtype
-    if not selected:
-        compact["selected"] = False
     if size is not None:
         compact["size"] = size
-    if forced:
-        compact["forced"] = True
     return compact
+
+
+def _select_assignment(fields):
+    """Factor repeated declarations without moving the wildcard or any explicit field."""
+    items = [_compact_select_field(field) for field in fields]
+    if all(isinstance(field, str) for field in items):
+        return column_list("select_fields = ", items)
+
+    def options(field):
+        if isinstance(field, dict):
+            return {key: value for key, value in field.items() if key != "source"}
+        return None
+
+    lines = ["select_fields = ["]
+    for settings, group in groupby(items, options):
+        block = list(group)
+        if len(block) < 4:
+            lines.extend(f"    {field!r}," for field in block)
+        elif settings is None:
+            lines.extend(column_list("    *", block, ","))
+        else:
+            attributes = ", ".join(f"{key!r}: {value!r}" for key, value in settings.items())
+            lines.append("    *({'source': column, " + attributes + "}")
+            lines.extend(column_list("      for column in ", [item["source"] for item in block], "),"))
+    return [*lines, "]"]
 
 
 def _compact_summarize_field(field: dict[str, Any]) -> dict[str, Any]:
@@ -476,7 +499,8 @@ def _lower_pure_node(
         args = []
         body = []
         data_args = dict(arg_names)
-        kwargs = [f"_macro_scope=macro_scope.child({node.node_id!r})"]
+        caller = emitter.config_spec.macro_name_by_node[node.node_id]
+        kwargs = [f"_macro_scope=macro_scope.child({caller!r})"]
         group_by = node.metadata.get("macro_group_by", {})
         if loop and spec.kind == "batch":
             anchor = _normalized_control_anchor(node, spec, data_args)
@@ -578,8 +602,7 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
             ]
             fields_arg = "fields"
         else:
-            compact_fields = [_compact_select_field(field) for field in fields]
-            lines.extend(_format_list_assignment("select_fields", compact_fields))
+            lines.extend(_select_assignment(fields))
             fields_arg = "select_fields"
         explicit = {field["source"] for field in fields}
         unknown = any(field["source"] == "*Unknown" and field["selected"] for field in fields)
@@ -599,10 +622,10 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
             if projection:
                 return projection, imps, params_used, [], True, out_kinds
         kernel = emitter.linker.function(project_select)
-        expected = _expected_output_columns(cfg.get("expected_output_schema"))
+        expected = [] if order_changed is False else _expected_output_columns(cfg.get("expected_output_schema"))
         saved = repr(expected)
         if len(saved) > 40:
-            lines.extend(_format_list_assignment("saved_columns", expected))
+            lines.extend(column_list("saved_columns = ", expected))
             saved = "saved_columns"
         lines.append(
             f"return {kernel}({frame}, {fields_arg}, order_changed={order_changed!r}, "
@@ -861,15 +884,13 @@ def _lower_dynamic(emitter, node, cfg, frame, arg_names, outputs, param_names, s
     imps: set[str] = set()
     params_used: set[str] = set()
     if kind == "DynamicRename":
+        from alteryx2python.generator.native_reshape import column_selection
         from alteryx2python.tools.dynamicrename import rename_fields
 
         target = arg_names["Targets"]
         selections = cfg.get("selected_fields", {"*Unknown": True})
         mode = str(cfg.get("rename_mode", "")).lower()
-        body = [
-            f"selections = {pformat(selections, width=78, sort_dicts=False)}",
-            f"fields = [name for name in {target} if selections.get(name, selections.get('*Unknown', False))]",
-        ]
+        body = column_selection(target, selections)
         if mode == "formula":
             expression = parse_expression(cfg["expression"])
             params_used |= _collect_expr_params(expression, param_names)
@@ -1018,7 +1039,7 @@ def _lower_operations(emitter, node, cfg, frame, arg_names, param_names, binding
                 False,
                 {},
             )
-        key = f"blob_input_{node.node_id}"
+        key = emitter.config_spec.operation_key_by_node[node.node_id]
         dispatch = f"macro_scope.run_operation({key!r}, " if emitter.is_macro else f"operations[{key!r}]("
         args = [frame if arg_names else "None"]
         if bindings:
@@ -1039,14 +1060,11 @@ def _lower_operations(emitter, node, cfg, frame, arg_names, param_names, binding
 
     if kind in {"Directory", "DynamicInput", "RunCommand"}:
         if kind == "Directory":
-            key = f"directory_{node.node_id}"
             call_args = ""
         elif kind == "DynamicInput":
-            key = f"dynamic_input_{node.node_id}"
             call_args = f"{frame}, {cfg['read_list_field']!r}"
         else:
             emitter.needs_commands = True
-            key = f"command_{node.node_id}"
             args = [frame if arg_names else "None"]
             for binding in bindings:
                 if binding["kind"] == "command":
@@ -1054,6 +1072,7 @@ def _lower_operations(emitter, node, cfg, frame, arg_names, param_names, binding
                     args.append(f"{binding['path'][0]}={value}")
             params_used.update(_binding_params(bindings, param_names))
             call_args = ", ".join(args)
+        key = emitter.config_spec.operation_key_by_node[node.node_id]
         if emitter.is_macro:
             args = f", {call_args}" if call_args else ""
             return (

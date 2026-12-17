@@ -1,6 +1,38 @@
 """Resolve keys, selections and stream ordering before emitting relational code."""
+from pprint import pformat
+
 from alteryx2python.generator.native_fields import coerce
 from alteryx2python.generator.source_linker import UnsupportedLowering
+
+
+def project_join_columns(joined, names, *, saved_order):
+    """Use only present columns, preserving duplicate aliases and field declarations."""
+    sources = [name for name in (names if saved_order else joined) if name in names and name in joined]
+    output = joined[sources].copy()
+    output.columns = [names[source] for source in sources]
+    schema = {field["name"]: field for field in joined.attrs.get("alteryx_schema", [])}
+    if schema:
+        output.attrs["alteryx_schema"] = [
+            {**schema[source], "name": names[source]} for source in sources if source in schema
+        ]
+    return output.reset_index(drop=True)
+
+
+def _fixed_join_projection(fields, explicit):
+    """A right-side implicit rename can depend on collisions with future left columns."""
+    names = {}
+    for field in fields:
+        source = field["source"]
+        if source == "*Unknown" or source in names:
+            return None
+        if not field.get("selected", True):
+            names[source] = None
+        elif (field.get("dtype") or not field.get("rename")
+              or (explicit is not None and source.startswith("Right_") and source not in explicit)):
+            return None
+        else:
+            names[source] = field["rename"]
+    return {key: value for key, value in names.items() if value is not None}
 
 
 def resolve_join_output_names(left_columns, right_columns, fields, explicit_renames):
@@ -133,7 +165,7 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         stack = compiler.linker.function(stack_union_rows)
         return lines + [f'return {stack}(frames, columns)']
     if kind == 'Join':
-        from alteryx2python.tools.join import join_frames, join_keys
+        from alteryx2python.tools.join import join_frames, join_keys, join_records
         left, right = arguments['Left'], arguments['Right']
         by_position = config.get('join_by_record_pos', False)
         left_keys = [] if by_position else join_keys(config, 'Left')
@@ -141,6 +173,18 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         if not by_position and (not left_keys or len(left_keys) != len(right_keys)):
             raise UnsupportedLowering('Join requires equally many Left and Right fields')
         fields = config.get("select_fields", [])
+        result = {"Join": "joined_out", "Left": "left_out", "Right": "right_out"}
+        returns = 'return ' + ', '.join(result[anchor] for anchor in (join_anchors or result))
+        if join_selection is None and (names := _fixed_join_projection(fields, explicit_renames)) is not None:
+            join = compiler.linker.function(join_records)
+            lines = [f'joined_out, left_out, right_out = {join}({left}, {right}, {left_keys!r}, {right_keys!r}, {by_position!r})']
+            if fields:
+                project = compiler.linker.function(project_join_columns)
+                lines += [f'columns = {pformat(names, width=82, sort_dicts=False)}',
+                          f'joined_out = {project}(joined_out, columns, saved_order={config.get("order_changed", True)!r})']
+            else:
+                lines.append('joined_out = joined_out.reset_index(drop=True)')
+            return [*lines, returns]
         compact_fields = [
             {k: v for k, v in field.items() if k != "input"}
             for field in fields
@@ -172,8 +216,7 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         function = compiler.linker.function(join_frames)
         lines.append(f'joined_out, left_out, right_out = {function}({left}, {right}, {left_keys!r}, {right_keys!r}, '
                      f'selections, {config.get("order_changed", True)!r}, {by_position!r})')
-        result = {"Join": "joined_out", "Left": "left_out", "Right": "right_out"}
-        return lines + ['return ' + ', '.join(result[anchor] for anchor in (join_anchors or result))]
+        return lines + [returns]
     if kind == 'AppendFields':
         from alteryx2python.tools.appendfields import append_rows
 

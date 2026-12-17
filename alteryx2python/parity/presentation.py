@@ -36,9 +36,12 @@ from .target_delivery import verify_target_delivery, verify_target_receipt
 def add_parser(subparsers, handler):
     demo = subparsers.add_parser("demo", help="Inspect, run Designer, compare, and present a migration")
     steps = demo.add_subparsers(dest="step", required=True)
+    from alteryx2python.generator.business_layout import TARGETS
+
     convert = steps.add_parser("convert", help="Export an optimized Python package without running Designer")
     convert.add_argument("workflow", nargs="?", type=Path, help="Saved workflow, or omit after inspect")
     convert.add_argument("--output-dir", "--output", type=Path, help="Parent folder for the new workflow package")
+    convert.add_argument("--target", choices=TARGETS, default="local", help="Adapters to include (default local)")
     convert.add_argument("--answers", type=Path, help="JSON with non-secret parameter defaults")
     convert.add_argument("--case", type=Path, help="Reuse verified input snapshots from a matching prepared case")
     convert.add_argument("--bind-input", action="append", default=[], metavar="NODE_ID=PATH")
@@ -87,6 +90,8 @@ def add_parser(subparsers, handler):
     compare.add_argument("--failed-node", action="append", default=[])
     compare.add_argument("--skipped-node", action="append", default=[])
     compare.add_argument("--case", type=Path)
+    compare.add_argument("--package-target", choices=TARGETS, default="local",
+                         help="Include the selected deployment adapters in the compared target package")
     compare.add_argument("--target", action="store_true",
                          help="Use direct target comparison with a previously prepared case")
     compare.add_argument("--skip-amp-probes", action="store_true",
@@ -512,8 +517,11 @@ def _designer(args, state_file, state):
         result["designer_launcher"] = str(args.designer_launcher.resolve())
     write_json(case / "migration.json", result)
     outcome = designer_outcome(Path(result["native_workflow"]), manifest, receipt)
-    ready = receipt["status"] == "outputs_ready" and outcome == "success"
-    if ready:
+    captured_after_error = outcome == "failed" and bool(receipt.get("output_files"))
+    ready = captured_after_error or (receipt["status"] == "outputs_ready" and outcome == "success")
+    if captured_after_error:
+        lines.insert(0, "Designer reported an App error. Captured files are available for comparison.")
+    elif ready:
         lines.insert(0, "Designer outputs ready. Comparison pending.")
     else:
         stage = receipt.get("stage") or ("App execution" if receipt["status"] == "app_failed" else "Output capture")
@@ -533,14 +541,14 @@ def _designer(args, state_file, state):
                 lines.append("Missing output from Tool " + ", ".join(missing))
             else:
                 lines.append("Designer did not finish writing all required output files in time.")
-    if verbose or not ready:
+    if verbose or not ready or captured_after_error:
         if (case / "designer-run.json").is_file():
             lines.append(f'Results: {case / "designer-run.json"}')
         if receipt.get("screenshot"):
             lines.append(f'Results screenshot: {receipt["screenshot"]}')
-    if receipt.get("detail") and (verbose or not ready and receipt.get("app_outcome") != "success"):
+    if receipt.get("detail") and (verbose or captured_after_error or not ready and receipt.get("app_outcome") != "success"):
         lines.append(receipt["detail"])
-        if receipt.get("status") == "app_failed":
+        if outcome == "failed" or receipt.get("status") == "app_failed":
             detail = receipt["detail"].replace("\\", "/").casefold()
             for path, origin in manifest.get("input_origins", {}).items():
                 if path.replace("\\", "/").casefold() in detail:
@@ -1233,25 +1241,29 @@ def _compare_target(args, case, manifest):
                       _verified_manifest=manifest, allow_incomplete=True, skip_amp_probes=True)
     elif args.failed_node or args.skipped_node:
         raise ValueError("Node attestations require --outcome.")
-    elif not any((native / name).is_file() for name in (
-        "manual-review.json", "native-run.json", "designer-evidence.json",
-    )):
+    elif not any((native / name).is_file() for name in ("manual-review.json", "native-run.json")):
+        evidence_path = native / "designer-evidence.json"
         receipt_path = case / "designer-run.json"
-        if not receipt_path.is_file():
-            raise ValueError("No Designer run evidence. Run demo designer or record the observed outcome.")
-        receipts = _read(receipt_path)
-        if not isinstance(receipts, list) or len(receipts) != 1:
-            raise ValueError("Expected one Designer run receipt for the prepared case")
-        if verbose:
-            print(f"[compare] Recording Designer evidence in {native}...", file=sys.stderr, flush=True)
-        record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path, skip_amp_probes=True)
+        evidence = _read(evidence_path) if evidence_path.is_file() else None
+        legacy_app_error = evidence and evidence.get("designer_status") == "app_failed" and "app_outcome" not in evidence
+        if evidence is None or (legacy_app_error and receipt_path.is_file()):
+            if not receipt_path.is_file():
+                raise ValueError("No Designer run evidence. Run demo designer or record the observed outcome.")
+            receipts = _read(receipt_path)
+            if not isinstance(receipts, list) or len(receipts) != 1:
+                raise ValueError("Expected one Designer run receipt for the prepared case")
+            if verbose:
+                print(f"[compare] Recording Designer evidence in {native}...", file=sys.stderr, flush=True)
+            record_designer_evidence(native, manifest, receipts[0], receipt_path=receipt_path, skip_amp_probes=True)
     args.stage = "Running Python and comparing final outputs"
     archive = bool(getattr(args, "archive", False))
     destination = case / "compare"
     if archive:
         destination = _archive_path(destination)
     with nullcontext() if archive else _refresh_directory(destination):
-        result = verify_target_delivery(case, destination, manifest=manifest, timeout=timeout, verbose=verbose)
+        result = verify_target_delivery(
+            case, destination, manifest=manifest, timeout=timeout, verbose=verbose, package_target=args.package_target,
+        )
         args.stage = "Writing comparison report"
         return _write_target_summary(args, case, destination, result, verbose=verbose)
 
@@ -1273,6 +1285,14 @@ def _target_blocker_notes(result):
 
 def _write_target_summary(args, case, destination, result, *, verbose):
     display = [f"Designer outcome: {result['native_status']}"] if verbose else []
+    app_error_note = ""
+    if result.get("comparison_scope") == "outputs_from_failed_app":
+        app_error_note = "Designer reported an App error. Verification covers the files produced by this run."
+        display.append(app_error_note)
+        if result.get("native_error"):
+            display.append(result["native_error"])
+    unverified = result.get("unverified_native_sinks", [])
+    display.extend(unverified)
     for reason in result.get("reasons", ()):
         display.extend(result.get("blocker_details", {}).get(reason) or [reason])
     if result["status"] == "match":
@@ -1300,6 +1320,12 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         "# Designer and Python target comparison", "",
         f"Overall status **{result['status']}**", "",
     ]
+    if app_error_note:
+        markdown.extend([app_error_note, ""])
+        if result.get("native_error"):
+            markdown.extend([f"Designer error: {_table_text(result['native_error'])}", ""])
+    if unverified:
+        markdown.extend(["## Unverified native outputs", "", *(f"- {item}" for item in unverified), ""])
     if result.get("notes", {}).get("excluded_email"):
         note = "Comparison covers file outputs only. Email delivery was excluded."
         display.append(note)
@@ -1568,7 +1594,9 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
 def _deliver_target(args, result, directory, case):
     verbose = bool(getattr(args, "verbose", False))
     verified = result["status"] == "match"
-    if verified:
+    if verified and result.get("comparison_scope") == "outputs_from_failed_app":
+        lines = ["The produced files matched. See the run errors in the comparison report."]
+    elif verified:
         lines = ["Verified Python package and comparison files are available."]
     else:
         lines = ["Exact verification did not pass. Files are available for review only."]

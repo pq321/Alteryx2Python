@@ -82,7 +82,7 @@ def test_crew_ensure_fields_reads_only_field_list_values(tmp_path, monkeypatch):
     artifact = _compile(builder.render(), tmp_path)
     pkg = _write_package(artifact, tmp_path, monkeypatch, "cr3_crew_pkg")
     frame = importlib.import_module(pkg.name).transform(
-        {}, references={"reference_1": pd.DataFrame({"Desk": ["EQ", "FX"]})}
+        {}, references={"lookup_desk": pd.DataFrame({"Desk": ["EQ", "FX"]})}
     )
     assert list(frame) == ["Desk", "AgeBand", "Region", "Rank", "Bucket", "Flag"]
     assert frame.iloc[:, 1:].isna().all().all()
@@ -288,7 +288,7 @@ def test_select_keyword_sort_audit_and_missing_relative_path_hint(tmp_path, monk
     builder.connect(select, sort)
     builder.connect(sort, builder.add_csv_output("report.csv"))
     artifact = _compile(builder.render(), tmp_path)
-    assert "order_changed=False" in artifact.files["transforms.py"]
+    assert "key=df.columns.get_loc" in artifact.files["transforms.py"]
     assert "trade_date Asc, trade_id Desc" in artifact.files["transforms.py"]
 
     pkg = _write_package(artifact, tmp_path, monkeypatch, "cr3_paths_pkg")

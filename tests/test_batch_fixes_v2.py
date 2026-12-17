@@ -71,7 +71,7 @@ def test_parameterized_excel_output(tmp_path, monkeypatch, suffix):
         </Action></True></NoCondition></Actions>
     """)
     artifact, package = _package(workflow, tmp_path, monkeypatch, f"excel_output_{suffix[1:]}")
-    entry = artifact.config_spec.outputs[f"output_{sink}"]
+    entry = artifact.config_spec.outputs[artifact.config_spec.output_key_by_node[str(sink)]]
     assert (entry["parameter"], entry["expected_suffix"], entry["parameter_required"]) == ("workbook", suffix, True)
     assert entry["replace_sheet"] and entry["preserve_format"] and entry["native_integer_style"]
     with pytest.raises(ValueError, match="Required input: workbook"):
@@ -81,7 +81,7 @@ def test_parameterized_excel_output(tmp_path, monkeypatch, suffix):
 
     for answer, sheet in [(f"plain{suffix}", "Default"), (f"selected{suffix}|||'Other Sheet$'", "Other Sheet")]:
         result = _run(package, tmp_path, parameters={"workbook": answer})
-        path = Path(result["outputs"][f"output_{sink}"])
+        path = Path(result["outputs"][artifact.config_spec.output_key_by_node[str(sink)]])
         assert path == tmp_path / "output" / answer.partition("|||")[0]
         assert pd.read_excel(path, sheet_name=sheet)["value"].tolist() == [17]
 
@@ -269,15 +269,17 @@ def test_compiler_handles_disabled_formula_and_escapes_stage_docstrings(tmp_path
     builder.connect(source, disabled)
     builder.connect(disabled, scalar)
     builder.connect(scalar, builder.add_csv_output("stage.csv"))
-    describe = package_compiler._SubgraphEmitter._describe_node_audit
+    from alteryx2python.generator import pipeline_emitter
 
-    def describe_with_control_chars(emitter, node, config):
-        label, summary = describe(emitter, node, config)
+    describe = pipeline_emitter._describe_node_audit
+
+    def describe_with_control_chars(node, config):
+        label, summary = describe(node, config)
         if node.tool_type == "Formula":
             summary += ' \\ \""" ' + chr(0) + ' trailing quote"\n'
         return label, summary
 
-    monkeypatch.setattr(package_compiler._SubgraphEmitter, "_describe_node_audit", describe_with_control_chars)
+    monkeypatch.setattr(pipeline_emitter, "_describe_node_audit", describe_with_control_chars)
     _, package = _package(_parse(builder, tmp_path), tmp_path, monkeypatch, "stage_doc_pkg")
     _run(package, tmp_path)
     output = pd.read_csv(tmp_path / "output" / "stage.csv", dtype={"label": str})
@@ -287,7 +289,7 @@ def test_compiler_handles_disabled_formula_and_escapes_stage_docstrings(tmp_path
 def test_generated_syntax_error_identifies_file_line_and_source(tmp_path, monkeypatch):
     builder = WorkflowBuilder()
     builder.connect(builder.add_text_input(["x"], [[1]]), builder.add_csv_output("test.csv"))
-    monkeypatch.setattr(package_compiler, "render_audit_utils_py", lambda _: "def broken():\n    return ]\n")
+    monkeypatch.setattr(package_compiler, "render_audit_utils_py", lambda: "def broken():\n    return ]\n")
     with pytest.raises(SyntaxError) as caught:
         ModularPackageGenerator().generate(_parse(builder, tmp_path))
     error = caught.value

@@ -5,18 +5,20 @@ from __future__ import annotations
 import textwrap
 
 
-def render_io_adapters() -> dict[str, str]:
+def mounted_adapters(target):
     return {
-        "adapters/__init__.py": textwrap.dedent('''
-            """Runtime I/O adapters for the generated workflow."""
+        module: name for platform, module, name in (
+            ("fabric", "fabric_onelake", "FabricOneLakeAdapter"),
+            ("databricks", "databricks", "DatabricksAdapter"),
+        )
+        if target in ("portable", platform)
+    }
 
-            from .base import IOAdapter
-            from .databricks import DatabricksAdapter
-            from .fabric_onelake import FabricOneLakeAdapter
-            from .local_fs import LocalFilesystemAdapter
 
-            __all__ = ["IOAdapter", "LocalFilesystemAdapter", "FabricOneLakeAdapter", "DatabricksAdapter"]
-            ''').lstrip(),
+def render_io_adapters(target: str) -> dict[str, str]:
+    mounted = mounted_adapters(target)
+    files = {
+        "adapters/__init__.py": '"""Filesystem adapters selected for this package."""\n',
         "adapters/base.py": textwrap.dedent('''
             """I/O contract for workflow inputs, outputs and file operations."""
 
@@ -58,10 +60,7 @@ def render_io_adapters() -> dict[str, str]:
 
             from pandas import RangeIndex
 
-            if "." in __package__:
-                from ..io_utils import record_output_write
-            else:
-                from io_utils import record_output_write
+            from ..io_utils import record_output_write
 
 
             def _deltalake():
@@ -295,3 +294,8 @@ def render_io_adapters() -> dict[str, str]:
                     return self._record_delta(path, frame, named_table)
             ''').lstrip(),
     }
+    if not mounted:
+        del files["adapters/_mounted.py"]
+    for module in mounted_adapters("portable").keys() - mounted.keys():
+        del files[f"adapters/{module}.py"]
+    return files

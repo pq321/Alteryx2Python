@@ -56,7 +56,17 @@ def _lower_special_stateful(
         elif cfg.get("disabled"):
             active = "False"
         h_log = emitter.linker.function(control_log_frame)
-        return [f"return {h_log}({node.node_id!r}, {active})"], imps, params_used, [], False, {}
+        source = repr(node.node_id)
+        if emitter.business:
+            # ToolID is actual output data in a control log. Keep its value in the source map.
+            from alteryx2python.generator.business_layout import unique_key
+            from alteryx2python.generator.stage_names import _annotation_name
+
+            controls = emitter.io_labels.setdefault("controls", {})
+            key = unique_key(_annotation_name(node) or "control", set(controls), "control")
+            controls[key] = node.node_id
+            source = f"SOURCE_LABELS['controls'][{key!r}]"
+        return [f"return {h_log}({source}, {active})"], imps, params_used, [], False, {}
 
     if kind == "Message":
         when = (cfg.get("when") or "First").lower()
@@ -70,7 +80,9 @@ def _lower_special_stateful(
         parsed_msg = parse_expression(cfg["message_expression"])
         params_used |= _collect_expr_params(parsed_msg, param_names)
         msg_code = _scalar_expression(emitter, parsed_msg, param_names, static_consts)
-        defer_error = severity == "error" and not cfg.get("_cancel_on_error", True)
+        defer_error = severity in {"error", "errorstop"} and (
+            when == "all" or (severity == "error" and not cfg.get("_cancel_on_error", True))
+        )
         runtime_kwargs = ["workflow_errors"] if defer_error else []
         if severity in {"error", "errorstop"}:
             error = f"ValueError(str({msg_code}))"

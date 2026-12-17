@@ -1,4 +1,7 @@
 """Configuration-specific pandas templates shared by every compiled workflow."""
+from itertools import groupby
+
+from alteryx2python.generator.expression_layout import column_list
 from alteryx2python.generator.native_fields import coerce
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.tools.field_contracts import field_contract
@@ -80,22 +83,33 @@ def simple_projection(compiler, frame, config, fields, *, preserve_order):
     sources = [f["source"] for f in selected]
     if len(set(sources)) != len(sources) or len({f["rename"] for f in selected}) != len(selected):
         return None
-    if not preserve_order and _expected_output_columns(config.get("expected_output_schema")):
-        return None
+    if not preserve_order:
+        saved = _expected_output_columns(config.get("expected_output_schema"))
+        if saved and saved != [field["rename"] for field in selected]:
+            return None
     rename = {f["source"]: f["rename"] for f in selected if f["source"] != f["rename"]}
     columns = repr(sources)
     lines = []
-    if len(columns) > 60:
-        lines = ["columns = [", *(f"    {name!r}," for name in sources), "]"]
-        columns = "columns"
-    if preserve_order and len(sources) > 1:
-        columns = f"sorted({columns}, key={frame}.columns.get_loc)"
-    lines.append(f"selected = {frame}.loc[:, {columns}].copy()")
-    for field in selected:
-        if dtype := field["dtype"]:
-            cast = compiler.linker.function(convert_formula_field)
-            lines.append(f"{cast}(selected, {field['source']!r}, {dtype!r}, {field['size']!r}, "
-                         f"semantics={compiler.semantics!r})")
+    if len(columns) > 60 or (len(sources) >= 3 and all(field["dtype"] for field in selected)):
+        lines = column_list("_columns = ", sources)
+        columns = "_columns"
+    ordered = f"sorted({columns}, key={frame}.columns.get_loc)" if preserve_order and len(sources) > 1 else columns
+    lines.append(f"selected = {frame}.loc[:, {ordered}].copy()")
+    # Keep adjacent casts in saved order, including their failure order.
+    for (dtype, size), group in groupby(selected, lambda field: (field["dtype"], field["size"])):
+        if not dtype:
+            continue
+        names = [field["source"] for field in group]
+        cast = compiler.linker.function(convert_formula_field)
+        options = f"{dtype!r}, {size!r}, semantics={compiler.semantics!r}"
+        if len(names) < 3:
+            lines.extend(f"{cast}(selected, {name!r}, {options})" for name in names)
+        else:
+            if names == sources:
+                lines.append(f"for _column in {columns}:")
+            else:
+                lines.extend(column_list("for _column in ", names, ":"))
+            lines.append(f"    {cast}(selected, _column, {options})")
     if rename:
         lines.extend([f"rename = {rename!r}", "selected.rename(columns=rename, inplace=True)"])
     inherit = compiler.linker.function(inherit_projection)

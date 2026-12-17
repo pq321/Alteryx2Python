@@ -41,9 +41,18 @@ def render_settings_py(spec: ConfigSpec) -> str:
 
     from alteryx2python.config_data import parse_settings
 
-    meta_literal = textwrap.indent(
-        pformat(spec.parameter_meta, width=92, sort_dicts=False), "        "
-    ).lstrip()
+    if not spec.parameter_meta:
+        return (
+            "PARAMETER_SCHEMA = {}\n\n\n"
+            "def validate_parameters(parameters, *, defaults=None):\n    return dict(parameters)\n\n\n"
+            + getsource(parse_settings)
+        )
+    schema = {
+        key: {field: value for field, value in meta.items()
+              if field not in {"name", "expression_text"} and value not in (None, "", []) and value is not False}
+        for key, meta in spec.parameter_meta.items()
+    }
+    meta_literal = textwrap.indent(pformat(schema, width=92, sort_dicts=False), "        ").lstrip()
 
     validation = textwrap.dedent(
         f"""
@@ -105,22 +114,24 @@ def render_cli_py(spec: ConfigSpec) -> str:
     imports = [
         "from __future__ import annotations",
         "import argparse",
-        "from difflib import get_close_matches",
+        *(["from difflib import get_close_matches"] if spec.parameters else []),
         "from pathlib import Path",
         "import sys",
     ]
 
     import_block = textwrap.dedent(
         f"""
-        if __package__:
-            from .io_utils import load_config{(", configure_workflow_logging" if has_log else "")}{(", workflow_lifecycle" if has_events else "")}
-            from .runner import run_pipeline
-            from .settings import PARAMETER_SCHEMA, validate_parameters
-        else:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from io_utils import load_config{(", configure_workflow_logging" if has_log else "")}{(", workflow_lifecycle" if has_events else "")}
-            from runner import run_pipeline
-            from settings import PARAMETER_SCHEMA, validate_parameters
+        if not __package__:
+            # Direct execution can use any directory name, including spaces and dots.
+            from importlib.util import module_from_spec, spec_from_file_location
+
+            __package__ = "_generated_workflow"
+            spec = spec_from_file_location(__package__, Path(__file__).with_name("__init__.py"))
+            sys.modules[__package__] = module_from_spec(spec)
+
+        from .io_utils import load_config{(", configure_workflow_logging" if has_log else "")}{(", workflow_lifecycle" if has_events else "")}
+        from .runner import run_pipeline
+        from .settings import validate_parameters{", PARAMETER_SCHEMA" if spec.parameters else ""}
         """
     ).strip()
 
@@ -129,7 +140,7 @@ def render_cli_py(spec: ConfigSpec) -> str:
             updated = dict(parameters)
             for key, meta in PARAMETER_SCHEMA.items():
                 default = updated.get(key, "")
-                label = meta.get("description") or meta.get("name") or key
+                label = meta.get("description") or key
                 kind = meta.get("kind", "TextBox")
                 if meta.get("choices"):
                     print(f"Choices for {label}: {', '.join(map(str, meta['choices']))}", file=sys.stderr)
@@ -152,7 +163,6 @@ def render_cli_py(spec: ConfigSpec) -> str:
         '    parser.add_argument("--input-dir", type=Path)',
         '    parser.add_argument("--output-dir", type=Path)',
         '    parser.add_argument("--use-workflow-output-paths", action="store_true")',
-        '    parser.add_argument("--interactive", action="store_true", help="Prompt interactively for parameters")',
         '    parser.add_argument("--event-working-dir", type=Path)',
         '    parser.add_argument("--command-working-dir", type=Path)',
         '    parser.add_argument("--allow-command", action="append", default=[])',
@@ -160,27 +170,22 @@ def render_cli_py(spec: ConfigSpec) -> str:
         '    parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR", "OFF"], default=None, help="Audit log verbosity level")',
         '    parser.add_argument("--log-format", choices=["text", "jsonl"], default=None, help="Audit log output format")',
         '    parser.add_argument("--audit-log", type=Path, default=None, help="Optional file path to write step-by-step audit records")',
-        '    parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")',
     ]
+    if spec.parameters:
+        arg_lines.extend([
+            '    parser.add_argument("--interactive", action="store_true", help="Prompt interactively for parameters")',
+            '    parser.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE")',
+        ])
     if has_log:
         arg_lines.append('    parser.add_argument("--workflow-log", type=Path)')
         arg_lines.append('    parser.add_argument("--workflow-log-columns", type=Path)')
-    reserved_flags = {
-        "--as-of",
-        "--config",
-        "--input-dir",
-        "--output-dir",
-        "--log-level",
-        "--log-format",
-        "--audit-log",
-    }
-    for py_name in spec.parameters:
-        flag = "--" + py_name.replace("_", "-")
-        if flag in reserved_flags:
-            continue
-        arg_lines.append(
-            f'    parser.add_argument({flag!r}, dest="param__{py_name}", default=argparse.SUPPRESS)'
-        )
+    if spec.parameters:
+        arg_lines.extend([
+            '    for key in PARAMETER_SCHEMA:',
+            '        flag = "--" + key.replace("_", "-")',
+            '        if flag != "--as-of":',
+            '            parser.add_argument(flag, dest="param__" + key, default=argparse.SUPPRESS)',
+        ])
 
     arg_lines.extend(
         [
@@ -214,6 +219,10 @@ def render_cli_py(spec: ConfigSpec) -> str:
             "        output_dir=args.output_dir,",
             "        use_workflow_output_paths=args.use_workflow_output_paths,",
             "    )",
+        ]
+    )
+    if spec.parameters:
+        arg_lines.extend([
             '    defaults = config.get("parameters", {})',
             "    parameters = dict(defaults)",
             "    for item in args.overrides:",
@@ -227,25 +236,19 @@ def render_cli_py(spec: ConfigSpec) -> str:
             '            hint = f" Did you mean {matches[0]!r}?" if matches else ""',
             '            raise ValueError(f"Unknown --set parameter {key!r}. Valid parameters: {valid}.{hint}")',
             "        parameters[key] = value",
-        ]
-    )
-    for py_name in spec.parameters:
-        flag = "--" + py_name.replace("_", "-")
-        if flag in reserved_flags:
-            continue
-        arg_lines.append(f'    if hasattr(args, "param__{py_name}"):')
-        arg_lines.append(f'        parameters[{py_name!r}] = getattr(args, "param__{py_name}")')
-    if "__as_of__" in spec.python_param_names:
-        as_of_py = spec.python_param_names["__as_of__"]
+            '    parameters.update({key.removeprefix("param__"): value for key, value in vars(args).items()',
+            '                       if key.startswith("param__")})',
+        ])
+    if "__as_of__" in spec.python_param_names or "as_of" in spec.parameters:
+        as_of_py = spec.python_param_names.get("__as_of__", "as_of")
         arg_lines.append("    if args.as_of is not None:")
         arg_lines.append(f"        parameters[{as_of_py!r}] = args.as_of")
-    arg_lines.extend(
-        [
+    if spec.parameters:
+        arg_lines.extend([
             "    if args.interactive:",
             "        parameters = _prompt_interactive(parameters)",
             '    config["parameters"] = validate_parameters(parameters, defaults=defaults)',
-        ]
-    )
+        ])
     if has_log:
         arg_lines.append("    configure_workflow_logging(args.workflow_log, args.workflow_log_columns)")
     if has_events:
@@ -269,8 +272,7 @@ def render_cli_py(spec: ConfigSpec) -> str:
         + "\n\n"
         + import_block
         + "\n\n\n"
-        + prompt
-        + "\n\n\n"
+        + (prompt + "\n\n\n" if spec.parameters else "")
         + "\n".join(arg_lines)
         + "\n"
     )

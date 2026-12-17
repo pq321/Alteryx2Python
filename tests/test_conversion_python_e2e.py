@@ -195,11 +195,11 @@ def test_terminal_python_preserves_implicit_transform_results(tmp_path, nested, 
 import json
 import pandas as pd
 from generated.pipeline import transform
-out = transform({}, references={'reference_1': pd.read_csv('generated/references/reference_1.csv')})
+out = transform({}, references={'lookup_value': pd.read_csv('generated/references/lookup_value.csv')})
 print(json.dumps({key: value.to_dict('records') for key, value in out.items()}))
 """)
-    assert json.loads(actual) == {f"{first}:Output": [{"value": 5, "twice": 10}],
-                                  f"{second}:Output": [{"value": 5, "plus": 6}]}
+    assert json.loads(actual) == {"twice": [{"value": 5, "twice": 10}],
+                                  "plus": [{"value": 5, "plus": 6}]}
     assert (marker.read_text(encoding="utf-8") if marker.exists() else "") == ("" if disabled else "5\n")
 
 

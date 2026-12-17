@@ -30,7 +30,7 @@ def test_xmlparse_native_shapes(tmp_path: Path, optimization_level: int):
         builder.connect(input_id, node)
         sink = builder.add_csv_output(label + ".csv")
         builder.connect(node, sink)
-        return f"output_{sink}"
+        return label
 
     root = parse("root", source, '<ParseRoot value="True"/>')
     outer = parse("outer", source, '<ParseRoot value="True"/><ChildValues value="False"/><OuterXML value="True"/>')

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import textwrap
-from pprint import pformat
 
 
-def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
+def render_audit_utils_py() -> str:
     """Emit a framework-free stdlib logging module for step-by-step pipeline auditing."""
     return (
         textwrap.dedent(
@@ -16,6 +15,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
         from __future__ import annotations
 
         from datetime import datetime, timezone
+        from importlib.resources import files
         import json
         import logging
         from pathlib import Path
@@ -26,7 +26,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
         import pandas as pd
 
         PACKAGE_DIR = Path(__file__).resolve().parent
-        _SENSITIVE_KEYS = ("password", "secret", "token", "api_key", "apikey", "credential")
+        _SENSITIVE_KEYS = ("password", "secret", "token", "api_key", "apikey", "credential", "cookie", "authorization")
         _LEVEL_MAP = {
             "DEBUG": logging.DEBUG,
             "INFO": logging.INFO,
@@ -36,7 +36,9 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
         }
 
 
-        __STAGE_AUDIT__
+        _METADATA = json.loads(files(__package__).joinpath("audit.json").read_text(encoding="utf-8"))
+        _STAGE_AUDIT = _METADATA["stages"]
+        SOURCE_LABELS = _METADATA["labels"]
 
 
         def _redact_params(params: dict | None) -> dict:
@@ -229,17 +231,17 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                     payload,
                 )
 
-            def run_stage(self, func, /, *args, **kwargs):
-                name, label, description = self._stage_metadata(func)
+            def run_stage(self, func, /, *args, _stage=None, **kwargs):
+                name, label, description = self._stage_metadata(func, _stage)
                 return self.run_step(name, label, description, func, *args, **kwargs)
 
-            def skip_stage(self, func):
-                name, label, description = self._stage_metadata(func)
+            def skip_stage(self, func, *, _stage=None):
+                name, label, description = self._stage_metadata(func, _stage)
                 self.skip_step(name, label, description)
 
             @staticmethod
-            def _stage_metadata(func):
-                name = func.__name__
+            def _stage_metadata(func, stage):
+                name = stage or func.__name__
                 doc = (func.__doc__ or "").strip()
                 label, description = _STAGE_AUDIT.get(name, ("CustomStage", (doc or name).splitlines()[0]))
                 return name, label, description
@@ -393,6 +395,7 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
                     "kind": "pipeline_end",
                     "status": "failed",
                     "steps_executed": self._step_counter,
+                    **({"output_groups": self.output_groups} if self.output_groups else {}),
                     "error_type": type(error).__name__,
                     "error": str(error),
                     "duration_ms": round(total_ms, 2),
@@ -418,5 +421,4 @@ def render_audit_utils_py(stage_audit: dict[str, tuple[str, str]]) -> str:
         '''
         )
         .lstrip()
-        .replace("__STAGE_AUDIT__", "_STAGE_AUDIT = " + pformat(stage_audit))
     )

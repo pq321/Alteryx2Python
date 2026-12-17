@@ -16,12 +16,14 @@ def main():
     with capture.open(encoding="utf-8") as stream:
         expected = json.load(stream)["nodes"]
     stages = {
-        node["function"]: node for node in manifest["nodes"]
+        node.get("stage", node["function"]): node for node in manifest["nodes"]
         if node.get("stage_boundary", True) and not node.get("optimization")
     }
     sys.path.insert(0, str(package))
-    from audit_utils import AuditLogger
-    from cli import main as run_package
+    from importlib import import_module
+    import cli
+
+    AuditLogger = import_module(".audit_utils", cli.__package__).AuditLogger
 
     execute_stage = AuditLogger.run_stage
     compared = 0
@@ -30,7 +32,8 @@ def main():
     def compare_stage(self, function, /, *args, **kwargs):
         nonlocal compared, divergence
         result = execute_stage(self, function, *args, **kwargs)
-        node = stages.get(function.__name__)
+        name = kwargs.get("_stage", function.__name__)
+        node = stages.get(name)
         if divergence is not None or node is None:
             return result
         anchors = node["outputs"]
@@ -45,7 +48,7 @@ def main():
             compared += 1
             if diff["status"] != "match":
                 divergence = {
-                    "node_id": node["node_id"], "anchor": anchor, "function": function.__name__,
+                    "node_id": node["node_id"], "anchor": anchor, "function": node["function"],
                     "file": node.get("file", "pipeline.py"), "line": node["line"], **diff,
                 }
                 break
@@ -53,7 +56,7 @@ def main():
 
     AuditLogger.run_stage = compare_stage
     try:
-        return run_package(sys.argv[4:])
+        return cli.main(sys.argv[4:])
     finally:
         report.write_text(json.dumps({
             "compared_anchors": compared, "first_divergence": divergence,

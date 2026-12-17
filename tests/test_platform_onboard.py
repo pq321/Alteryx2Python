@@ -5,6 +5,7 @@ import csv
 import hashlib
 import importlib
 import json
+import tomllib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,7 +50,7 @@ def _compile(tmp_path, *, with_reference=False):
     workflow_path = _workflow(tmp_path / "Order Desk.yxmd", with_reference=with_reference)
     workflow = XmlWorkflowParser().parse(workflow_path)
     package = tmp_path / "standalone_orders"
-    ModularPackageGenerator().generate(workflow, optimization_level=2).write(package)
+    ModularPackageGenerator().generate(workflow, optimization_level=2, target="portable").write(package)
     return package
 
 
@@ -121,7 +122,7 @@ def test_build_pure_wheel_direct_import(tmp_path, import_paths):
     sys.path.insert(0, str(wheel))
     module = importlib.import_module("ayx_9_json")
     assert str(wheel) in module.__file__
-    config = _read_json(package / "config.yaml")
+    config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
     config["runtime"] = {"input_dir": str(tmp_path), "output_dir": str(tmp_path / "out")}
     (tmp_path / "orders.csv").write_text("Code\nA\nB\n", encoding="utf-8")
     frame = pd.DataFrame({"Code": ["A", "B"]})
@@ -146,7 +147,7 @@ def test_build_pure_wheel_direct_import(tmp_path, import_paths):
 def test_notebook_outputs_match_standalone_bytes(tmp_path, import_paths, platform, root_parameter, adapter, platform_options):
     package = _compile(tmp_path, with_reference=True)
     src_files = {path.relative_to(package): path.read_bytes() for path in package.rglob("*") if path.is_file()}
-    source_config = _read_json(package / "config.yaml")
+    source_config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
     assert source_config["references"]
     output_dir = tmp_path / platform
     report = onboard_package(package, output_dir, platform=platform)
@@ -259,7 +260,7 @@ def test_batch_convert_platform_and_onboard_cli(tmp_path, capsys):
         _workflow(source / desk / "Accounts.yxmd")
     compiled = tmp_path / "compiled"
     assert main([
-        "batch-convert", str(source), "--output-dir", str(compiled), "-O", "both", "--platform", "fabric",
+        "batch-convert", str(source), "--output-dir", str(compiled), "-O", "both", "--platform", "fabric", "--target", "portable",
     ]) == 0
     capsys.readouterr()
     batch = _read_json(compiled / "batch-manifest.json")
@@ -297,7 +298,7 @@ def test_batch_records_incomplete_and_invalid_packages(tmp_path):
         package.mkdir()
         (package / "pipeline.py").touch()
         (package / "runner.py").touch()
-    (source / "invalid" / "config.yaml").write_text("{", encoding="utf-8")
+    (source / "invalid" / "config.toml").write_text("{", encoding="utf-8")
     output = tmp_path / "onboarded"
     report = onboard_batch(source, output, platform="fabric")
     assert report["status"] == "completed_with_blockers"
@@ -341,7 +342,7 @@ def test_onboarded_notebook_runs_real_platform_adapter_with_zero_divergence(
     inputs.mkdir()
     (inputs / "orders.csv").write_text("Code\nA\nB\n", encoding="utf-8")
 
-    source_config = _read_json(package / "config.yaml")
+    source_config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
     as_of = "2026-12-02T09:00:00"
     source_config["runtime"] = {"input_dir": str(inputs), "output_dir": str(tmp_path / "baseline"), "as_of": as_of}
 

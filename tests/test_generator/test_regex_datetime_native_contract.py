@@ -27,7 +27,7 @@ def test_regex_datetime_designer_2025_1(tmp_path: Path, optimization_level: int)
         builder.connect(input_node, node)
         output_node = builder.add_csv_output(filename + ".csv")
         builder.connect(node, output_node)
-        return node, f"output_{output_node}"
+        return node, filename.lower()
 
     _, match = add_tool("RegEx", '<Field>Label</Field><RegExExpression value="^a"/><Method>Match</Method>'
                         '<Match><Field>Matched</Field><ErrorUnmatched value="False"/></Match>', label, "match")

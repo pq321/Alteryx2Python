@@ -659,7 +659,7 @@ def test_convert_offline_then_run_with_relocated_input_and_draft(tmp_path, capsy
     text = config.read_text(encoding="utf-8")
     spec = tomllib.loads(text)
     assert "do-not-copy" not in text
-    assert spec["outputs"][f"email_{email}"]["mode"] == "draft"
+    assert spec["outputs"]["email"]["mode"] == "draft"
     assert json.loads((package / "reports/conversion.json").read_bytes())["native_equivalence"] == "unverified"
     old = next(iter(spec["inputs"].values()))["path"]
     config.write_text(text.replace(json.dumps(old), '"local.xlsx"'), encoding="utf-8")

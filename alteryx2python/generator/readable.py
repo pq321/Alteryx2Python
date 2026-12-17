@@ -5,7 +5,6 @@ import ast
 import hashlib
 import inspect
 import json
-import keyword
 import re
 import textwrap
 from copy import deepcopy
@@ -22,7 +21,9 @@ from alteryx2python.generator.binding_lowering import (
     lower_action_tabular,
     python_anchor_aliases,
 )
+from alteryx2python.generator.business_layout import parameter_name, unique_key
 from alteryx2python.generator.expression_layout import row_helper
+from alteryx2python.generator.stage_names import _annotation_name, _ident as identifier
 from alteryx2python.generator.scalar import render_scalar, row_references
 from alteryx2python.generator.source_linker import (
     RemoveTracing,
@@ -39,7 +40,7 @@ from alteryx2python.tools.crew_macros import (
 )
 from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
 
-TEMPLATE_VERSION = 'readable-python/2.3.0'
+TEMPLATE_VERSION = 'readable-python/3.0.0'
 # Each entry uses the checked-in implementation as a versioned source template.
 # Metadata stubs, opaque model wrappers and graph interpreters are deliberately absent.
 SOURCE_TEMPLATES = frozenset({
@@ -56,11 +57,6 @@ SPECIAL_TEMPLATES = frozenset({'Formula', 'Filter', 'BlockUntilDone', 'ToolConta
     'LockInStreamOut',
     'MacroBoundaryInput', 'MacroOutput', 'MacroResult', 'MacroBatchEffect', 'ControlContainer', 'JupyterCode',
     'WaitASecond', 'WaitSeconds', 'CReWWaitASecond', 'CReWEnsureFields', 'FrequencyTable'} | BARRIER_TYPES)
-
-
-def identifier(value):
-    name = re.sub('[^a-zA-Z0-9_]+', '_', str(value)).strip('_').lower() or 'step'
-    return 'step_' + name if name[0].isdigit() or keyword.iskeyword(name) else name
 
 
 def _literal(value):
@@ -805,7 +801,7 @@ class ReadablePythonGenerator:
         if self.reusable:
             reserved_parameters.update(self.reusable.reserved_names | {'transform', 'bindings'})
         for parameter in self.parameters:
-            base = identifier(parameter['name'])
+            base = identifier(parameter_name(parameter))
             if base in reserved_parameters or base.endswith('_frame'):
                 base += '_input'
             name, suffix = base, 1
@@ -844,6 +840,7 @@ class ReadablePythonGenerator:
         if self.reusable:
             self.reusable.validate_order(order)
         shared_group_keys = {}
+        group_names, group_columns = set(), {}
         for edge in workflow.edges:
             source, sink = by_id[edge.source_node_id], by_id[edge.target_node_id]
             if source.tool_type != 'Summarize' or sink.tool_type != 'Sort' or {source.node_id, sink.node_id} & bindings_by_id.keys():
@@ -856,7 +853,11 @@ class ReadablePythonGenerator:
             if (groups and len(columns) == len(set(columns))
                     and all(not field.get('rename') or field['rename'] == field['field'] for field in group_fields)
                     and groups == [field['field'] for field in sink_config.get('sort_fields', [])]):
-                key_name = identifier('summary_group_keys_' + source.node_id).upper()
+                key_name = group_columns.get(tuple(groups))
+                if key_name is None:
+                    label = 'summary_group_keys_' + '_and_'.join(groups[:2])
+                    key_name = unique_key(label, group_names, "group_keys").upper()
+                    group_columns[tuple(groups)] = key_name
                 self.linker.definitions[key_name] = f'{key_name} = {groups!r}'
                 shared_group_keys.update({source.node_id: key_name, sink.node_id: key_name})
         variables = {}
@@ -898,9 +899,7 @@ class ReadablePythonGenerator:
                     connection_names[anchor] = connection_name
             if connection_names:
                 config['input_connection_names'] = connection_names
-            annotation = node.metadata.get('annotation', {}).get('Name', '')
-            if isinstance(annotation, dict):
-                annotation = annotation.get('text', '')
+            annotation = _annotation_name(node)
             roles = {'DbFileInput': 'load_data', 'TextInput': 'reference_data', 'Select': 'select_fields',
                      'Formula': 'calculate_fields', 'Filter': 'filter_rows', 'Sort': 'sort_rows',
                      'Summarize': 'summarize_rows', 'MacroBoundaryInput': 'macro_input',
@@ -1141,7 +1140,6 @@ class ReadablePythonGenerator:
                 args = ', '.join(input_vars.values())
                 kwargs = ', '.join(f'{value}={value}' for value in runtime_arguments)
                 call = f'{name}(' + ', '.join(value for value in [args, kwargs] if value) + ')'
-                calls.append('    # ' + node.tool_type + ' / source node ' + node_id)
                 guards = container_guards(node, by_id, workflow.edges, dynamic_containers=dynamic_containers)
                 conditions = ['False' if guard is None else f'len({variables[guard]}.index) > 0' for guard in guards]
                 missing_inputs = sorted((set(input_vars.values()) | {variables[guard] for guard in guards if guard is not None}) & possibly_missing_outputs)

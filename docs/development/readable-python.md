@@ -51,7 +51,15 @@ changed without recompilation; typed overflow/truncation; source overwrite gates
 
 Both export modes bind inputs in `parameters.py` and use `scalar.py` for scalar expressions. Package generation starts in `package_compiler.py`. The pipeline emitter orders nodes and records source locations. The lowering modules convert individual tools to operations, and `stage_emitter.py` groups compatible operations. Keep layout changes in `expression_layout.py` so line wrapping cannot change evaluation order or audit boundaries.
 
-Generated packages separate orchestration (`pipeline.py`), calculations (`transforms.py`), and runtime connections (`runner.py`). The CLI and Fabric runtime share the package's `settings.py`. Edit `config.toml` before onboarding. The YAML snapshot is for compatibility. The deployed Fabric configuration is a separate copy.
+The package template is `native-package/4.0.0` with manifest format 3. Regenerate into a fresh directory. Import `transform` and `run_pipeline` from the package root. The generated settings file is `config.toml`. Platform deployment settings have their own lifecycle.
+
+At the default `-O2`, `business_layout.py` names data sources, sinks, operations and parameters using annotations, workbook sheets, files, fields and question labels. Resolve collisions deterministically within each namespace. Preserve business numbers, file names and external contracts. A path override must leave business identifiers stable. Keep Alteryx identifiers in `manifest.json` and `audit.json` for diagnostics.
+
+`component_plan.py` operates on the scheduled calls and canonical operators. It assigns focused modules to larger workflows. Share a function only for identical pure bodies and signatures, keeping every call in its original position. Preserve the logical audit stage, including when a function is shared. Fuse only compatible, unguarded single-consumer chains within the same scope. Document extraction can stay with a following calculation, filter and pivot. Keep the parsing, null handling, ordering, duplicate and cast rules of each underlying operation.
+
+Links in `README.md` and `reports/maintainability.json` come from the final source. Use `manifest.json` → `nodes` to find the definition (`file`, `function`, `line`), invocation (`call_file`, `call_line`) and named bindings. Only stage boundaries expose pipeline variables. Eliminated nodes carry an optimization reason and may have no surviving location. `terminal_keys` maps terminal output anchors to returned keys. The maintenance report counts physical Python lines, including blanks and imports. Business lines cover the pipeline, computation modules and macros. The remainder covers I/O, helpers, adapters, settings, CLI and audit support.
+
+`-O0` retains trace hooks and individual calls for inspection. It can expose extra unused output anchors. Both modes omit isolated statically disabled branches. Dynamic guards and boundary connections stay explicit. The `strict` and `modern` choices govern field semantics independently of the layout.
 
 ### How workflow simplification works
 
@@ -71,9 +79,9 @@ Use `manifest.json`'s `optimization_provenance` to follow a fused or removed nod
 ### 2. Signatures
 - `optimize_workflow_ir(workflow, *, parameters=None, parameter_bindings=None, parameter_expressions=None) -> OptimizationResult`
 - `extract_config(opt, *, original_workflow=None, delivery_profile=None, log_event_ids=()) -> ConfigSpec`
-- `ModularPackageGenerator().generate(workflow, *, answers=None, constants=None, parameter_mode="dynamic", delivery_profile=None, log_event_ids=(), input_bindings=None) -> PackageArtifact`
+- `ModularPackageGenerator().generate(workflow, *, answers=None, constants=None, parameter_mode="dynamic", delivery_profile=None, log_event_ids=(), input_bindings=None, optimization_level=2, semantics="strict", target="local", setup_notes=()) -> PackageArtifact`
 - Generated package API `transform(tables, *, parameters=None, references=None, operations=None)` returns the final DataFrame for a single output and the named final results for multiple workflow sinks.
-- CLI: `alteryx2python readable <source> --output <dir_or_py> [--format auto|package|single-file]`
+- CLI: `alteryx2python readable <source> --output <dir_or_py> [--format auto|package|single-file] [--target local|fabric|databricks|portable]`
 
 ### 3. Contracts
 - **Strict Code vs. Input Decoupling**:
@@ -87,8 +95,9 @@ Use `manifest.json`'s `optimization_provenance` to follow a fused or removed nod
   - Keep distinct filters sequential so a later expression only sees surviving rows. The package can remove an identical deterministic filter on a true-only path and duplicate stable sorts with identical settings.
   - Batch Macro outputs use the declared mode. Validate column layout for AllSame, align by name for AutoByName, and validate widths and align by position for AutoByPosition.
 - **Adaptive Self-Contained Package Layout**:
-  - Always emit `__init__.py`, `__main__.py`, `config.toml`, `audit_utils.py`, `pipeline.py`, `transforms.py`, `runner.py`, `settings.py`, `cli.py`, `io_utils.py`, `manifest.json`, and `workflow.ir.json`.
-  - Emit `macros/` only when reusable/loop macros exist; emit `references/` only when multi-row `TextInput` tables exist; emit `helpers.py` only when non-vectorizable functions or specialized kernels are referenced.
+  - Every package contains `__init__.py`, `__main__.py`, `cli.py`, `settings.py`, `pipeline.py`, `runner.py`, `io_utils.py`, `adapters/`, `config.toml`, `audit_utils.py`, `audit.json`, `manifest.json`, `workflow.ir.json`, `canonical.ir.json`, `README.md`, `requirements.txt` and `reports/maintainability.json`.
+  - Emit `transforms.py`, `normalization.py`, `relationships.py`, `reporting.py` and `connections.py` only when their functions are used. Include `bindings.py`, `helpers.py`, `macros/` and `references/` on demand. Retain the transitive dependencies of generated calls. Reuse compatible helper definitions across computation and I/O modules.
+  - `local` includes filesystem support. `fabric` and `databricks` add the selected platform. `portable` includes both. A batch requested with `--platform` defaults to the matching target. A resume must match the template version, optimization levels, semantics, delivery profile and target of its checkpoint.
   - `runner.py` binds file readers, reference tables, workflow sinks, and external operations. `transform` accepts tables and operations from the caller and holds intermediate frames in local variables. The CLI can record structured execution diagnostics through `audit_utils.py`.
 - **Deterministic Operator Semantics**:
   - Emit clean, vectorized idiomatic Pandas (`df.assign`, `np.where`, `.loc`, `merge`, `groupby().agg()`) without `alteryx_schema` / `declare_field` noise by default.
@@ -110,6 +119,7 @@ Use `manifest.json`'s `optimization_provenance` to follow a fused or removed nod
 - **Bad**: Compiling from staged XML with `parameter_mode="specialized"` so `'inputs/1/trades.csv'` and `'APAC'` are hardcoded inside `pipeline.py`.
 
 ### 6. Tests Required
+- `tests/test_generator/test_business_layout.py` covers renumbering, source links, shared functions, wide tables, binding collisions, document extraction and isolated execution.
 - `tests/test_generator/test_ir_optimizer.py`: Select/Formula/Filter fusion, lossy truncation preservation, 1-row `TextInput + AppendFields` dynamic folding, 1-call macro inlining vs. 2-call deduplication vs. Batch/Iterative loop specs, container guard boundaries.
 - `tests/test_generator/test_package_compiler.py`: 7-question single-compile multi-config execution, in-memory final results, static truncation, Dynamic Input bindings, reference tables, workflow logging and email events.
 - `tests/test_parity_behavior/test_boundary_delivery.py`: Un-staged compilation during `resume_migration`, `case_config.json` binding, automatic `parameter_perturbation` and `empty_input` boundary differential verification.

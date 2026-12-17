@@ -71,7 +71,7 @@ def _designer_outputs(case, manifest):
     }])
 
 
-@pytest.mark.parametrize("mode", ["render", "combined", "app-batched", "engine-run"])
+@pytest.mark.parametrize("mode", ["render", "combined", "app-batched", "app-batched-error", "engine-run"])
 def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
     builder = WorkflowBuilder()
     source = builder.add_text_input(["Code"], [["one"], ["two"], ["one"]])
@@ -79,13 +79,19 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
         ("Amount", "Double", "8", 'IF [Code] = "one" THEN 1.2 ELSE 3.4 ENDIF'),
         ("GroupPath", "V_WString", "128", '"reports/" + "Default" + "-" + [Code] + ".xlsx"'),
     ])
+    app_error = mode == "app-batched-error"
+    if app_error:
+        message = builder._node("Message", '<When>All</When><Type>Error</Type>'
+                                '<MessageExpression>"error after workbooks"</MessageExpression>', (150, 100))
+        builder.connect(source, message)
+        source = message
     builder.connect(source, formula)
     table = builder._node("PortfolioComposerTable", """
         <TableMode>Basic</TableMode><GroupingFields><Field name="GroupPath" /></GroupingFields>
         <ShowHeader value="True" /><TableFields><Field name="Code" selected="True" />
         <Field name="Amount" selected="True" /></TableFields>
     """, (300, 100))
-    grouped = mode == "app-batched"
+    grouped = mode in {"app-batched", "app-batched-error"}
     batch = ('<BatchMode value="True" /><GroupField>GroupPath</GroupField>'
              '<FilenameModifier>ReplacePath</FilenameModifier>') if grouped else ""
     render = str(builder._node("PortfolioComposerRender", f"""
@@ -152,6 +158,11 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
         })
     else:
         _designer_outputs(case, manifest)
+        if app_error:
+            receipt_path = case / "designer-run.json"
+            receipt, = json.loads(receipt_path.read_bytes())
+            receipt.update(app_outcome="failed", output_files=[str(folder / name) for name, _ in workbooks])
+            write_json(receipt_path, [receipt])
 
     compare_args = ["demo", "compare", "--case", str(case), "--verbose"]
     if mode == "combined":
@@ -160,6 +171,8 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
     assert main(compare_args) == int(expected != "match")
     report = json.loads((case / "compare" / "acceptance.json").read_bytes())
     assert report["status"] == expected, report
+    if app_error:
+        assert report["native_status"] == report["targets"]["o2"]["status"] == "failed"
     workbook_rows = [row for row in report["sinks"] if row.get("render_filename")]
     assert {row["render_filename"] for row in workbook_rows} == {name for name, _ in workbooks}
     assert len(report["sinks"]) == len(workbooks) + (sink is not None)
@@ -344,7 +357,7 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert (case / "target-workflow.json").is_file()
     assert (case / "phase-two-candidate" / "pipeline.py").is_file()
     assert not (case / "phase_one.py").exists()
-    assert main(["demo", "compare", "--case", str(case)]) == 0
+    assert main(["demo", "compare", "--case", str(case), "--package-target", "fabric"]) == 0
     report_ref = json.loads((case / "presentation-result.json").read_bytes())["report"]
     report_path = case / report_ref
     assert report_path == case / "compare" / "acceptance.json"
@@ -357,7 +370,10 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
     captured = capsys.readouterr().out
     assert "-O0" not in captured and "-O2 package:" in captured
-    module = Path(report["targets"]["o2"]["package"]) / "transforms.py"
+    package = Path(report["targets"]["o2"]["package"])
+    assert json.loads((package / "manifest.json").read_bytes())["target"] == "fabric"
+    assert (package / "adapters/fabric_onelake.py").exists()
+    module = package / "transforms.py"
     original = module.read_bytes()
     module.write_bytes(original + b"\n# changed\n")
     assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 2
@@ -368,6 +384,73 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert main(["demo", "compare", "--case", str(case)]) == 2
     assert "Native sink artifacts changed after capture" in capsys.readouterr().out
     assert json.loads(report_path.read_bytes()) == report
+
+
+@pytest.mark.parametrize("capture", ["complete", "partial", "legacy", "unverified_answers", "missing"])
+def test_target_compares_only_outputs_captured_from_an_app_error(tmp_path, capsys, capture):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Code"], [["sample"]])
+    message = builder._node("Message", '<When>All</When><Type>Error</Type>'
+                            '<MessageExpression>"error after output"</MessageExpression>', (200, 100))
+    sink = builder.add_csv_output("result.csv")
+    builder.connect(source, message)
+    builder.connect(message, sink)
+    if capture == "partial":
+        second = builder.add_csv_output("second.csv")
+        builder.connect(message, second)
+    workflow = ET.fromstring(builder.render())
+    runtime = workflow.find("./Properties/RuntimeProperties")
+    ET.SubElement(runtime, "ModuleType").text = "Wizard"
+    if capture == "unverified_answers":
+        question = ET.SubElement(runtime.find("Questions"), "Question")
+        ET.SubElement(question, "Type").text = "NumericUpDown"
+        ET.SubElement(question, "Name").text = "threshold"
+        ET.SubElement(question, "ToolId", value="99")
+        ET.SubElement(question, "Default", value="1")
+    app = tmp_path / "app.yxwz"
+    ET.ElementTree(workflow).write(app, encoding="utf-8")
+    case = tmp_path / "case"
+    supplied = {"threshold": 1} if capture == "unverified_answers" else None
+    prepare_migration(app, case, supplied=supplied, include_probes=False, target_backend=True)
+    directory = case / "native"
+    manifest = verify_manifest(directory)
+    output = directory / manifest["sink_files"][str(sink)]
+    output.write_bytes(b"Code\r\nsample\r\n")
+    receipt = {
+        "workflow": str(directory / manifest["instrumented_file"]),
+        "status": "outputs_ready" if capture in {"complete", "unverified_answers"} else "app_failed",
+        "detail": "Designer error after output", "app_outcome": "failed",
+        "output_files": [] if capture == "missing" else [str(output)],
+        "finish_clicked": True,
+    }
+    receipt_path = case / "designer-run.json"
+    write_json(receipt_path, [receipt])
+    if capture == "legacy":
+        evidence = record_designer_evidence(directory, manifest, receipt, receipt_path=receipt_path)
+        evidence.pop("app_outcome")
+        write_json(directory / "designer-evidence.json", evidence)
+
+    assert main(["demo", "compare", "--case", str(case)]) == (0 if capture in {"complete", "legacy"} else 1)
+    report = json.loads((case / "compare" / "acceptance.json").read_bytes())
+    evidence = json.loads((directory / "designer-evidence.json").read_bytes())
+    if capture == "unverified_answers":
+        assert report["native_status"] == "incomplete"
+        assert not report["targets"]
+        return
+    assert report["native_status"] == "failed"
+    assert report["native_error"] == "Designer error after output"
+    assert report["comparison_scope"] == "outputs_from_failed_app"
+    if capture == "missing":
+        assert report["status"] == "incomplete"
+        assert not report["targets"] and not evidence["sink_artifacts"]
+        return
+    assert report["targets"]["o2"]["status"] == "failed"
+    result, = report["sinks"]
+    assert result["targets"]["o2"]["status"] == "match"
+    assert report["status"] == ("incomplete" if capture == "partial" else "match")
+    assert "Designer error after output" in capsys.readouterr().out
+    if capture == "partial":
+        assert f"Tool {second}" in report["unverified_native_sinks"][0]
 
 
 def test_target_isolates_and_pairs_dynamic_excel_outputs(tmp_path, capsys):

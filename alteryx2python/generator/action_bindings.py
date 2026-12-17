@@ -810,8 +810,8 @@ def _scalar_ast(expr):
     raise UnsupportedLowering(f"Cannot embed {op} in a data expression")
 
 
-def legacy_parameter_binding(binding):
-    """Adapt exact projections to the pre-Wave-2 metadata contract."""
+def direct_parameter_binding(binding):
+    """Identify single-parameter actions the adapter can resolve directly."""
     expr = binding.expression
     if expr.operation == "cell_text":
         expr = expr.arguments[0]
@@ -834,7 +834,7 @@ def legacy_parameter_binding(binding):
             or binding.kind not in {"file", "dynamic_template", "command", "cell", "detour", "disabled", "select"}
             or binding.kind == "select" and binding.expression.operation != "select_states"):
         return None
-    legacy = {"node_id": binding.node_id, "path": list(binding.path), "name": expr.value, "kind": binding.kind}
+    direct = {"node_id": binding.node_id, "path": list(binding.path), "name": expr.value, "kind": binding.kind}
     if binding.kind == "file" and (prefix or suffix):
-        legacy.update(prefix=prefix, suffix=suffix)
-    return legacy
+        direct.update(prefix=prefix, suffix=suffix)
+    return direct

@@ -43,13 +43,30 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         }
         write_json(evidence_path, evidence)
         return evidence
+    capture_manifest = manifest
+    app_failed = status == "failed" and instrumented.suffix.lower() == ".yxwz"
+    output_paths = None
+    if app_failed:
+        output_paths = {Path(path).resolve() for path in receipt.get("output_files", ())}
+        # Older receipts listed files by existence, including unchanged workbook seeds.
+        seeds = manifest.get("sink_seeds", {})
+        sink_files = {}
+        for node, filename in manifest.get("sink_files", {}).items():
+            path = directory / filename
+            if path.resolve() not in output_paths or not path.is_file() or not path.stat().st_size:
+                continue
+            seed = seeds.get(manifest.get("sink_owners", {}).get(node, node))
+            if seed and not receipt.get("run_started_utc") and file_hash(path) == file_hash(directory / seed):
+                continue
+            sink_files[node] = filename
+        capture_manifest = {**manifest, "sink_files": sink_files}
     hashes, snapshots, emitted = {}, {}, set()
     expected = {node["node_id"]: set() for node in manifest["nodes"]}
     for probe in manifest["probes"]:
         node_id, anchor = probe["node_id"], probe["anchor"]
         expected[node_id].add(anchor)
         path = directory / probe["file"]
-        if not path.is_file():
+        if not path.is_file() or (output_paths is not None and path.resolve() not in output_paths):
             continue
         emitted.add(node_id)
         hashes[path.name] = file_hash(path)
@@ -63,9 +80,9 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         except Exception:
             # The collector reports the unreadable anchor and still compares readable evidence.
             continue
-    sinks = native_sink_artifacts(directory, manifest)
-    sink_contents = native_sink_content_artifacts(directory, manifest)
-    renders = native_render_artifacts(directory, manifest)
+    sinks = native_sink_artifacts(directory, capture_manifest)
+    sink_contents = native_sink_content_artifacts(directory, capture_manifest)
+    renders = native_render_artifacts(directory, manifest, captured_paths=output_paths)
     if "sink_artifacts" in previous:
         ok, _, failures = verify_sink_artifacts(
             directory, manifest, previous["sink_artifacts"], previous.get("sink_content_artifacts")
@@ -74,8 +91,12 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
             raise ValueError(
                 f"Native delivery artifacts changed after Designer evidence was recorded ({'; '.join(failures)})"
             )
-    if "render_artifacts" in previous and previous["render_artifacts"] != renders:
-        raise ValueError("Native delivery artifacts changed after Designer evidence was recorded")
+    if "render_artifacts" in previous:
+        previous_renders = renders
+        if app_failed and not previous.get("app_outcome"):
+            previous_renders = native_render_artifacts(directory, manifest)
+        if previous["render_artifacts"] != previous_renders:
+            raise ValueError("Native delivery artifacts changed after Designer evidence was recorded")
     emitted.update(sinks)
     emitted.update(node for node, folder in workbook_folders(manifest).items() if renders[folder])
     skipped, containers = _skips(manifest, snapshots, expected, emitted, status)
@@ -95,6 +116,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         "source_sha256": manifest["source_sha256"], "instrumented_sha256": manifest["instrumented_sha256"],
         "answers": manifest.get("answers"), "output_sha256": hashes,
         "skipped_nodes": sorted(skipped), "node_outcomes": outcomes, "containers": containers,
+        **({"app_outcome": "failed", "detail": receipt.get("detail")} if app_failed else {}),
         **({"designer_receipt_sha256": receipt_hash} if receipt_hash else {}),
         **({"sink_artifacts": sinks} if manifest.get("sink_files") else {}),
         **({"sink_content_artifacts": sink_contents} if sink_contents else {}),

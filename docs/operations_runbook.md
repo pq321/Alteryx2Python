@@ -123,14 +123,18 @@ python -m pytest --no-cov tests/test_parity_behavior/test_target_delivery.py -q
 .\scripts\presentation.ps1 convert "C:\path\to\MyWorkflow.yxwz"
 ```
 
-This produces one optimized Python package under `Downloads\Alteryx2Python\packages\<workflow>`. Use `--output-dir "$HOME\Downloads"` to choose a different parent. Repeated exports get a timestamped folder and preserve your edits. The equivalent Python command is `python -m alteryx2python convert <workflow>`.
+This produces one optimized Python package with local filesystem support under `Downloads\Alteryx2Python\packages\<workflow>`. Use `--output-dir "$HOME\Downloads"` to choose a different parent. Repeated exports get a timestamped folder and preserve your edits. The equivalent Python command is `python -m alteryx2python convert <workflow>`.
+
+Use `--target fabric` or `--target databricks` to include a deployment adapter. Use `--target portable` to include both. Each target also supports local files. If `batch-convert` receives `--platform`, it includes that adapter automatically.
+
+Regenerate workflows into a fresh output folder after a template change. Read the new `config.toml` before applying overrides. Inputs, outputs, reference tables, parameters and macro calls use descriptive keys. Repeated names get a short suffix. Source tool numbers are available in `manifest.json` and in audit records. Use `-O0` with `readable` or `batch-convert` for per-tool tracing.
 
 **Already ran inspect?** Run `.\scripts\presentation.ps1 convert` to export the latest inspected workflow directly. This skips Designer, input staging and comparison. `[CONVERT] SUCCESS` means the package was written. It makes no claim about business data or Designer equivalence. For verification, follow Scenario 4.
 
 - Conversion uses the saved workflow settings and can reuse non-secret App answers from a matching inspection profile. Supply overrides with `--answers answers.json`, `--bind-input "762=C:\data\config.xlsx"` or `--macro-root C:\shared_macros`. Required macro definitions must be available to compile.
 - To reference staged Input Data files from an earlier preparation, pass `--case "C:\path\to\case"`. Conversion checks the source and snapshot hashes. Keep the case in place or change the paths before running the package. Cached field metadata alone cannot supply data rows.
 - Open `README.md` and `config.toml` in the printed package folder. Check `[inputs]`, `[parameters]` and the environment variable names under `[parameter_env]`. Relative input paths resolve beside the config file. Supply inaccessible network files and credentials before running the affected steps. `--verbose` lists the settings to review. `reports/conversion.json` records the export.
-- Email tools and workflow email events default to local `.eml` drafts. To enable sending, set `mode = "smtp"` only on the desired `[outputs.email_<id>]` or `[[events.hooks]]` entry. Check the server, port, encryption and address fields. Set `SMTP_USERNAME` and `SMTP_PASSWORD` in the runtime environment if authentication is enabled. No rebuild is needed. Review embedded code and external commands separately before running.
+- Email tools and workflow email events default to local `.eml` drafts. To enable sending, set `mode = "smtp"` only on the desired `[outputs.<email_key>]` or `[[events.hooks]]` entry. Check the server, port, encryption and address fields. Set `SMTP_USERNAME` and `SMTP_PASSWORD` in the runtime environment if authentication is enabled. No rebuild is needed. Review embedded code and external commands separately before running.
 - In the package folder run `python -m pip install -r requirements.txt`, provision any application-specific imports and run `python cli.py`.
 
 For developer options such as single-file output or tracing individual nodes use `readable`.
@@ -146,7 +150,8 @@ python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
 
 | Option | Values | When to Use |
 | --- | --- | --- |
-| `--format` | `auto` (default), `package`, `single-file` | Use `package` for production delivery and Fabric/Databricks onboarding (outputs `pipeline.py`, `transforms.py`, `io_utils.py`, `runner.py`, `settings.py`, `cli.py`, `__main__.py`, `config.toml`, `config.yaml`, `manifest.json`). Use `single-file` only for a quick single `.py` file (`--output my_script.py`). |
+| `--format` | `auto` (default), `package`, `single-file` | Use `package` for separate calculation modules and configuration. The `single-file` form takes a Python file path. |
+| `--target` | `local` (default), `fabric`, `databricks`, `portable` | Select the adapters included in a package. |
 | `--optimization-level`, `-O` | `2` (default), `0` | `2` = optimized delivery package (fused stages, cleaner code). `0` = unoptimized node-traceable debug package preserving every tool boundary. |
 | `--semantics` | `strict` (default), `modern` | `strict` enforces Alteryx fixed string widths/ANSI behavior. `modern` preserves full Unicode width and logs warnings instead of truncating. |
 | `--delivery-profile` | `xlsx-table-v1`, `html-draft-v1`, `html-smtp-v1` | Optional for Email. Drafts are the default. Select `html-smtp-v1` for live SMTP. A Render tool with no saved format may need an explicit format profile. |
@@ -185,34 +190,30 @@ python -m alteryx2python batch-convert "C:\path\to\MyWorkflow.yxmd" `
 python -m alteryx2python questions "C:\path\to\MyApp.yxwz"
 ```
 
-### 3.4 What Files Are Generated Inside the Package?
+### 3.4 Reading the generated package
 
-```text
-MyWorkflow_pkg/
-├── __init__.py        # Exposes transform() and run_pipeline()
-├── __main__.py        # Delegates `python <package_dir>` to cli.py:main()
-├── cli.py             # Standalone CLI entrypoint (argparse + --interactive + --config)
-├── settings.py        # Configuration parser and shared CLI/Fabric parameter validation
-├── pipeline.py        # High-level workflow orchestration (dataflow stages)
-├── transforms.py      # Per-stage pandas/Python transformation functions
-├── io_utils.py        # Self-contained CSV/Excel/YXDB/Blob/event I/O helpers
-├── runner.py          # Runtime wiring connecting config, I/O, and pipeline
-├── audit_utils.py     # Stdlib structured execution logger
-├── config.toml        # Human-editable runtime paths & App parameters
-├── config.yaml        # Compatibility snapshot of the initial settings
-├── manifest.json      # Node map, parameters, compiler/semantic hashes
-└── references/        # Embedded TextInput reference tables (if any)
-```
+Start with `README.md`. It links the scheduled calls in `pipeline.py` to their implementation and shows table dependencies. Smaller workflows may put all calculations in one module.
 
----
+| Task | Where to look |
+| --- | --- |
+| Change paths, answers or destinations | `config.toml` |
+| Follow a computation | `pipeline.py` and the referenced functions in `transforms.py`, `normalization.py`, `relationships.py` or `reporting.py` |
+| Review custom Python or external requests | `connections.py`, the relevant macro in `macros/` and operation settings |
+| Inspect embedded lookup data | `references/` |
+| Check supported dependencies | `requirements.txt` and the conditional imports in `README.md` |
+| Inspect file handling | `runner.py`, `io_utils.py` and `adapters/` |
+| Find a tool or a removed step | `manifest.json`, `audit.json`, `workflow.ir.json` and `canonical.ir.json` |
+| Check size, reused functions and largest helpers | `reports/maintainability.json` |
 
-Edit `config.toml` before running a package or onboarding it. The CLI and onboard command use this file when the manifest declares it. You can omit `config.yaml` for these packages. Legacy packages that declare no primary file still require matching settings when both files are present.
+Use `from my_package import transform, run_pipeline` for a package named `my_package`. Pass in-memory dataframes keyed by the new input and reference names to `transform`. It returns a single frame for one result or a mapping for multiple results. For configured file I/O, use `from my_package.io_utils import load_config` and call `run_pipeline(load_config())`.
 
-The generated YAML files use JSON syntax and require no additional dependency. Install `PyYAML` in the environment reading a custom YAML file if you use YAML-specific syntax. This applies to the standalone CLI, the onboard command and the Fabric notebook.
+Keep the generated directory together when moving it. `config.toml` is the package settings file. Onboarding creates separate platform settings. Direct `convert` also writes `reports/conversion.json`.
 
 ## 4. Scenario 2: Batch Convert Multiple Workflows, Folders, or YXZP Archives
 
 Use `batch-convert` to convert an entire directory tree, multiple selected files, or `.yxzp`/`.zip` Alteryx packages directly into standalone Python packages **in parallel, without Alteryx Designer and without input data**.
+
+Use a fresh output directory for the first run. To resume an interruption, repeat the same command with `--resume`. The compiler checks the package template, target, optimization levels, semantics and delivery profile before reusing completed sources.
 
 ### 4.1 Basic Batch Conversion
 
@@ -427,6 +428,7 @@ If you only want Python, run `.\scripts\presentation.ps1 convert` after inspecti
 - Useful flags:
   - `--case "C:\path\to\...\case"` — compare a specific case folder instead of `latest.json`.
   - `--outcome success` — manually attest Designer outcome when running Designer manually rather than via UI automation.
+  - `--package-target fabric` includes the Fabric adapter in the exact package compared in this step. Use `databricks` or `portable` as needed. Local files remain the execution target during comparison.
   - `--timeout 900` — timeout for the standalone `-O2` run.
 
 #### Step 4 — Deliver (Generate Summary Markdown & Verify Receipt Integrity)
@@ -448,14 +450,11 @@ If you only want Python, run `.\scripts\presentation.ps1 convert` after inspecti
 
 ## 7. Scenario 5: Running a Generated Standalone Python Package (No Alteryx, No Repo Required)
 
-Every generated package directory (whether from `readable`, `batch-convert`, or `demo compare` → `case\compare\o2\package`) is **100% self-contained**:
-- Zero dependency on Alteryx Designer
-- Zero dependency on the `alteryx2python` repository
-- Requires only Python 3.11+ with standard data libraries (`pandas`, `openpyxl`, `numpy`, etc.)
+The generated Python runs independently of Designer and this repository. Use Python 3.11 or later. Review `requirements.txt` and any embedded Python imports, install the packages in your execution environment, and supply the configured data files.
 
 ### 7.1 Entrypoints: Package Directory vs `cli.py`
 
-Both commands below are **100% equivalent**:
+The package directory and `cli.py` invoke the same command-line entry point.
 
 ```powershell
 # Style A: Run the package directory (Python automatically runs __main__.py -> cli.py:main())
@@ -506,8 +505,8 @@ Then pass parameter flags directly, via `--set KEY=VALUE`, or via a custom `--co
 ```powershell
 # Option A: Pass parameter flags directly (example flag names from --help)
 python -I -X utf8 "C:\path\to\o2\package" `
-  --date-121 "2026-10-13" `
-  --text-box-94 "Trade1013.csv" `
+  --report-date "2026-10-13" `
+  --trade-file "Trade1013.csv" `
   --use-workflow-output-paths
 
 # Option B: Pass a JSON/TOML/YAML override config file
@@ -536,6 +535,8 @@ python -I -X utf8 "C:\path\to\o2\package" `
 `onboard` packages one generated Python package (or an entire `batch-convert` folder) into ready-to-upload **Microsoft Fabric Python Notebook** artifacts (`.ipynb` + pure-Python `.whl` + `config.fabric.yaml`).
 
 ### 8.1 Step 1 — Generate the Fabric Deployment Bundle Locally
+
+For a new conversion, select `--target fabric` or `--target portable` at export. For a Designer case, include `--package-target fabric` or `--package-target portable` during `demo compare` so the verified package contains the adapter.
 
 For a case verified through Steps 1–3, run Step 4 against that case and use the `-O2` package path shown in `delivery-summary.md`. The default path is `<case>\compare\o2\package`. Review any `coarse_match` differences before deployment. If the case has only `phase-two-candidate`, check the blocker details in the Step 3 comparison report.
 
@@ -670,7 +671,7 @@ Fabric and Databricks onboarding default to `runtime.skip_delay_commands: true` 
 Set `RUN_PARAMS_JSON` using the Python parameter names from `config.fabric.yaml` → `parameters`:
 
 ```python
-RUN_PARAMS_JSON = '{"date_121": "2026-10-13", "text_box_94": "Trade1013.csv"}'
+RUN_PARAMS_JSON = '{"report_date": "2026-10-13", "trade_file": "Trade1013.csv"}'
 ```
 
 > **Note on third-party Python packages (e.g., `openpyxl`)**:  

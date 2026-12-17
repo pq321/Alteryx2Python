@@ -96,7 +96,7 @@ def test_union_reconciles_decimal_scales_and_future_mixed_input(tmp_path, compil
     transform = compile_package(workflow, facts=facts)
 
     def run_package(run):
-        actual = transform({f"input_{node}": _output(run, node) for node in (left, right)})
+        actual = transform({"left": _output(run, left), "right": _output(run, right)})
         _assert_same_frame(_output(run, union), actual)
         return actual
 
@@ -111,7 +111,7 @@ def test_union_reconciles_decimal_scales_and_future_mixed_input(tmp_path, compil
 
 
 def test_grouped_summarize_keeps_exact_boxed_int64_and_classic_null_order(tmp_path, compile_package):
-    source_path = tmp_path / "trades.yxdb"
+    path = tmp_path / "trades.yxdb"
     frame = pd.DataFrame(
         {"Desk": ["Z", "A", "A", None], "Amount": [7, 9007199254740993, None, 2]}, dtype=object,
     )
@@ -119,15 +119,15 @@ def test_grouped_summarize_keeps_exact_boxed_int64_and_classic_null_order(tmp_pa
         {"name": "Desk", "type": "V_WString", "size": 20},
         {"name": "Amount", "type": "Int64", "size": 8},
     ]
-    write_yxdb_table(source_path, frame)
+    write_yxdb_table(path, frame)
     builder = WorkflowBuilder()
-    source = _read_node(builder, source_path, yxdb=True)
+    source = _read_node(builder, path, yxdb=True)
     summary = builder.add_summarize([("Desk", "GroupBy", "Desk"), ("Amount", "Sum", "Total")])
     builder.connect(source, summary)
     workflow = _workflow(builder, tmp_path)
     phase_one = _phase_one(workflow)
 
-    actual = compile_package(workflow)({f"input_{source}": _output(phase_one, source)})
+    actual = compile_package(workflow)({path.stem: _output(phase_one, source)})
     _assert_same_frame(_output(phase_one, summary), actual)
     assert pd.isna(actual["Desk"].iloc[0])
     assert actual["Desk"].tolist()[1:] == ["A", "Z"]
@@ -168,7 +168,7 @@ def test_select_places_unknown_and_respects_saved_order(
         phase_one = _phase_one(workflow)
     transform = compile_package(workflow)
     with pytest.warns(RuntimeWarning, match="truncated to 3 characters"):
-        actual = transform({f"input_{source}": _output(phase_one, source)})
+        actual = transform({path.stem: _output(phase_one, source)})
     _assert_same_frame(_output(phase_one, select), actual)
     assert list(actual) == expected_columns
     assert actual["Book"].tolist() == ["ABC"]
@@ -197,7 +197,7 @@ def test_forced_cast_select_keeps_order_of_preceding_select(tmp_path, compile_pa
     workflow = _workflow(builder, tmp_path)
     phase_one = _phase_one(workflow)
 
-    actual = compile_package(workflow)({f"input_{source}": _output(phase_one, source)})
+    actual = compile_package(workflow)({path.stem: _output(phase_one, source)})
     _assert_same_frame(_output(phase_one, cast), actual)
     assert list(actual) == ["B", "A"]
     assert actual.iloc[0].tolist() == [10, 20]
@@ -226,8 +226,8 @@ def test_appendfields_open_target_uses_collision_names_on_later_run(tmp_path, co
 
     def run_package(run):
         return transform(
-            {f"input_{target}": _output(run, target)},
-            references={f"reference_{source}": _output(run, source)},
+            {"trades": _output(run, target)},
+            references={"lookup_limit": _output(run, source)},
         )
 
     _assert_same_frame(_output(baseline, append), run_package(baseline))
@@ -266,7 +266,7 @@ def test_formula_and_multifield_declare_all_null_decimals_for_csv(tmp_path, comp
     workflow = _workflow(builder, tmp_path)
     phase_one = _phase_one(workflow)
 
-    actual = compile_package(workflow)({f"input_{source}": _output(phase_one, source)})
+    actual = compile_package(workflow)({path.stem: _output(phase_one, source)})
     _assert_same_frame(_output(phase_one, cleanse, "Output26"), actual)
     assert actual[["Amount", "Amount_Copy"]].iloc[0].tolist() == [Decimal(0), Decimal(0)]
     declared = {field["name"]: (field["type"], field["size"]) for field in actual.attrs["alteryx_schema"]}
@@ -300,7 +300,7 @@ def test_multirowformula_sorts_interleaved_groups_and_respects_boundaries(
     workflow = _workflow(builder, tmp_path)
     phase_one = _phase_one(workflow)
 
-    actual = compile_package(workflow)({f"input_{source}": _output(phase_one, source)})
+    actual = compile_package(workflow)({path.stem: _output(phase_one, source)})
     _assert_same_frame(_output(phase_one, multirow), actual)
     assert actual["Value"].tolist() == [5, 20, 10, 30]
     assert [None if pd.isna(value) else value for value in actual["Previous"]] == expected

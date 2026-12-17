@@ -3,6 +3,7 @@
 import ast
 import importlib
 import json
+import tomllib
 import subprocess
 import sys
 from pathlib import Path
@@ -96,7 +97,7 @@ def _compile_command(tmp_path, program, arguments, *, write_source="", write_sou
     workflow = tmp_path / "runcommand.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
     package = tmp_path / f"fabric_runcommand_{tmp_path.name}"
-    ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=2).write(package)
+    ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=2, target="fabric").write(package)
     return package
 
 
@@ -123,7 +124,7 @@ def fabric_run(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
 
     def run(package, **runtime):
-        config = json.loads((package / "config.yaml").read_bytes())
+        config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
         config.setdefault("runtime", {}).update(runtime)
         config["profile"] = {"adapter": "fabric_onelake", "options": {
             "files_root": str(mount), "input_subdir": "shortcut", "output_subdir": "output",
@@ -216,7 +217,9 @@ def test_onboard_fabric_documents_delay_and_warns_about_windows_command(tmp_path
                       "input_file": "inputs/2/source.csv", "output_file": r"\\host\share\result.csv",
                       "working_dir": r"C:\temp"},
     }
-    (package / "config.yaml").write_text(json.dumps({"operations": operations}), encoding="utf-8")
+    from alteryx2python.generator.config_extractor import _toml_scalar
+
+    (package / "config.toml").write_text(f"operations = {_toml_scalar(operations)}", encoding="utf-8")
 
     output = tmp_path / "fabric"
     report = onboard_package(package, output, platform="fabric", build_wheel=False)
@@ -226,7 +229,7 @@ def test_onboard_fabric_documents_delay_and_warns_about_windows_command(tmp_path
         "command_2": {**operations["command_2"], "input_file": "source.csv", "output_file": "result.csv",
                       "working_dir": ""},
     }
-    assert json.loads((package / "config.yaml").read_bytes())["operations"] == operations
+    assert tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))["operations"] == operations
     warnings = json.loads((output / "deployment.json").read_bytes())["path_warnings"]
     assert len(warnings) == 2
     assert any("working directory" in warning and "local scratch" in warning for warning in warnings)

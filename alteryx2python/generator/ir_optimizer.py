@@ -427,12 +427,28 @@ class _IROptimizer:
         self.workflow.edges = [edge for edge in self.workflow.edges if edge.edge_id not in ignored]
         disabled = statically_disabled_members(self.workflow.nodes, dynamic_containers=dynamic_containers)
         if disabled:
-            removed = unresolved_graph_nodes(self.workflow) & disabled
+            # Disconnected disabled components cannot affect any live stream, even
+            # in trace mode. Keep boundary guards wherever an edge crosses out
+            # of the disabled region, in either direction.
+            neighbors = {}
+            for edge in self.workflow.edges:
+                neighbors.setdefault(edge.source_node_id, set()).add(edge.target_node_id)
+                neighbors.setdefault(edge.target_node_id, set()).add(edge.source_node_id)
+            isolated = set(disabled)
+            pending = [key for key in disabled if neighbors.get(key, set()) - disabled]
+            while pending:
+                key = pending.pop()
+                if key in isolated:
+                    isolated.remove(key)
+                    pending.extend(neighbors[key] & isolated)
+            cycles = unresolved_graph_nodes(self.workflow) & disabled
+            removed = isolated | cycles
             self.workflow.nodes = [node for node in self.workflow.nodes if node.node_id not in removed]
             self.workflow.edges = [edge for edge in self.workflow.edges
                                    if edge.source_node_id not in removed and edge.target_node_id not in removed]
             for node_id in removed:
-                self._record_elimination(node_id, None, "eliminated", "disabled_container_cycle")
+                reason = "disabled_container_cycle" if node_id in cycles else "disabled_container_branch"
+                self._record_elimination(node_id, None, "eliminated", reason)
         self._prune_static_detours()
         self._classify_and_process_macros()
         self._prune_static_detours()

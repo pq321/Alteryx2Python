@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -17,11 +18,11 @@ from alteryx2python.workflow_generator import WorkflowBuilder
 from alteryx2python.yxdb_writer import write_yxdb_table
 
 
-def _build_and_compile(tmp_path: Path, builder: WorkflowBuilder, *, name: str = "wf.yxmd"):
+def _build_and_compile(tmp_path: Path, builder: WorkflowBuilder, *, name: str = "wf.yxmd", target="local"):
     yxmd = tmp_path / name
     yxmd.write_text(builder.render(), encoding="utf-8")
     workflow = XmlWorkflowParser().parse(yxmd)
-    return ModularPackageGenerator().generate(workflow, optimization_level=2)
+    return ModularPackageGenerator().generate(workflow, optimization_level=2, target=target)
 
 
 def _add_csv_input(builder: WorkflowBuilder, file_path: str) -> int:
@@ -88,7 +89,7 @@ def test_onboard_preserves_windows_acl_inheritance(tmp_path: Path):
     src = builder.add_text_input(["Amount"], [[10], [20]])
     sink = builder.add_csv_output("out.csv")
     builder.connect(src, sink)
-    artifact = _build_and_compile(tmp_path, builder)
+    artifact = _build_and_compile(tmp_path, builder, target="fabric")
     pkg_dir = tmp_path / "pkg"
     artifact.write(pkg_dir)
 
@@ -121,7 +122,7 @@ def test_config_toml_takes_precedence_and_supports_column_aliases(tmp_path: Path
     pkg_dir = tmp_path / "pkg"
     artifact.write(pkg_dir)
 
-    # Modify ONLY config.toml (leaving config.yaml untouched) to add column_aliases
+    # Modify config.toml to add column_aliases
     input_key = next(iter(artifact.config_spec.inputs))
     cfg_path = pkg_dir / "config.toml"
     cfg_text = cfg_path.read_text(encoding="utf-8")
@@ -235,7 +236,6 @@ def test_readable_conditional_formulas_compact_specs_and_accurate_audit(tmp_path
 
     artifact = _build_and_compile(tmp_path, builder)
     transforms_src = artifact.files["transforms.py"]
-    audit_src = artifact.files["audit_utils.py"]
 
     # 1. Multi-branch conditional formulas lower to readable if/elif/else helpers without redundant formula_truth
     assert "def _calc_break_type(row):" in transforms_src
@@ -250,15 +250,7 @@ def test_readable_conditional_formulas_compact_specs_and_accurate_audit(tmp_path
     assert "summarize_fields = [" in transforms_src
 
     # 3. Audit descriptions reflect real Summarize and Sort configurations (never "Sort by []")
-    import ast
-
-    audit_tree = ast.parse(audit_src)
-    stage_audit = next(
-        ast.literal_eval(node.value)
-        for node in audit_tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "_STAGE_AUDIT" for t in node.targets)
-    )
+    stage_audit = json.loads(artifact.files["audit.json"])["stages"]
     summaries = " | ".join(summary for _, summary in stage_audit.values())
     assert "Sort by []" not in summaries
     assert "Sort by [Region Asc, Total_Exposure Desc]" in summaries

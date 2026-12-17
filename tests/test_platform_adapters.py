@@ -21,7 +21,7 @@ EXPECTED_ROWS = [("trade", "desk", "amount"), ("T03", "EMEA", 22), ("T01", "APAC
 
 def _compile(builder, root, name):
     workflow = XmlWorkflowParser().parse_xml(builder.render(), root / "source.yxmd")
-    ModularPackageGenerator().generate(workflow).write(root / name)
+    ModularPackageGenerator().generate(workflow, target="portable").write(root / name)
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +67,8 @@ def generated(tmp_path_factory):
         patch.syspath_prepend(str(root))
         yield SimpleNamespace(
             api=importlib.import_module("platform_package"),
-            adapters=importlib.import_module("platform_package.adapters"),
+            fabric=importlib.import_module("platform_package.adapters.fabric_onelake"),
+            databricks=importlib.import_module("platform_package.adapters.databricks"),
             io=importlib.import_module("platform_package.io_utils"),
         )
 
@@ -241,7 +242,7 @@ def test_databricks_delta_default_and_file_storage_override(generated, tmp_path,
     path = str(tmp_path / "external")
     config = {"inputs": {"file": {"storage": "volumes"}, "table": {"delta_path": path}}}
     read_local = Mock()
-    adapter = generated.adapters.DatabricksAdapter(
+    adapter = generated.databricks.DatabricksAdapter(
         config=config, volume_root=tmp_path, default_format="delta", read_local=read_local,
     )
     assert adapter.read_table("inputs", "file", "file label") is read_local.return_value
@@ -252,7 +253,7 @@ def test_databricks_delta_default_and_file_storage_override(generated, tmp_path,
 
 def test_fabric_delta_dependency_is_optional(generated, monkeypatch):
     monkeypatch.setitem(sys.modules, "deltalake", None)
-    adapter = generated.adapters.FabricOneLakeAdapter(workspace="w", lakehouse="lh", default_format="delta")
+    adapter = generated.fabric.FabricOneLakeAdapter(workspace="w", lakehouse="lh", default_format="delta")
     with pytest.raises(ImportError, match="pip install deltalake"):
         adapter.read_table("inputs", "incoming", "Input Data")
     with pytest.raises(NotImplementedError, match="missing.*FabricOneLakeAdapter"):
@@ -261,7 +262,7 @@ def test_fabric_delta_dependency_is_optional(generated, monkeypatch):
 
 def test_fabric_delta_writes_dataframes_without_native_arrow_export(generated, tmp_path, monkeypatch, delta):
     monkeypatch.delattr(pd.DataFrame, "__arrow_c_stream__", raising=False)
-    adapter = generated.adapters.FabricOneLakeAdapter(tables_root=tmp_path, default_format="delta")
+    adapter = generated.fabric.FabricOneLakeAdapter(tables_root=tmp_path, default_format="delta")
     source = pd.DataFrame({"amount": [7, 22]}, index=[2, 4])
 
     assert adapter.write_table(source, "trades", "Trade data") == str(tmp_path / "trades")
@@ -283,7 +284,7 @@ def test_mounted_operations_and_explicit_injection(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     package = importlib.import_module("platform_directory_package")
     io = importlib.import_module("platform_directory_package.io_utils")
-    adapters = importlib.import_module("platform_directory_package.adapters")
+    adapters = importlib.import_module("platform_directory_package.adapters.local_fs")
     config = io.load_config(input_dir=tmp_path / "unused", output_dir=tmp_path / "local")
     root = tmp_path / "mount"
     (root / "incoming" / "scan").mkdir(parents=True)
@@ -293,7 +294,7 @@ def test_mounted_operations_and_explicit_injection(tmp_path, monkeypatch):
         package.run_pipeline(config)
         assert (root / kind / "files.csv").read_text(encoding="utf-8-sig").splitlines() == ["FileName,exists", "one.csv,True"]
 
-    operation = f"directory_{directory}"
+    operation, = config["operations"]
     adapter = adapters.LocalFilesystemAdapter(
         None, lambda frame, key, label: io.write_output_table(frame, config, key),
         {operation: lambda: pd.DataFrame({"FileName": ["virtual.csv"], "FullPath": ["virtual.csv"]}),
@@ -313,7 +314,7 @@ def test_fabric_abfss_listing_and_operation_delegation(generated, monkeypatch):
     monkeypatch.setitem(sys.modules, "notebookutils", SimpleNamespace(fs=SimpleNamespace(ls=listing)))
     read_blob = Mock()
     fallback = Mock()
-    adapter = generated.adapters.FabricOneLakeAdapter(
+    adapter = generated.fabric.FabricOneLakeAdapter(
         config={"operations": {"directory": {"directory": "scan", "file_spec": "*.csv"}}},
         files_root=root, input_subdir="incoming", operations={"blob": read_blob, "directory": fallback},
     )

@@ -16,6 +16,50 @@ from test_migration import app_fixture
 RUNNER = Path(__file__).resolve().parents[2] / "scripts" / "designer_click_run.ps1"
 
 
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("pwsh") is None, reason="Windows PowerShell 7 is required")
+def test_app_output_capture_keeps_only_fresh_readable_files(tmp_path):
+    script = tmp_path / "capture.ps1"
+    script.write_text(
+        """
+$ErrorActionPreference = 'Stop'
+$runner, $folder = $args
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($runner, [ref]$null, [ref]$null)
+foreach ($name in @('Get-ReadyArtifact', 'Get-ReadableAppArtifact', 'Get-AppOutputCapture')) {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $false)
+    Invoke-Expression $definition.Extent.Text
+}
+$started = [DateTime]::UtcNow.AddSeconds(-1)
+$fresh = Join-Path $folder 'result.csv'
+$stale = Join-Path $folder 'existing.xlsx'
+$locked = Join-Path $folder 'locked.yxdb'
+$reports = [IO.Directory]::CreateDirectory((Join-Path $folder 'reports')).FullName
+$workbook = Join-Path $reports 'daily.xlsx'
+foreach ($path in @($fresh, $stale, $locked, $workbook)) { [IO.File]::WriteAllText($path, 'result') }
+[IO.File]::SetLastWriteTimeUtc($stale, $started.AddMinutes(-1))
+$case = @{ artifacts = @($fresh, $stale, $locked); renderFolders = @($reports) }
+$stream = [IO.File]::Open($locked, 'Open', 'Write', 'ReadWrite')
+try { $partial = Get-AppOutputCapture $case $started }
+finally { $stream.Dispose() }
+$case.artifacts = @($fresh, $locked)
+$complete = Get-AppOutputCapture $case $started
+@{ partial = $partial; complete = $complete } | ConvertTo-Json -Depth 4
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(["pwsh", "-NoProfile", "-File", str(script), str(RUNNER), str(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=15)
+    captures = json.loads(result.stdout)
+    assert captures["partial"] == {
+        "complete": False, "files": [str(tmp_path / "result.csv"), str(tmp_path / "reports" / "daily.xlsx")],
+    }
+    assert captures["complete"] == {
+        "complete": True, "files": [str(tmp_path / name) for name in ("result.csv", "locked.yxdb", "reports/daily.xlsx")],
+    }
+
+
 def test_designer_does_not_reuse_report_when_publication_failed(tmp_path, monkeypatch):
     from alteryx2python.parity import migration
 

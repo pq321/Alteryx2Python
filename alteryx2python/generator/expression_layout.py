@@ -7,6 +7,25 @@ import ast
 from alteryx2python.generator.stage_names import _field_name
 
 
+def column_list(prefix, names, suffix="", *, width=95):
+    """Wrap between columns, preserving exact names and column order."""
+    line = prefix + repr(names) + suffix
+    if len(line) <= width:
+        return [line]
+    indent = " " * (len(prefix) - len(prefix.lstrip()))
+    lines = [prefix + "["]
+    row = ""
+    for name in names:
+        value = repr(name) + ","
+        if row and len(indent) + len(row) + len(value) + 5 > width:
+            lines.append(indent + "    " + row)
+            row = ""
+        row = f"{row} {value}" if row else value
+    if row:
+        lines.append(indent + "    " + row)
+    return [*lines, indent + "]" + suffix]
+
+
 def _condition(test: ast.expr) -> str:
     if isinstance(test, ast.BoolOp) and len(ast.unparse(test)) > 78:
         op = "and" if isinstance(test.op, ast.And) else "or"

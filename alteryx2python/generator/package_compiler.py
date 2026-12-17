@@ -12,6 +12,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from alteryx2python.generator.binding_lowering import BindingSourceLinker
+from alteryx2python.generator.business_layout import TARGETS
 from alteryx2python.generator.config_extractor import ConfigSpec, extract_config, secret_parameter
 from alteryx2python.generator.ir_optimizer import OptimizationResult, optimize_workflow_ir
 from alteryx2python.generator.macro_emitter import (
@@ -20,6 +21,7 @@ from alteryx2python.generator.macro_emitter import (
     _append_macro_bindings,
     _macro_call_sites,
 )
+from alteryx2python.generator.package_docs import package_docs
 from alteryx2python.generator.package_templates import (
     render_audit_utils_py,
     render_cli_py,
@@ -34,11 +36,11 @@ from alteryx2python.generator.parameters import (
     prepare_parameters,
     validate_target_options,
 )
-from alteryx2python.generator.pipeline_emitter import _SubgraphEmitter
+from alteryx2python.generator.pipeline_emitter import SCOPE_SOURCE, _SubgraphEmitter
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import WorkflowIR
 
-PACKAGE_TEMPLATE_VERSION = "native-package/3.3.0"
+PACKAGE_TEMPLATE_VERSION = "native-package/4.0.0"
 
 
 def _clear_secret_defaults(workflow: WorkflowIR) -> None:
@@ -88,27 +90,54 @@ class PackageArtifact:
     def config_toml(self) -> str:
         return self.files["config.toml"]
 
+    def delivery_files(self) -> dict[str, str]:
+        """Use the same finalized sidecars for filesystem and in-memory exports."""
+        return {
+            **self.files,
+            "manifest.json": json.dumps(self.manifest, indent=2, ensure_ascii=False) + "\n",
+            "workflow.ir.json": json.dumps(asdict(self.workflow), indent=2, ensure_ascii=False) + "\n",
+        }
+
     def write(self, destination: str | Path) -> list[Path]:
         dest = Path(destination)
         if dest.exists() and any(dest.iterdir() if dest.is_dir() else [dest]):
             raise FileExistsError(f"Use a fresh destination; target already exists: {dest}")
         dest.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
-        for rel_posix, content in sorted(self.files.items()):
+        for rel_posix, content in sorted(self.delivery_files().items()):
             target = dest / Path(rel_posix)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8", newline="")
             written.append(target)
-        manifest_path = dest / "manifest.json"
-        ir_path = dest / "workflow.ir.json"
-        manifest_path.write_text(
-            json.dumps(self.manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        ir_path.write_text(
-            json.dumps(asdict(self.workflow), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        written.extend([manifest_path, ir_path])
         return written
+
+
+def _complete_source_map(original, opt, mappings):
+    """Account for removed tools without inventing a location in the delivered Python."""
+    source = {node.node_id: node for node in original.nodes}
+    emitted = {item["node_id"]: item for item in mappings}
+    for item in mappings:
+        item["original"] = item["node_id"] in source
+        status = opt.provenance.get(item["node_id"], {}).get("status", "retained")
+        item["status"] = status if item.get("stage_boundary", True) else "fused"
+    for key in dict.fromkeys([*source, *opt.provenance]):
+        if key in emitted:
+            continue
+        info = opt.provenance.get(key, {"status": "eliminated", "reason": "configuration_only"})
+        target = emitted.get(info.get("target_node_id"), {})
+        node = source.get(key)
+        entry = {
+            "node_id": key, "source_tool_id": node.source_tool_id if node else key,
+            "tool_type": node.tool_type if node else info["reason"],
+            "original": key in source, "status": info["status"], "optimization": info,
+            "outputs": [], "variables": {},
+        }
+        if not target and entry["status"] == "retained":
+            entry["status"] = "configuration_only"
+        for field in ("function", "file", "line", "stage", "call_file", "call_line"):
+            if field in target:
+                entry[field] = target[field]
+        mappings.append(entry)
 
 
 class ModularPackageGenerator:
@@ -128,11 +157,15 @@ class ModularPackageGenerator:
         portable_staged_inputs: bool = False,
         optimization_level: int = 2,
         semantics: str = "strict",
+        target: str = "local",
+        setup_notes: tuple[str, ...] = (),
     ) -> PackageArtifact:
         log_event_ids = tuple(log_event_ids)
         original = deepcopy(workflow)
 
         validate_target_options(optimization_level, semantics)
+        if target not in TARGETS:
+            raise ValueError(f"Unknown package target: {target}")
         if parameter_mode != "dynamic":
             raise UnsupportedLowering("Phase 2 packages require dynamic parameter bindings")
         if workflow.metadata.get("configuration_applied"):
@@ -193,6 +226,8 @@ class ModularPackageGenerator:
             log_event_ids=log_event_ids,
             runtime_facts=runtime_facts,
             debug_trace=optimization_level == 0,
+            setup_notes=setup_notes,
+            target=target,
             semantics=semantics,
         )
 
@@ -206,6 +241,8 @@ class ModularPackageGenerator:
         runtime_facts: dict[str, Any] | None = None,
         debug_trace: bool = False,
         semantics: str = "strict",
+        target: str = "local",
+        setup_notes: tuple[str, ...] = (),
     ) -> PackageArtifact:
         config_spec = extract_config(
             opt, original_workflow=original, delivery_profile=delivery_profile, log_event_ids=log_event_ids
@@ -223,7 +260,7 @@ class ModularPackageGenerator:
             )
             for key, spec in macro_specs.items()
         }
-        _append_macro_bindings(opt, config_spec, macro_configs)
+        macro_labels = _append_macro_bindings(opt, config_spec, macro_configs)
 
         from alteryx2python.runtime.executor import workflow_uses_amp
 
@@ -236,6 +273,7 @@ class ModularPackageGenerator:
             helper_linker=helper_linker,
             amp_engine=amp_engine,
             debug_trace=debug_trace,
+            target=target,
             semantics=semantics,
             macro_configs=macro_configs,
         )
@@ -245,6 +283,8 @@ class ModularPackageGenerator:
         emitter.needs_render_pdf = "render_pdf" in formats
         emitter.needs_email = any(fmt.startswith("email_") for fmt in formats)
         pipeline_py, node_mappings = emitter.compile_pipeline()
+        for section, labels in macro_labels.items():
+            emitter.io_labels[section].update(labels)
 
         # Emit macro modules ONLY when reusable or loop macros exist
         macro_files: dict[str, str] = {}
@@ -270,17 +310,15 @@ class ModularPackageGenerator:
                     raise
 
         config_toml = config_spec.to_toml()
-        import tomllib
-
-        config_yaml = {**tomllib.loads(config_toml), "profile": {"adapter": "local_fs"}}
         files: dict[str, str] = {
             "__init__.py": render_init_py(),
             "__main__.py": render_main_py(),
             "config.toml": config_toml,
-            "config.yaml": json.dumps(config_yaml, ensure_ascii=False, indent=2) + "\n",
-            "audit_utils.py": render_audit_utils_py(emitter.stage_audit),
+            "audit_utils.py": render_audit_utils_py(),
+            "audit.json": json.dumps({"stages": emitter.stage_audit, "labels": emitter.io_labels},
+                                     ensure_ascii=False, indent=2) + "\n",
             "pipeline.py": pipeline_py,
-            "transforms.py": emitter.transforms_source,
+            **emitter.component_files,
             "canonical.ir.json": json.dumps(emitter.canonical_plan.to_dict(), indent=2, ensure_ascii=False)
             + "\n",
             "runner.py": emitter.runner_source,
@@ -290,16 +328,33 @@ class ModularPackageGenerator:
                 config_spec,
                 needs_excel_in=emitter.needs_excel_in,
                 needs_excel_out=emitter.needs_excel_out,
+                excel_actions=any(
+                    binding["kind"] == "option" and binding["path"][-1] == "OutputOption"
+                    for graph in (opt.workflow, *(macro.workflow for macro in macro_specs.values()))
+                    for binding in graph.metadata.get("action_bindings", ())
+                ),
                 needs_render_html=emitter.needs_render_html,
                 needs_render_xlsx=emitter.needs_render_xlsx,
                 needs_render_pdf=emitter.needs_render_pdf,
                 needs_email=emitter.needs_email,
                 needs_commands=emitter.needs_commands,
                 needs_events=bool(config_spec.events),
+                mounted=target != "local",
+                shared_helpers=helper_linker,
             ),
         }
-        files.update(render_io_adapters())
+        if emitter.uses_scope:
+            files["bindings.py"] = SCOPE_SOURCE
+        files.update(render_io_adapters(target))
 
+        if helper_linker.definitions:
+            imported = {
+                alias.name
+                for path, source in {**files, **macro_files}.items() if path.endswith(".py") and "helpers import" in source
+                for stmt in ast.walk(ast.parse(source)) if isinstance(stmt, ast.ImportFrom) and stmt.module == "helpers"
+                for alias in stmt.names
+            }
+            helper_linker.retain_dependencies(imported)
         if helper_linker.definitions:
             files["helpers.py"] = (
                 '"""Specialized pure helper routines."""\n\n' + helper_linker.render() + "\n"
@@ -327,6 +382,7 @@ class ModularPackageGenerator:
             "evaluate_expression",
             "parse_expression",
         )
+        trees = {}
         for rel_path, content in files.items():
             if not rel_path.endswith(".py"):
                 continue
@@ -338,6 +394,7 @@ class ModularPackageGenerator:
                 if source_line:
                     message += f"\n{source_line}"
                 raise SyntaxError(message, (rel_path, err.lineno, err.offset, err.text)) from err
+            trees[rel_path] = parsed
             for item in ast.walk(parsed):
                 mods = (
                     [item.module or ""]
@@ -349,44 +406,30 @@ class ModularPackageGenerator:
             if any(tok in content for tok in forbidden_tokens):
                 raise UnsupportedLowering(f"Runtime interpreter leaked into generated file {rel_path}")
 
-        # Attach provenance mapping for eliminated/fused source nodes so `demo deliver` can locate every original node_id!
-        mapped_by_id = {m["node_id"]: m for m in node_mappings}
-        for orig_id, prov in opt.provenance.items():
-            if orig_id in mapped_by_id:
-                continue
-            target_id = prov.get("target_node_id")
-            target_entry = mapped_by_id.get(target_id) if target_id else None
-            node_mappings.append(
-                {
-                    "node_id": orig_id,
-                    "source_tool_id": orig_id,
-                    "tool_type": prov.get("reason", "optimized"),
-                    "function": target_entry["function"] if target_entry else "transform",
-                    "line": target_entry["line"] if target_entry else 1,
-                    "file": target_entry["file"] if target_entry else "pipeline.py",
-                    "optimization": prov,
-                    "outputs": [],
-                    "variables": {},
-                }
-            )
+        _complete_source_map(original, opt, node_mappings)
+        files.update(package_docs(original, config_spec, files, trees, node_mappings, extra_notes=setup_notes))
 
         from alteryx2python.runtime.app_config import FILE_QUESTIONS
 
         file_hashes = {k: hashlib.sha256(v.encode("utf-8")).hexdigest() for k, v in sorted(files.items())}
         manifest: dict[str, Any] = {
-            "format_version": 2,
+            "format_version": 3,
+            "target": target,
+            "code_layout": "traceable" if debug_trace else "business",
             "template_version": PACKAGE_TEMPLATE_VERSION,
             "artifact_kind": "package",
             "entrypoint": "pipeline.py",
             "cli_entrypoint": "cli.py",
             "config_file": "config.toml",
-            "transforms_file": "transforms.py",
+            "components": sorted(emitter.component_files),
+            "maintenance_report": "reports/maintainability.json",
             "workflow_id": original.workflow_id,
             "source_sha256": original.source_hash,
             "generated_sha256": file_hashes["pipeline.py"],
             "file_sha256": file_hashes,
             "delivery_profile": delivery_profile,
             "config_schema": config_spec.to_dict(),
+            "terminal_keys": emitter.terminal_keys,
             "clock_parameter": config_spec.python_param_names.get("__as_of__"),
             "file_parameters": sorted(
                 key for key, meta in config_spec.parameter_meta.items() if meta.get("kind") in FILE_QUESTIONS

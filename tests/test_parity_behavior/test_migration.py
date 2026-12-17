@@ -132,6 +132,10 @@ def test_amp_excel_copy_preserves_sheet_selection_and_cell_values(tmp_path, monk
     script_hash = file_hash(script)
     code = script.read_text(encoding="utf-8")
     assert 'R5300.xlsx' not in code and 'inputs/1/' not in code
+    # Other workflows use the same delivery folder name in this pytest process.
+    for name in list(sys.modules):
+        if name == package.name or name.startswith(package.name + "."):
+            monkeypatch.delitem(sys.modules, name)
     monkeypatch.syspath_prepend(str(package.parent))
     transform = importlib.import_module(package.name).transform
     import pandas as pd
@@ -279,7 +283,7 @@ def test_dynamic_input_and_grouped_render_migration(tmp_path, excel):
     assert snapshot.as_posix() not in pipeline
     assert not (delivery / "phase_two.py").exists()
     replay = json.loads((delivery / "case_config.json").read_text(encoding="utf-8"))
-    assert replay["operations"]["dynamic_input_2"]["schema_reference"].startswith(snapshot.as_posix())
+    assert replay["operations"]["dynamic_input_input_path"]["schema_reference"].startswith(snapshot.as_posix())
     outputs = case / "delivery/delivery-output"
     filename = f'report-{datetime.fromisoformat(manifest["as_of"]):%Y%m%d%H%M%S}.xlsx'
     assert list(workbook_artifacts(outputs)) == [filename]

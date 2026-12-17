@@ -15,6 +15,8 @@ from typing import Any
 import pandas as pd
 
 from alteryx2python.generator.ir_optimizer import OptimizationResult
+from alteryx2python.generator.business_layout import operation_name, parameter_name, table_name, unique_key
+from alteryx2python.generator.stage_names import _annotation_name
 from alteryx2python.file_capabilities import resolve_file_capability, split_table_reference
 from alteryx2python.generator.native_io import _portable_input, csv_field_length
 from alteryx2python.generator.source_linker import UnsupportedLowering
@@ -93,13 +95,6 @@ def _pure_path(raw: str) -> PurePosixPath | PureWindowsPath:
     return win if win.drive or "\\" in raw else PurePosixPath(raw)
 
 
-def _node_annotation(node: NodeIR) -> str:
-    ann = node.metadata.get("annotation", {}).get("Name", "")
-    if isinstance(ann, dict):
-        ann = ann.get("text", "")
-    return str(ann or "").strip()
-
-
 @dataclass
 class ConfigSpec:
     """Structured external configuration and extracted reference files for a package."""
@@ -126,6 +121,8 @@ class ConfigSpec:
     python_param_names: dict[str, str] = field(default_factory=dict)  # logical/Question/User name -> python kwarg
     workflow_base: str = ""
     parameter_env: dict[str, str] = field(default_factory=dict)
+    operation_key_by_node: dict[str, str] = field(default_factory=dict)
+    macro_name_by_node: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -260,16 +257,6 @@ def _render_config_toml(spec: ConfigSpec) -> str:
     return "\n".join(blocks) + "\n"
 
 
-def _unique_key(stem: str, used: set[str], fallback: str) -> str:
-    base = _slug(stem, fallback)
-    candidate, idx = base, 1
-    while candidate in used:
-        idx += 1
-        candidate = f"{base}_{idx}"
-    used.add(candidate)
-    return candidate
-
-
 def _extract_user_constants_used(workflow: WorkflowIR) -> dict[str, Any]:
     """Find User.* workflow constants referenced in active nodes or events."""
     all_consts = workflow.metadata.get("workflow_constants", {})
@@ -375,12 +362,18 @@ def extract_config(
     alteryx_csv_outputs = alteryx_csv_outputs or set()
     sink_bindings = attachment_bindings(workflow, redirect_sinks=True)
 
-    used_param_py: set[str] = {"config", "df", "input_dir", "output_dir"}
+    # All exposed keys must work in a generated signature and as CLI flags.
+    used_param_py = {
+        "config", "df", "input_dir", "output_dir", "operations", "macro_scope", "workflow_errors",
+        "params", "pd", "np", "left_df", "right_df", "input_df", "targets_df", "source_df",
+        "help", "set", "interactive", "use_workflow_output_paths", "event_working_dir",
+        "command_working_dir", "allow_command", "workflow_log", "workflow_log_columns",
+        "log_level", "log_format", "audit_log",
+    }
     # 1. Register Analytic App Questions & folded 1-row TextInput parameters
     for param in opt.parameters:
         orig_name = str(param["name"])
-        base_py = _slug(param.get("python_name") or orig_name, "param")
-        py_name = _unique_key(base_py, used_param_py, "param")
+        py_name = unique_key(parameter_name(param), used_param_py, "param")
         spec.python_param_names[orig_name] = py_name
         spec.python_param_names[f"Question.{orig_name}"] = py_name
         default_val = param.get("default")
@@ -405,7 +398,7 @@ def extract_config(
     # 2. Register referenced User.* workflow constants into [parameters]
     for const_key, const_val in _extract_user_constants_used(workflow).items():
         short = const_key.removeprefix("User.")
-        py_name = _unique_key(f"user_{_slug(short)}", used_param_py, "user_var")
+        py_name = unique_key(f"user_{_slug(short)}", used_param_py, "user_var")
         spec.python_param_names[const_key] = py_name
         if secret_parameter(short):
             spec.parameter_env[py_name] = py_name.upper()
@@ -430,7 +423,7 @@ def extract_config(
     if any(name in wf_dump for name in ("DATETIMENOW", "DATETIMETODAY", "DATETIMESTART")) or any(
         n.tool_type == "DateTimeNow" for n in workflow.nodes
     ):
-        py_name = _unique_key("as_of", used_param_py, "as_of")
+        py_name = unique_key("as_of", used_param_py, "clock")
         spec.python_param_names["__as_of__"] = py_name
         spec.parameters[py_name] = ""
         spec.parameter_meta[py_name] = {
@@ -505,10 +498,21 @@ def extract_config(
                       for binding in workflow.metadata.get("action_bindings", ())
                       if binding["kind"] == "file_format"}
 
+    dynamic_nodes = {item["node_id"] for item in workflow.metadata.get("action_bindings", ())}
+    used_operations = set()
+    used_macros = set()
+    saved_nodes = {node.node_id: node for node in source_wf.nodes}
     # 3. Extract I/O & Reference nodes
     for node in workflow.nodes:
         cfg = node.normalized_config
         kind = node.tool_type
+
+        if kind in {"MacroSubgraphCall", "MacroLoopCall"}:
+            macro = node.metadata.get("loop_macro_key") or node.metadata["reusable_macro_key"]
+            spec.macro_name_by_node[node.node_id] = unique_key(_annotation_name(node) or macro, used_macros, "macro")
+        if kind in {"DynamicInput", "BlobInput", "Directory", "RunCommand"}:
+            operation = unique_key(operation_name(node), used_operations, "operation")
+            spec.operation_key_by_node[node.node_id] = operation
 
         if kind == "DbFileInput":
             file_val = str(cfg.get("file", ""))
@@ -522,8 +526,16 @@ def extract_config(
 
             explicit_binding = bool(cfg.get("explicit_input_binding"))
             portable = _portable_input(raw, cfg.get("base_dir"), explicit_binding=explicit_binding) if raw else ""
-            stem = _node_annotation(node) or f"input_{node.node_id}"
-            key = _unique_key(stem, used_inputs, "source")
+            name_path, name_sheet = raw, selector
+            if explicit_binding:
+                saved = saved_nodes.get(node.node_id)
+                original_file = saved.normalized_config.get("file", "") if saved else ""
+                name_path, name_sheet = _split_alteryx_file_reference(
+                    original_file, (cfg.get("file_attributes") or {}).get("FileFormat")
+                )
+            stem = table_name(node, "inputs", path=name_path, sheet=name_sheet, parameter=file_param_by_node.get(node.node_id),
+                              dynamic=node.node_id in dynamic_nodes)
+            key = unique_key(stem, used_inputs, "source")
             spec.input_key_by_node[node.node_id] = key
 
             has_header = _header_row(cfg)
@@ -627,7 +639,7 @@ def extract_config(
                 raise UnsupportedLowering(f"DynamicInput #{node.node_id}: {exc}") from exc
             raw, separator, selector = split_table_reference(template, options.get("excel_driver"))
             filename_mode = options.pop("filename_mode")
-            spec.operations[f"dynamic_input_{node.node_id}"] = {
+            spec.operations[operation] = {
                 "template": _pure_path(raw).as_posix() + separator + selector,
                 "expected_suffix": _pure_path(raw).suffix.lower(),
                 "behaviour": behaviour,
@@ -637,10 +649,10 @@ def extract_config(
                 "logical_base": cfg.get("base_dir") or str(Path(workflow.source_file).parent),
             }
             if node.node_id in dynamic_template_params:
-                spec.operations[f"dynamic_input_{node.node_id}"]["parameter"] = dynamic_template_params[node.node_id]
+                spec.operations[operation]["parameter"] = dynamic_template_params[node.node_id]
 
         elif kind == "Directory":
-            spec.operations[f"directory_{node.node_id}"] = {
+            spec.operations[operation] = {
                 "directory": _pure_path(str(cfg.get("directory", "."))).as_posix(),
                 "file_spec": str(cfg.get("file_spec", "*.*")),
                 "include_subdirs": bool(cfg.get("include_subdirs", False)),
@@ -652,12 +664,12 @@ def extract_config(
             if any(binding["node_id"] == node.node_id for binding in workflow.metadata.get("action_bindings", ())):
                 keys = ("file_name", "modify_method", "modify_filename_field", "stop_on_error",
                         "split_blobs", "blob_chunk_size", "native_output")
-                spec.operations[f"blob_input_{node.node_id}"] = {
+                spec.operations[operation] = {
                     "blob_config": {key: cfg[key] for key in keys if key in cfg},
                 }
             else:
-                spec.operations[f"blob_input_{node.node_id}"] = {"options": list(target_blob_input_options(cfg))}
-            spec.operations[f"blob_input_{node.node_id}"]["logical_base"] = (
+                spec.operations[operation] = {"options": list(target_blob_input_options(cfg))}
+            spec.operations[operation]["logical_base"] = (
                 cfg.get("base_dir") or str(Path(workflow.source_file).parent)
             )
 
@@ -665,7 +677,7 @@ def extract_config(
             from alteryx2python.tools.bloboutput import blob_output_options
 
             field, path, method, filename_field = blob_output_options(cfg)
-            key = _unique_key(_node_annotation(node) or f"output_{node.node_id}", used_outputs, "output")
+            key = unique_key(table_name(node, "outputs", path=path), used_outputs, "blob")
             spec.output_key_by_node[node.node_id] = key
             spec.outputs[key] = {
                 "path": path, "format": "blob", "blob_field": field,
@@ -676,14 +688,14 @@ def extract_config(
         elif kind == "RunCommand":
             from alteryx2python.tools.delivery import command_source_options
 
-            spec.operations[f"command_{node.node_id}"] = {
+            spec.operations[operation] = {
                 key: cfg.get(key) or ""
                 for key in ("program_name", "arguments", "working_dir", "input_file", "output_file")
             }
             options = command_source_options(cfg.get("input_file", ""), cfg.get("write_source_options"))
             if options:
                 kind_name, limit, arguments = options
-                spec.operations[f"command_{node.node_id}"].update(
+                spec.operations[operation].update(
                     write_source_kind=kind_name, write_source_limit=-1 if limit is None else limit,
                     write_source_arguments=list(arguments),
                 )
@@ -705,8 +717,8 @@ def extract_config(
             normalized = [_normalize_row(r, fields_list) for r in rows]
             inferred = _infer_types(pd.DataFrame(normalized, columns=fields_list, dtype=object))
 
-            stem = _node_annotation(node) or f"reference_{node.node_id}"
-            key = _unique_key(stem, used_refs, "reference")
+            stem = table_name(node, "references")
+            key = unique_key(stem, used_refs, "reference")
             spec.reference_key_by_node[node.node_id] = key
             rel_csv = f"references/{key}.csv"
 
@@ -740,8 +752,9 @@ def extract_config(
         elif kind == "DbFileOutput":
             file_val = str(cfg.get("file", ""))
             raw, selector = _split_alteryx_file_reference(file_val, (cfg.get("file_attributes") or {}).get("FileFormat"))
-            stem = _node_annotation(node) or f"output_{node.node_id}"
-            key = _unique_key(stem, used_outputs, "output")
+            stem = table_name(node, "outputs", path=raw, sheet=selector, parameter=file_param_by_node.get(node.node_id),
+                              dynamic=node.node_id in dynamic_nodes)
+            key = unique_key(stem, used_outputs, "output")
             spec.output_key_by_node[node.node_id] = key
 
             limit = _max_records(cfg)
@@ -817,7 +830,7 @@ def extract_config(
                 entry = delivery_tools.render_options(cfg, delivery_profile)
             except (ValueError, NotImplementedError) as exc:
                 raise UnsupportedLowering(str(exc)) from exc
-            key = _unique_key(_node_annotation(node) or f"output_{node.node_id}", used_outputs, "report")
+            key = unique_key(table_name(node, "outputs", path=entry.get("filename"), dynamic=node.node_id in dynamic_nodes), used_outputs, "report")
             spec.output_key_by_node[node.node_id] = key
             if any(binding["node_id"] == node.node_id and binding["kind"] == "file"
                    for binding in workflow.metadata.get("action_bindings", ())):
@@ -831,21 +844,20 @@ def extract_config(
             validation = validate_delivery_config(node, cfg, delivery_profile)
             if validation["defects"]:
                 raise UnsupportedLowering("; ".join(issue["detail"] for issue in validation["defects"]))
-            key = _unique_key(f"email_{node.node_id}", used_outputs, "email")
+            key = unique_key(_annotation_name(node) or "email", used_outputs, "email")
             spec.output_key_by_node[node.node_id] = key
             profile = delivery_tools.email_delivery_profile(delivery_profile)
-            filename = f"email-{node.node_id}.eml" if profile == delivery_tools.PROFILE else ""
+            filename = f"email-{node.node_id}.eml"
             fields = (
                 "enabled", "from", "from_is_field", "to", "to_is_field", "cc", "cc_is_field", "bcc", "bcc_is_field",
                 "subject", "subject_is_field", "body", "body_is_field", "body_enabled", "plain_body", "attachments",
                 "encryption", "use_auth",
             )
             spec.outputs[key] = {
-                "path": filename,
+                "path": filename if profile == delivery_tools.PROFILE else "",
                 "filename": filename,
                 "mode": "smtp" if profile == delivery_tools.SMTP_PROFILE else "draft",
                 "format": "email_smtp" if profile == delivery_tools.SMTP_PROFILE else "email_draft",
-                "node_id": node.node_id,
                 **{field: cfg[field] for field in fields if field in cfg},
                 "smtp_server": cfg.get("smtp_server") or "",
                 "smtp_port": cfg.get("smtp_port") or "",

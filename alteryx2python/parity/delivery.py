@@ -303,7 +303,7 @@ def _delivery_case_config(artifact: PackageArtifact, workflow, manifest: dict, r
         if seed := seeds.get(owners.get(node_id, node_id)):
             overrides.setdefault("outputs", {})[key] = {"initial_workbook": str(seed)}
     for node_id, binding in runtime.get("command_bindings", {}).items():
-        key = f"command_{node_id}"
+        key = artifact.config_spec.operation_key_by_node.get(node_id)
         if key in artifact.config_spec.operations:
             overrides.setdefault("operations", {})[key] = binding
     aliases = runtime["input_path_aliases"]
@@ -312,7 +312,7 @@ def _delivery_case_config(artifact: PackageArtifact, workflow, manifest: dict, r
             if key.startswith("blob_input_"):
                 overrides.setdefault("operations", {})[key] = {"path_aliases": aliases}
     for node_id, dynamic in manifest.get("dynamic_inputs", {}).items():
-        key = f"dynamic_input_{node_id}"
+        key = artifact.config_spec.operation_key_by_node.get(node_id)
         if key in artifact.config_spec.operations:
             overrides.setdefault("operations", {})[key] = {
                 "input_dir": str(original.parent),
@@ -931,17 +931,19 @@ def _failed_stage(audit_path, nodes, pipeline_path, stderr_lines):
         return None
     if failed is None:
         return None
-    matching = [node for node in nodes if node.get("function") == failed["step"] and not node.get("optimization")]
+    matching = [node for node in nodes if node.get("stage", node.get("function")) == failed["step"]
+                and not node.get("optimization")]
+    function = matching[0]["function"] if matching else failed["step"]
     node_ids = [node["node_id"] for node in matching]
     module = matching[0].get("file", pipeline_path.name) if matching else pipeline_path.name
     code_line = matching[0]["line"] if matching else None
     for trace_line in reversed(stderr_lines):
         location = re.match(r'^\s*File "([^"]+)", line (\d+), in (.+)$', trace_line)
-        if location and Path(location[1]) == pipeline_path.with_name(module) and location[3] == failed["step"]:
+        if location and Path(location[1]) == pipeline_path.with_name(module) and location[3] == function:
             code_line = int(location[2])
             break
     return {
-        "function": failed["step"], "step_index": failed["step_index"], "tool": failed["tool"],
+        "function": function, "step_index": failed["step_index"], "tool": failed["tool"],
         "type": failed["error_type"], "message": failed["error"], "node_ids": node_ids,
         **({"node_id": node_ids[0]} if len(node_ids) == 1 else {}),
         **({"file": module, "line": code_line} if code_line else {}),

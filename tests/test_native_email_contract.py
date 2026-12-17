@@ -1,6 +1,7 @@
 from email import policy
 from email.parser import BytesParser
 import importlib
+import json
 import os
 from pathlib import Path
 import smtplib
@@ -200,17 +201,20 @@ def test_plain_body_and_output_binding(tmp_path):
 
 def test_generated_email_attaches_output_written_after_email_node(tmp_path):
     builder = WorkflowBuilder()
-    source = builder.add_text_input(["attachment"], [["output:output_3"]])
+    source = builder.add_text_input(["attachment"], [["output:producer"]])
     email = builder._node("Email", '<From>sender@example.test</From><To>to@example.test</To>'
         '<PlainBody value="True"/><Body>literal</Body><Attachments><Attachment><Value>attachment</Value>'
         '<ValueIsField value="True"/></Attachment></Attachments>', (1, 0))
     sink = builder.add_csv_output("producer.csv")
-    assert sink == 3
     builder.connect(source, email)
     builder.connect(source, sink)
     workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / "mail.yxmd")
     result = draft_package(workflow, tmp_path)
     assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "target/reports/maintainability.json").read_bytes())
+    owners = {item["name"]: item["used_by"] for item in report["helpers"]}
+    for alias in ("queue_email_delivery", "flush_email_deliveries"):
+        assert alias in owners[f"_delivery_{alias}"]
     output = tmp_path / "generated"
     message = BytesParser(policy=policy.default).parsebytes((output / f"email-{email}.eml").read_bytes())
     attached = next(message.iter_attachments())

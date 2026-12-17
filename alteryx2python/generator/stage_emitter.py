@@ -8,29 +8,18 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
+from alteryx2python.generator.component_plan import can_fuse, plan_components
 from alteryx2python.generator.stage_names import _annotation_name, _stage_docstring
 from alteryx2python.ir.models import NodeIR
 
 
-def _format_import_statement(stmt: ast.stmt, indent: str = "") -> str:
-    if isinstance(stmt, ast.ImportFrom) and len(stmt.names) > 1:
-        unparsed = ast.unparse(stmt)
-        if len(indent) + len(unparsed) > 88:
-            dots = "." * stmt.level
-            module = stmt.module or ""
-            names = [
-                f"{alias.name} as {alias.asname}" if alias.asname else alias.name for alias in stmt.names
-            ]
-            inner = "\n".join(f"{indent}    {name}," for name in names)
-            return f"{indent}from {dots}{module} import (\n{inner}\n{indent})"
-    if isinstance(stmt, ast.If):
-        parts = [f"{indent}if {ast.unparse(stmt.test)}:"]
-        parts.extend(_format_import_statement(item, indent + "    ") for item in stmt.body)
-        if stmt.orelse:
-            parts.append(f"{indent}else:")
-            parts.extend(_format_import_statement(item, indent + "    ") for item in stmt.orelse)
-        return "\n".join(parts)
-    return indent + ast.unparse(stmt)
+def _format_import_statement(stmt: ast.Import | ast.ImportFrom) -> str:
+    source = ast.unparse(stmt)
+    if isinstance(stmt, ast.ImportFrom) and len(stmt.names) > 1 and len(source) > 88:
+        module = "." * stmt.level + (stmt.module or "")
+        names = "\n".join(f"    {ast.unparse(alias)}," for alias in stmt.names)
+        return f"from {module} import (\n{names}\n)"
+    return source
 
 
 @dataclass
@@ -79,7 +68,7 @@ def _describe_node_audit(node: NodeIR, cfg: dict[str, Any]) -> tuple[str, str]:
         names = [str(f.get("rename") or f["source"]) for f in explicit]
         casts = [f"{f.get('rename') or f['source']}:{f['dtype']}" for f in explicit if f.get("dtype")]
         col_part = f"[{', '.join(names[:5])}{', ...' if len(names) > 5 else ''}]" if names else "all columns"
-        cast_part = f"; cast [{', '.join(casts[:4])}{', ...' if len(casts) > 4 else ''}]" if casts else ""
+        cast_part = f", cast [{', '.join(casts[:4])}{', ...' if len(casts) > 4 else ''}]" if casts else ""
         return label, f"Select {col_part}{cast_part}"
 
     if kind == "Formula":
@@ -89,6 +78,9 @@ def _describe_node_audit(node: NodeIR, cfg: dict[str, Any]) -> tuple[str, str]:
 
     if kind == "Filter":
         return label, "Filter rows"
+    if kind in {"JSONParse", "XMLParse"}:
+        field = cfg.get("json_field") or cfg.get("xml_field")
+        return label, f"Parse {kind.removesuffix('Parse')} from [{field}]"
 
     if kind == "Summarize":
         fields = cfg.get("summarize_fields") or cfg.get("fields", [])
@@ -161,40 +153,29 @@ def _stage_module(description, imports, blocks):
     used = {node.id for node in ast.walk(ast.parse(body)) if isinstance(node, ast.Name)}
     headers = [f'"""{description}"""']
     for source in imports:
-        tree = ast.parse(source)
-        for statement in ast.walk(tree):
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        for statement in ast.parse(source).body:
+            if not (isinstance(statement, ast.ImportFrom) and statement.module == "__future__"):
                 statement.names = [
-                    alias
-                    for alias in statement.names
-                    if (alias.asname or alias.name.split(".")[0]) in used
-                    or isinstance(statement, ast.ImportFrom)
-                    and statement.module == "__future__"
+                    alias for alias in statement.names if (alias.asname or alias.name.split(".")[0]) in used
                 ]
-        for statement in tree.body:
-            if isinstance(statement, ast.If):
-                statement.body = [line for line in statement.body if line.names]
-                statement.orelse = [line for line in statement.orelse if line.names]
-                if not statement.body:
-                    continue
-            elif not statement.names:
-                continue
-            headers.append(_format_import_statement(statement))
-    return "\n\n".join(headers) + ("\n\n\n" + body if body else "") + "\n"
+            if statement.names:
+                headers.append(_format_import_statement(statement))
+    return headers[0] + "\n\n" + "\n".join(headers[1:]) + "\n\n\n" + body + "\n"
 
 
 def _emit_grouped_stages(
     emitter, raw_orchestration: list[str | _CompiledOp], consumers_count: dict[tuple[str, str], int]
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Group linear business derivation blocks (Formula+Filter+Select or Summarize+Sort) cleanly."""
-    final_orch: list[str] = []
+    scheduled: list[str | _CompiledOp] = []
     mappings: list[dict[str, Any]] = []
+    containers = {node.node_id: node.config.get("container_id") for node in emitter.workflow.nodes}
     idx = 0
 
     while idx < len(raw_orchestration):
         line = raw_orchestration[idx]
         if isinstance(line, str):
-            final_orch.append(line)
+            scheduled.append(line)
             idx += 1
             continue
 
@@ -209,7 +190,7 @@ def _emit_grouped_stages(
             if isinstance(cand, str):
                 break
             prev = group[-1]
-            if prev.guards or cand.guards:
+            if prev.guards or cand.guards or containers[prev.node_id] != containers[cand.node_id]:
                 break
             if len(prev.output_vars) != 1 or len(cand.input_vars) != 1:
                 break
@@ -219,69 +200,41 @@ def _emit_grouped_stages(
             if next(iter(cand.input_vars.values())) != prev.output_vars[0]:
                 break
 
-            # Rule A: Summarize or linear derivation -> trailing Sort cohesive stage
-            if cand.tool_type == "Sort" and (
-                (prev.tool_type == "Summarize" and len(group) == 1)
-                or (
-                    prev.can_inline_linear
-                    and all(
-                        g.tool_type
-                        in {"Select", "Formula", "Filter", "DataCleansing", "RecordID", "AutoField"}
-                        for g in group
-                    )
-                    and sum(g.statement_count for g in group) + cand.statement_count <= 32
-                )
-            ):
-                group.append(cand)
-                idx += 1
+            if not can_fuse(group, cand):
+                break
+            group.append(cand)
+            idx += 1
+            if cand.tool_type == "Sort":
                 break
 
-            if (
-                prev.can_inline_linear
-                and cand.can_inline_linear
-                and prev.tool_type
-                in {"Select", "Formula", "Filter", "DataCleansing", "RecordID", "AutoField"}
-                and cand.tool_type
-                in {"Select", "Formula", "Filter", "DataCleansing", "RecordID", "AutoField"}
-                and sum(g.statement_count for g in group) + cand.statement_count <= 36
-            ):
-                group.append(cand)
-                idx += 1
-                continue
-
-            break
-
         if len(group) == 1:
-            fn_code = _render_single_stage(first_op)
-            emitter.stage_defs.append((first_op.func_name, [first_op.node_id], fn_code))
-            final_orch.extend(_render_stage_call(emitter, first_op))
-            mappings.append(
-                {
-                    "node_id": first_op.node_id,
-                    "source_tool_id": first_op.source_tool_id,
-                    "tool_type": first_op.tool_type,
-                    "function": first_op.func_name,
-                    "outputs": list(first_op.output_anchors),
-                    "variables": dict(zip(first_op.output_anchors, first_op.output_vars)),
-                }
-            )
+            op = first_op
+            fn_code = _render_single_stage(op)
         else:
-            fn_name, fn_code, combined_op = _render_fused_stage(group)
-            emitter.stage_defs.append((fn_name, [g.node_id for g in group], fn_code))
-            final_orch.extend(_render_stage_call(emitter, combined_op))
-            for g in group:
-                mappings.append(
-                    {
-                        "node_id": g.node_id,
-                        "source_tool_id": g.source_tool_id,
-                        "tool_type": g.tool_type,
-                        "function": fn_name,
-                        "stage_boundary": g is group[-1],
-                        "outputs": list(g.output_anchors),
-                        "variables": dict(zip(g.output_anchors, g.output_vars)),
-                    }
-                )
+            _, fn_code, op = _render_fused_stage(group)
+        emitter.stage_defs.append((op.func_name, [g.node_id for g in group], fn_code))
+        scheduled.append(op)
+        for member in group:
+            boundary = member is group[-1]
+            mappings.append({
+                "node_id": member.node_id, "source_tool_id": member.source_tool_id,
+                "tool_type": member.tool_type, "function": op.func_name, "stage": op.func_name,
+                "stage_boundary": boundary, "inputs": dict(op.input_vars),
+                "parameters": op.param_kwargs, "guarded": bool(op.guards), "runtime_bindings": op.runtime_kwargs,
+                "outputs": list(member.output_anchors),
+                "variables": dict(zip(op.output_anchors, op.output_vars)) if boundary else {},
+            })
 
+    if emitter.business:
+        plan_components(emitter, scheduled)
+        for entry in mappings:
+            entry["function"] = emitter.shared_stages.get(entry["stage"], entry["stage"])
+    final_orch = []
+    for item in scheduled:
+        if isinstance(item, str):
+            final_orch.append(item)
+        else:
+            final_orch.extend(_render_stage_call(emitter, item))
     return final_orch, mappings
 
 
@@ -394,9 +347,11 @@ def _render_fused_stage(group: list[_CompiledOp]) -> tuple[str, str, _CompiledOp
 
 
 def _render_stage_call(emitter, op: _CompiledOp) -> list[str]:
-    func = op.func_name
+    func = emitter.shared_stages.get(op.func_name, op.func_name)
     if not emitter.is_macro and op.is_computation:
-        func = f"tx.{func}"
+        module = emitter.stage_modules.get(func, "transforms")
+        func = f"{'tx' if module == 'transforms' else module}.{func}"
+    identity = f", _stage={op.func_name!r}" if op.func_name in emitter.shared_stages else ""
     pos_vals = list(op.input_vars.values())
     kw_vals = [*(f"{r}={r}" for r in op.runtime_kwargs), *(f"{p}=params[{p!r}]" for p in op.param_kwargs)]
     all_args = [*pos_vals, *kw_vals]
@@ -405,7 +360,7 @@ def _render_stage_call(emitter, op: _CompiledOp) -> list[str]:
     else:
         arg_tail = (", " + ", ".join(all_args)) if all_args else ""
         emitter.stage_audit[op.func_name] = (op.audit_label, op.audit_summary)
-        call_expr = f"run_stage({func}{arg_tail})"
+        call_expr = f"run_stage({func}{arg_tail}{identity})"
     lhs = ", ".join(op.output_vars)
     stmt = f"{lhs} = {call_expr}" if lhs else call_expr
     indent = "        " if op.guards else "    "
@@ -426,7 +381,7 @@ def _render_stage_call(emitter, op: _CompiledOp) -> list[str]:
         lines.append("    else:")
         if not emitter.is_macro:
             lines.append("        if audit is not None:")
-            lines.append(f"            audit.skip_stage({func})")
+            lines.append(f"            audit.skip_stage({func}{identity})")
         if op.output_vars:
             fallback_src = next(iter(op.input_vars.values()), None)
             for v in op.output_vars:

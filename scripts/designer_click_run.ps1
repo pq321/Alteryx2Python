@@ -1511,6 +1511,7 @@ function Set-AppDate([IntPtr]$AppHandle, [IntPtr]$Calendar, [datetime]$Expected)
 }
 
 function Run-AnalyticApp($Case) {
+    $started = [DateTime]::UtcNow
     $usedWand = $false
     if ($AppLaunch -ne 'options') {
         $usedWand = Open-AppFromWand $Case
@@ -1634,16 +1635,16 @@ function Run-AnalyticApp($Case) {
         throw 'The managed Analytic App remained open.'
     }
     if ($usedWand) { Close-ManagedWorkflow ([IO.Path]::GetFileName($Case.path)) }
-    $files = @($Case.artifacts | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
-    $workbooks = @(Get-RenderWorkbooks $Case | ForEach-Object FullName)
+    $captureResult = Get-AppOutputCapture $Case $started
     return @{
-        status = if (-not $ok) { 'app_failed' } elseif ($files.Count -ne $Case.artifacts.Count -or -not (Test-RenderFolders $Case)) { 'output_timeout' } else { 'outputs_ready' }
+        status = if ($captureResult.complete) { 'outputs_ready' } elseif (-not $ok) { 'app_failed' } else { 'output_timeout' }
         app_outcome = if ($ok) { 'success' } else { 'failed' }
         detail = $detail
         workflow = $Case.path
         designer_pid = $script:sessionId
         expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count
-        output_files = $files + $workbooks
+        output_files = $captureResult.files
+        run_started_utc = $started.ToString('o')
         screenshot = $capture
         app_answer = $Case.numeric.value
         app_launch = if ($usedWand) { 'wand' } else { 'options' }
@@ -1731,6 +1732,31 @@ function Get-ReadyArtifact($Case, [string]$Path, [datetime]$Since) {
     if ($item -isnot [IO.FileInfo] -or $item.LastWriteTimeUtc -lt $Since) { return }
     if ($item.Length -gt 0 -or ($Case.emptyArtifacts -and $Case.emptyArtifacts.ContainsKey($Path))) {
         return $item
+    }
+}
+
+function Get-AppOutputCapture($Case, [datetime]$Since) {
+    $files = @($Case.artifacts | Where-Object { Get-ReadableAppArtifact $Case $_ $Since })
+    $complete = $files.Count -eq $Case.artifacts.Count
+    foreach ($folder in $Case.renderFolders) {
+        $candidates = @(Get-ChildItem -LiteralPath $folder -Filter '*.xlsx' -File)
+        $workbooks = @($candidates | Where-Object { Get-ReadableAppArtifact $Case $_.FullName $Since })
+        if (-not $workbooks.Count -or $workbooks.Count -ne $candidates.Count) { $complete = $false }
+        $files += @($workbooks | ForEach-Object FullName)
+    }
+    @{ complete = $complete; files = $files }
+}
+
+function Get-ReadableAppArtifact($Case, [string]$Path, [datetime]$Since) {
+    if (-not (Get-ReadyArtifact $Case $Path $Since)) { return }
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        $stream.Dispose()
+        $true
+    } catch [IO.IOException] {
+        return
+    } catch [UnauthorizedAccessException] {
+        return
     }
 }
 

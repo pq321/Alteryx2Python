@@ -58,14 +58,24 @@ def _annotation_name(node: NodeIR) -> str:
     ann = node.metadata.get("annotation", {}).get("Name", "")
     if isinstance(ann, dict):
         ann = ann.get("text", "")
-    return str(ann or "").strip()
+    name = str(ann or "").strip()
+    if re.fullmatch(r"(?:(?:node|tool|input|output|reference)[\s_-]*)?#?\d+", name, flags=re.I):
+        return ""
+    numbered = re.fullmatch(r"(.+?)\s*(?:\(\d+\)|#\s*\d+)", name)
+    if numbered and re.sub(r"[\W_]", "", numbered[1]).casefold() in {
+        "node", "tool", "input", "output", "reference", node.tool_type.casefold()
+    }:
+        return ""
+    return name
 
 
-def _stage_name(node: NodeIR, cfg: dict[str, Any]) -> str:
+def _stage_name(node: NodeIR, cfg: dict[str, Any], *, operator=None) -> str:
     ann = _annotation_name(node)
     if ann:
         return ann
     kind = node.tool_type
+    if kind in {"MacroLoopCall", "MacroSubgraphCall"}:
+        return "run_" + (node.metadata.get("loop_macro_key") or node.metadata["reusable_macro_key"]) + "_stage"
     if kind == "Select":
         cols = [
             f.get("rename") or f["source"]
@@ -77,7 +87,26 @@ def _stage_name(node: NodeIR, cfg: dict[str, Any]) -> str:
         cols = [f["field"] for f in cfg.get("formula_fields", []) if f.get("enabled", True)]
         return "compute_" + "_and_".join(map(_field_name, cols[:2])) if cols else "compute_fields"
     if kind == "Filter":
+        if operator is not None:
+            from alteryx2python.generator.ir_optimizer import _referenced_fields
+
+            fields = sorted({field for formula in operator.formulas
+                             if formula.path == ("expression",) for field in _referenced_fields(formula.expression)})
+            if fields:
+                return "filter_by_" + "_and_".join(map(_field_name, fields[:2]))
         return "filter_rows"
+    if operator is not None:
+        if kind in {"JSONParse", "XMLParse"}:
+            field = cfg.get("json_field") or cfg.get("xml_field") or "document"
+            return f"parse_{kind.removesuffix('Parse').lower()}_{_field_name(field)}"
+        if kind == "RecordID":
+            return "assign_" + _field_name(cfg.get("field_name") or "RecordID")
+        if kind == "Unique" and cfg.get("unique_fields"):
+            return "deduplicate_by_" + "_and_".join(map(_field_name, cfg["unique_fields"][:2]))
+        if kind == "PortfolioComposerTable":
+            return "format_report_table"
+        if kind == "JupyterCode":
+            return "run_python_step"
     if kind == "Summarize":
         cols = [f["field"] for f in cfg.get("summarize_fields", []) if f.get("action") == "GroupBy"]
         return "summarize_by_" + "_and_".join(cols[:2]) if cols else "summarize_rows"

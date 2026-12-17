@@ -115,7 +115,7 @@ def test_pipeline_preserves_filtered_empty_schema_and_shares_sort_keys(tmp_path,
     phase_one = run_workflow_graph(workflow, WorkflowContext())
     artifact, checkpoints = run_readable(workflow, tmp_path)
 
-    assert f"SUMMARY_GROUP_KEYS_{summary} = ['desk']" in artifact.source
+    assert "SUMMARY_GROUP_KEYS_DESK = ['desk']" in artifact.source
     assert ('.agg(**aggregations)' in artifact.source) == (sum_field == 'total')
     assert ".ge(" in artifact.source
     for node_id in (filtered, summary, sorted_rows):

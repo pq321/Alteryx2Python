@@ -3,6 +3,7 @@
 import csv
 import importlib
 import json
+import tomllib
 import os
 import sys
 from pathlib import Path
@@ -32,14 +33,17 @@ def _read_json(path):
 
 
 def _write_config(package, config):
-    (package / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    from alteryx2python.generator.config_extractor import _toml_scalar
+
+    lines = [f"{key} = {_toml_scalar(value)}" for key, value in config.items()]
+    (package / "config.toml").write_text("\n".join(lines), encoding="utf-8")
 
 
 def _compile(root, builder, name):
     workflow = root / f"{name}.yxmd"
     workflow.write_text(builder.render(), encoding="utf-8")
     package = root / name
-    ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=2).write(package)
+    ModularPackageGenerator().generate(XmlWorkflowParser().parse(workflow), optimization_level=2, target="fabric").write(package)
     return package
 
 
@@ -102,7 +106,7 @@ def test_onboard_flattens_paths_and_writes_upload_checklist(tmp_path):
     bundle = tmp_path / "fabric"
     report = onboard_package(package, bundle, platform="fabric")
     mounted = _read_json(bundle / report["config"])
-    assert _read_json(package / "config.yaml") == config
+    assert tomllib.loads((package / "config.toml").read_text(encoding="utf-8")) == config
     assert _read_json(bundle / report["package"] / "config.fabric.yaml") == mounted
     assert _read_json(bundle / "deployment.json") == report
     mount_map = mounted["profile"]["input_map"]
@@ -181,7 +185,7 @@ def test_fabric_wheel_reads_workbook_template_from_mounted_input(tmp_path, monke
     )
     builder.connect(source, sink)
     package = _compile(tmp_path, builder, "seeded_export")
-    config = _read_json(package / "config.yaml")
+    config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
     case_config = tmp_path / "case.json"
     case_config.write_text(json.dumps({"outputs": {
         next(iter(config["outputs"])): {"initial_workbook": r"C:\old\templates\seed.xlsx"},
@@ -345,7 +349,7 @@ def test_mounted_wildcard_uses_only_concrete_paths(tmp_path, monkeypatch, genera
     builder.connect(_csv_input(builder, pattern), builder.add_csv_output("result.csv"))
     package = _compile(tmp_path, builder, "v2_mounted_wildcard")
     io_utils = importlib.import_module(package.name + ".io_utils")
-    config = _read_json(package / "config.yaml")
+    config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
     key, entry = next(iter(config["inputs"].items()))
 
     base = tmp_path / "lakehouse" / "default" / "Files" / "inputs"
@@ -427,7 +431,7 @@ def test_fabric_event_lifecycle_and_legacy_packages(tmp_path, generated_imports,
     ]:
         ET.SubElement(events, "Event", When=timing, Command=program)
     workflow = XmlWorkflowParser().parse_xml(ET.tostring(root, encoding="unicode"), tmp_path / "events.yxmd")
-    artifact = ModularPackageGenerator().generate(workflow, log_event_ids=("2",))
+    artifact = ModularPackageGenerator().generate(workflow, log_event_ids=("2",), target="portable")
     package = tmp_path / "source_package"
     artifact.write(package)
     assert [(hook["kind"], hook["when"]) for hook in artifact.config_spec.events] == [
@@ -528,7 +532,7 @@ def test_compiled_mounted_fabric_reads_windows_paths_from_textinput(tmp_path, ge
     builder.connect(_csv_input(builder, "orders.csv"), builder.add_csv_output("orders_result.csv"))
     builder.connect(_csv_input(builder, "default.csv"), builder.add_csv_output("selected_result.csv"))
     package = _compile(tmp_path, builder, "v2_mounted")
-    config = _read_json(package / "config.yaml")
+    config = tomllib.loads((package / "config.toml").read_text(encoding="utf-8"))
     for entry in config["inputs"].values():
         if entry["path"] == "default.csv":
             entry.update(parameter="selection", expected_suffix=".csv")

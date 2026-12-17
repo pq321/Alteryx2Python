@@ -310,7 +310,7 @@ def test_generated_child_uses_parent_adapter_and_scopes_bindings_by_caller(tmp_p
 
     class Adapter:
         def read_table(self, section, key, label):
-            values = [1] if key == "reference_3" else [2]
+            values = [1] if key == "lookup_value" else [2]
             return pd.DataFrame({"value": values})
 
         def write_table(self, frame, key, label):
@@ -318,9 +318,9 @@ def test_generated_child_uses_parent_adapter_and_scopes_bindings_by_caller(tmp_p
             return tmp_path / "virtual" / artifact.config_spec.outputs[key]["path"]
 
     result = runner.run_pipeline(config, adapter=Adapter())
-    assert set(result["outputs"]) == {f"macro_{first}__output_2", f"macro_{second}__output_2"}
+    assert set(result["outputs"]) == {"macro_shared__same", "macro_shared_2__same"}
     assert {key: values for key, values in calls} == {
-        f"macro_{first}__output_2": [1], f"macro_{second}__output_2": [2],
+        "macro_shared__same": [1], "macro_shared_2__same": [2],
     }
     assert not (tmp_path / "same.csv").exists()
 

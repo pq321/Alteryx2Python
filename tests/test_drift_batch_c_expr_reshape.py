@@ -27,7 +27,7 @@ def run_both(request, tmp_path, monkeypatch):
         package = tmp_path / f"batch_c_{tmp_path.name}"
         artifact.write(package)
         monkeypatch.syspath_prepend(str(tmp_path))
-        phase_two = importlib.import_module(package.name).transform({f"input_{source}": data})
+        phase_two = importlib.import_module(package.name).transform({"feed_sheet1": data})
         pd.testing.assert_frame_equal(phase_one, phase_two)
         return phase_two
 

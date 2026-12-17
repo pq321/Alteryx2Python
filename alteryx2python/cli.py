@@ -15,6 +15,7 @@ from alteryx2python.equivalence import run_equivalence, run_equivalence_suite
 from alteryx2python.native_runner import run_native
 from alteryx2python.compact import build_compact_workflow
 from alteryx2python.comparison.dataframe_diff import compare_dataframes
+from alteryx2python.generator.business_layout import TARGETS
 from alteryx2python.generator.python_generator import PythonGenerator
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
@@ -87,7 +88,9 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     readable.add_argument('--log-event', action='append', default=[], metavar='ID')
     readable.add_argument('--bind-input', action='append', default=[], metavar='NODE_ID=PATH')
     readable.add_argument('--format', choices=['auto', 'package', 'single-file'], default='auto',
-                          help='Emit a config-decoupled Python package directory or a legacy single-file script')
+                          help='Export a Python package or a single file. Auto uses a package unless the output '
+                               'ends in .py or the parameter mode is reusable.')
+    readable.add_argument('--target', choices=TARGETS, help='Package adapters to include (default local)')
     readable.add_argument('--optimization-level', '-O', type=int, choices=[0, 2], default=2,
                           help='Target optimization level: 0 (node-traceable debug) or 2 (optimized delivery, default)')
     readable.add_argument('--semantics', choices=['strict', 'modern'], default='strict',
@@ -161,6 +164,7 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     batch.add_argument("sources", type=Path, nargs="+", help="Workflow file, archive (.yxzp/.zip), or folder to convert recursively")
     batch.add_argument("--output-dir", type=Path, required=True, help="Directory for generated packages, reports and checkpoints")
     batch.add_argument("--cache-dir", type=Path, help="Persistent local cache for archive definitions and UNC workflows")
+    batch.add_argument("--target", choices=TARGETS, help="Package adapters to include (defaults to --platform or local)")
     batch.add_argument("--optimization-level", "-O", choices=["0", "2", "both"], default="2",
                        help="Emit -O0, -O2 (default), or both per workflow")
     batch.add_argument("--semantics", choices=["strict", "modern"], default="strict",
@@ -1394,6 +1398,7 @@ def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], in
             args.sources,
             args.output_dir,
             optimization_level=args.optimization_level,
+            target=args.target,
             semantics=args.semantics,
             delivery_profile=args.delivery_profile,
             macro_roots=tuple(args.macro_root),
@@ -1501,6 +1506,7 @@ def _readable_command(args):
             delivery_profile=args.delivery_profile, log_event_ids=args.log_event,
             input_bindings=parse_input_bindings(args.bind_input),
             optimization_level=opt_level,
+            target=args.target or "local",
             semantics=semantics,
         )
         paths = artifact.write(destination)
@@ -1508,6 +1514,8 @@ def _readable_command(args):
                 'optimization_level': opt_level, 'semantics': semantics,
                 'files': [str(path.resolve()) for path in paths],
                 'nodes': len(artifact.manifest['nodes']), 'native_equivalence': 'unverified'}, 0
+    if args.target:
+        raise ValueError("--target applies to package exports only")
     artifact = ReadablePythonGenerator().generate(workflow, answers=answers, constants=constants,
         parameter_mode=args.parameter_mode, delivery_profile=args.delivery_profile, log_event_ids=args.log_event,
         input_bindings=parse_input_bindings(args.bind_input), optimization_level=opt_level, semantics=semantics)

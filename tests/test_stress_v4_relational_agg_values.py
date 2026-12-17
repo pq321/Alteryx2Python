@@ -109,7 +109,9 @@ def python_outputs(workflow, probes, directory, *, failure=None, normalized_fiel
         expected = {name: phase1.node_results[tool].outputs[anchor] for name, (tool, anchor) in probes.items()}
     for level in (0, 2):
         package = directory / f"package_o{level}"
-        ModularPackageGenerator().generate(ir, optimization_level=level).write(package)
+        artifact = ModularPackageGenerator().generate(ir, optimization_level=level)
+        artifact.write(package)
+        terminal_keys = artifact.manifest["terminal_keys"]
         output = directory / f"output_o{level}.pkl"
         code = """
 import pickle
@@ -141,10 +143,11 @@ with open(sys.argv[2], 'wb') as dest:
             actual = pickle.load(handle)
         if isinstance(actual, pd.DataFrame):
             assert len(probes) == 1
-            actual = {":".join(next(iter(probes.values()))): actual}
+            tool, anchor = next(iter(probes.values()))
+            actual = {terminal_keys[tool][anchor]: actual}
         for name, (tool, anchor) in probes.items():
             pd.testing.assert_frame_equal(
-                expected[name].reset_index(drop=True), actual[f"{tool}:{anchor}"].reset_index(drop=True),
+                expected[name].reset_index(drop=True), actual[terminal_keys[tool][anchor]].reset_index(drop=True),
                 check_exact=True, obj=f"{name} Phase 1 vs -O{level}",
             )
     return expected

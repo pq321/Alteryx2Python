@@ -368,9 +368,12 @@ def test_invalid_static_config_is_an_explicit_blocker(kind, config, frame):
         lower_io(kind, config, frame)
 
 
-def test_unbound_absolute_input_is_blocked(tmp_path):
-    with pytest.raises(UnsupportedLowering, match="portable binding"):
-        lower_io("DbFileInput", {"file": str(tmp_path / "outside.csv"), "base_dir": str(tmp_path / "base")}, None)
+def test_external_absolute_input_is_resolved_at_runtime(tmp_path):
+    path = tmp_path / "outside.csv"
+    run = _compile("DbFileInput", {"file": str(path), "base_dir": str(tmp_path / "base")})
+    path.write_text("code\n001\n", encoding="utf-8")
+    result = run(input_dir=tmp_path / "base", output_dir=tmp_path)
+    assert result.to_dict("records") == [{"code": "001"}]
 
 
 @pytest.mark.parametrize(("encoding", "csv_text"), [

@@ -10,7 +10,20 @@ Alteryx, a workflow XML parser, a graph executor, or an expression interpreter. 
 and Filter expressions become Python expressions. Static macros become ordinary
 functions. Node annotations supply useful function names.
 
-## Commands
+## Export an editable package
+
+Use a fresh output directory for a new conversion. The default package uses business names and includes local filesystem support. Source identifiers remain available in the manifest and audit metadata.
+
+```powershell
+python -m alteryx2python convert examples/parity/join_multiplicity.yxmd --output-dir reports/converted
+python -m alteryx2python batch-convert examples/ubs_trading_benchmarks --output-dir reports/desk-packages --target local
+```
+
+Start with the generated `README.md` for the dataflow diagram, setup checks and source links. Change paths and parameters in `config.toml`. Follow the scheduled calls in `pipeline.py` to edit individual calculations. Use the keys in the new configuration for CLI flags and in-memory tables. Import `transform` and `run_pipeline` from the generated package. Run `python cli.py --help` inside it to see the available flags.
+
+Choose `--target fabric` or `--target databricks` for platform onboarding. Choose `--target portable` to include both. For a separate debug build, use `readable <workflow> --format package -O0 --output <fresh-directory>`. See [the compiler contract](development/readable-python.md) for tracing and [the runbook](operations_runbook.md) for deployment.
+
+## Single-file commands
 
 Run from the repository root in PowerShell:
 

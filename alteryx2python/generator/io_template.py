@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import textwrap
 
 from alteryx2python.generator.config_extractor import ConfigSpec
@@ -15,12 +16,15 @@ def render_io_utils_py(
     *,
     needs_excel_in: bool = False,
     needs_excel_out: bool = False,
+    excel_actions: bool = False,
     needs_render_html: bool = False,
     needs_render_xlsx: bool = False,
     needs_render_pdf: bool = False,
     needs_email: bool = False,
     needs_commands: bool = False,
     needs_events: bool = False,
+    mounted: bool = False,
+    shared_helpers: SourceLinker | None = None,
 ) -> str:
     """Emit a concise, native Python io_utils.py tailored to the features actually used."""
     imports = [
@@ -50,12 +54,11 @@ def render_io_utils_py(
             ]
         )
 
-    reference_linker = SourceLinker()
+    io_linker = SourceLinker()
     restore_reference_types = "out_df = _restore_reference_types(df, entry)"
     if any(entry.get("cell_parameters") for entry in spec.references.values()):
-        infer_types = reference_linker.function(_infer_types)
-        cell_text = reference_linker.function(normalize_cell_text)
-        imports.extend(reference_linker.imports)
+        infer_types = io_linker.function(_infer_types)
+        cell_text = io_linker.function(normalize_cell_text)
         restore_reference_types = textwrap.dedent(f"""
             cell_params = entry.get("cell_parameters")
             if cell_params:
@@ -70,7 +73,6 @@ def render_io_utils_py(
         """).strip()
 
     sections: list[str] = ['"""Configuration loading and native table I/O utilities."""']
-    sections.extend(reference_linker.definitions.values())
 
     sections.append(
         textwrap.dedent(
@@ -89,10 +91,7 @@ def render_io_utils_py(
 
 
             def _parse_config_file(path: Path) -> dict:
-                if __package__:
-                    from .settings import parse_settings
-                else:
-                    from settings import parse_settings
+                from .settings import parse_settings
                 return parse_settings(path.read_bytes(), path.name)
 
 
@@ -107,8 +106,6 @@ def render_io_utils_py(
                 if use_workflow_output_paths and output_dir is not None:
                     raise ValueError("Choose workflow output paths or an isolated output directory")
                 defaults = PACKAGE_DIR / "config.toml"
-                if not defaults.is_file():
-                    defaults = PACKAGE_DIR / "config.yaml"
                 config = _parse_config_file(defaults) if defaults.is_file() else {
                     "inputs": {}, "outputs": {}, "parameters": {},
                 }
@@ -157,7 +154,6 @@ def render_io_utils_py(
     )
     has_csv_out = dynamic_out or any(entry.get("format", "csv") == "csv" for entry in spec.outputs.values())
 
-    io_linker = SourceLinker()
     from alteryx2python.generator.native_io import effective_table_binding, read_json_table, read_xml_table
     from alteryx2python.tools.dbfileinput import read_csv_text_table, read_excel_table, read_input_files
     from alteryx2python.tools.dbfileoutput import excel_output_selection, prepare_output_frame
@@ -175,14 +171,8 @@ def render_io_utils_py(
         write_structured_file,
     )
 
-    record_write = io_linker.function(record_output_write)
+    record_write = io_linker.function(record_output_write) if spec.outputs or mounted else None
     if spec.inputs or spec.outputs:
-        mounted_path = io_linker.function(mounted_input_path)
-        mount_bounds = io_linker.function(mounted_path_bounds)
-        folded_path = io_linker.function(casefold_path)
-        resolve_pattern = io_linker.function(resolve_input_pattern)
-        validate_pattern = io_linker.function(validate_wildcard_pattern)
-        output_reference = io_linker.function(output_file_reference)
         sections.append(
             textwrap.dedent(f"""
             def _expand_path_tokens(raw_path: str) -> str:
@@ -192,29 +182,24 @@ def render_io_utils_py(
                 return raw_path
 
 
-            def _input_mount_path(runtime: dict, path: Path) -> tuple[Path, Path | None]:
-                roots = (Path(runtime[key]) for key in ("input_dir", "output_dir") if runtime.get(key))
-                return {mount_bounds}(path, roots)
-
-
-            def resolve_input_path(config: dict, entry: dict) -> Path:
-                if producer := entry.get("generated_from_output"):
-                    return resolve_output_path(config, config["outputs"][producer])
-                input_dir = Path(config.get("runtime", {{}}).get("input_dir") or PACKAGE_DIR)
-                param_key = entry.get("parameter")
-                answer = config.get("parameters", {{}}).get(param_key) if param_key else None
-                if entry.get("parameter_required") and not answer:
-                    raise ValueError(f"Required input: {{param_key}}")
-                raw = str(answer or entry["path"])
-                if entry.get("format") == "excel":
-                    raw = _split_table_reference(raw, "25")[0]
-                expected_suffix = entry.get("expected_suffix")
-                allowed_renamed_excel = entry.get("excel_driver") == "25" and Path(raw).suffix.lower() in {{".xls", ".xlsx", ".xlsm"}}
-                if param_key and expected_suffix and not allowed_renamed_excel and Path(raw).suffix.lower() != str(expected_suffix).lower():
-                    raise ValueError(f"Input file parameter {{param_key!r}} must have {{expected_suffix}} extension")
-                raw = _expand_path_tokens(raw)
-                windows_path = PureWindowsPath(raw)
-                {validate_pattern}(windows_path)
+        """).strip()
+        )
+    split_sheet = '    if entry.get("format") == "excel":\n        raw = _split_table_reference(raw, "25")[0]'
+    if spec.inputs or has_excel_out:
+        resolve_pattern = io_linker.function(resolve_input_pattern)
+        validate_pattern = io_linker.function(validate_wildcard_pattern)
+        mounted_read = ""
+        pattern_root = ""
+        if mounted:
+            mounted_path = io_linker.function(mounted_input_path)
+            mount_bounds = io_linker.function(mounted_path_bounds)
+            folded_path = io_linker.function(casefold_path)
+            sections.append(textwrap.dedent(f"""
+                def _input_mount_path(runtime: dict, path: Path) -> tuple[Path, Path | None]:
+                    roots = (Path(runtime[key]) for key in ("input_dir", "output_dir") if runtime.get(key))
+                    return {mount_bounds}(path, roots)
+            """).strip())
+            mounted_read = textwrap.dedent(f"""
                 runtime = config.get("runtime", {{}})
                 if runtime.get("fallback_to_input_dir") and not entry.get("_produced_output"):
                     candidate = input_dir / raw.replace(chr(92), "/")
@@ -223,6 +208,36 @@ def render_io_utils_py(
                         if base is not None:
                             return {folded_path}(path, base=base)
                     return {mounted_path}(raw, candidate, input_dir, runtime.get("input_map"), preserve_live=False)
+            """).strip()
+            pattern_root = textwrap.dedent("""
+                if runtime.get("fallback_to_input_dir") and any(char in path.name for char in "*?"):
+                    path, mount_root = _input_mount_path(runtime, path)
+            """).strip()
+
+        producer_read = (
+            'if producer := entry.get("generated_from_output"):\n'
+            '    return resolve_output_path(config, config["outputs"][producer])'
+            if spec.outputs else ""
+        )
+        sections.append(
+            textwrap.dedent(f"""
+            def resolve_input_path(config: dict, entry: dict) -> Path:
+            __PRODUCER_READ__
+                input_dir = Path(config.get("runtime", {{}}).get("input_dir") or PACKAGE_DIR)
+                param_key = entry.get("parameter")
+                answer = config.get("parameters", {{}}).get(param_key) if param_key else None
+                if entry.get("parameter_required") and not answer:
+                    raise ValueError(f"Required input: {{param_key}}")
+                raw = str(answer or entry["path"])
+            __SPLIT_SHEET__
+                expected_suffix = entry.get("expected_suffix")
+                allowed_renamed_excel = entry.get("excel_driver") == "25" and Path(raw).suffix.lower() in {{".xls", ".xlsx", ".xlsm"}}
+                if param_key and expected_suffix and not allowed_renamed_excel and Path(raw).suffix.lower() != str(expected_suffix).lower():
+                    raise ValueError(f"Input file parameter {{param_key!r}} must have {{expected_suffix}} extension")
+                raw = _expand_path_tokens(raw)
+                windows_path = PureWindowsPath(raw)
+                {validate_pattern}(windows_path)
+            __MOUNTED_READ__
                 if entry.get("external_path") and not answer and (windows_path.anchor or Path(raw).is_absolute()):
                     if config.get("runtime", {{}}).get("override_external_inputs"):
                         return {resolve_pattern}(input_dir / windows_path.name)
@@ -236,6 +251,15 @@ def render_io_utils_py(
                 return {resolve_pattern}(rooted)
 
 
+        """).strip()
+            .replace("__SPLIT_SHEET__", split_sheet if has_excel_in else "")
+            .replace("__PRODUCER_READ__", textwrap.indent(producer_read, "    "))
+            .replace("__MOUNTED_READ__", textwrap.indent(mounted_read, "    "))
+        )
+    if spec.outputs:
+        output_reference = io_linker.function(output_file_reference)
+        sections.append(
+            textwrap.dedent(f"""
             def resolve_output_path(config: dict, entry: dict) -> Path:
                 runtime = config.get("runtime", {{}})
                 input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
@@ -246,8 +270,7 @@ def render_io_utils_py(
                 if entry.get("parameter_required") and not answer:
                     raise ValueError(f"Required input: {{param_key}}")
                 raw = {output_reference}(entry, config.get("parameters", {{}}))
-                if entry.get("format") == "excel":
-                    raw = _split_table_reference(raw, "25")[0]
+            __SPLIT_SHEET__
                 expected_suffix = entry.get("expected_suffix")
                 if expected_suffix and (param_key or entry.get("format") == "excel") and Path(raw).suffix.lower() != str(expected_suffix).lower():
                     raise ValueError(f"Output destination must have {{expected_suffix}} extension")
@@ -257,7 +280,7 @@ def render_io_utils_py(
                     return candidate.resolve() if candidate.is_absolute() else (input_dir / candidate).resolve()
                 filename = PureWindowsPath(raw).name or entry.get("filename") or Path(raw).name
                 return (output_dir / filename).resolve()
-        """).strip()
+        """).strip().replace("__SPLIT_SHEET__", split_sheet if has_excel_out else "")
         )
 
     from alteryx2python.tools.bloboutput import blob_output_destination, write_blob_rows
@@ -323,14 +346,17 @@ def render_io_utils_py(
         else None
     )
     native_delivery = io_linker.function(deliver_native_email) if needs_email else None
-    render = (
-        io_linker.function(render_report)
-        if needs_render_html or needs_render_xlsx or needs_render_pdf
-        else None
-    )
+    render_formats = [fmt for fmt, enabled in (
+        ("render_html", needs_render_html), ("render_xlsx", needs_render_xlsx), ("render_pdf", needs_render_pdf)
+    ) if enabled]
+    dynamic_render = any("render_settings" in entry for entry in spec.outputs.values())
+    render = None
+    if render_formats:
+        fixed = len(render_formats) == 1 and not dynamic_render
+        render = io_linker.function(render_report, {"output_format": render_formats[0]} if fixed else None)
     bound_render = (
         io_linker.function(render_options)
-        if render and any("render_settings" in entry for entry in spec.outputs.values())
+        if render and dynamic_render
         else None
     )
     if needs_email:
@@ -363,14 +389,27 @@ def render_io_utils_py(
         csv_writer = io_linker.function(write_delimited_table)
     from alteryx2python.file_capabilities import split_table_reference
 
-    if spec.inputs or spec.outputs:
+    if has_excel_in or has_excel_out:
         split_reference = io_linker.function(split_table_reference)
     if has_excel_out:
         from alteryx2python.tools.dbfileoutput import excel_append_map, excel_output_mode, write_xlsx
 
-        append_settings = io_linker.function(excel_append_map)
-        output_mode = io_linker.function(excel_output_mode)
-
+        mode_action = ""
+        if excel_actions:
+            output_mode = io_linker.function(excel_output_mode)
+            mode_action = (
+                'if "_action_output_option" in entry:\n'
+                f'    mode = {output_mode}({{"format_specific_options": {{"OutputOption": entry["_action_output_option"]}}}})'
+            )
+        restore_map = ""
+        if any("saved_append_map" in entry for entry in spec.outputs.values()):
+            append_settings = io_linker.function(excel_append_map)
+            restore_map = (
+                'elif "saved_append_map" in entry:\n'
+                '    import json\n'
+                '    saved_map = json.loads(entry["saved_append_map"])\n'
+                f'    mapping, fields = {append_settings}({{"format_specific_options": {{"AppendMap": saved_map}}}}, mode=mode)'
+            )
         excel_writer = io_linker.function(write_xlsx)
         output_selection = io_linker.function(excel_output_selection)
     if dynamic_in or dynamic_out:
@@ -387,12 +426,10 @@ def render_io_utils_py(
         output_selection = io_linker.function(excel_output_selection)
         partitions = io_linker.function(multi_file_partitions)
         validate_paths = io_linker.function(validate_multi_file_paths)
-    if io_linker.definitions:
-        imports.extend(io_linker.future_imports())
-        sections.append(io_linker.render(include_future=False).strip())
-    if spec.inputs or spec.outputs:
+    helper_position = len(sections)
+    if has_excel_in or has_excel_out:
         sections.append(f"_split_table_reference = {split_reference}")
-    if record_write != "record_output_write":
+    if record_write and record_write != "record_output_write":
         sections.append(f"record_output_write = {record_write}")
     if dynamic_in or dynamic_out:
         sections.append(f"apply_table_binding = {table_binding}")
@@ -417,7 +454,7 @@ def render_io_utils_py(
                 output_dir = Path(runtime.get("output_dir") or (PACKAGE_DIR / "output"))
                 draft = _email_is_draft(entry)
                 destination = (resolve_output_path(config, entry) if entry.get("path") else
-                               output_dir / f"email-{{entry['node_id']}}.eml") if draft else None
+                               output_dir / entry["filename"]) if draft else None
                 aliases = {{}}
                 recorded = dict(output_paths or {{}})
                 for key, path in (output_paths or {{}}).items():
@@ -568,8 +605,7 @@ def render_io_utils_py(
                     runtime = config.get("runtime", {})
                     input_dir = Path(runtime.get("input_dir") or PACKAGE_DIR)
                     mount_root = None
-                    if runtime.get("fallback_to_input_dir") and any(char in path.name for char in "*?"):
-                        path, mount_root = _input_mount_path(runtime, path)
+                __PATTERN_ROOT__
                     matched_files = []
                     try:
                         df = __READ_FILES__(
@@ -603,6 +639,7 @@ def render_io_utils_py(
             .strip()
             .replace("__READ_DISPATCH__", read_dispatch)
             .replace("__READ_FILES__", read_files)
+            .replace("__PATTERN_ROOT__", textwrap.indent(pattern_root, "    "))
             .replace("__MARK_CONSUMED__", mark_consumed)
             .replace("__RESOLVE_INPUT_PATTERN__", resolve_pattern)
             .replace(
@@ -765,15 +802,10 @@ def render_io_utils_py(
                         touched = config.get("runtime", {{}}).get("_touched_excel_outputs")
                         mode = entry.get("excel_mode")
                         mapping, fields = entry.get("append_map"), entry.get("append_fields", ())
-                        if "_action_output_option" in entry:
-                            mode = {output_mode}({{"format_specific_options": {{"OutputOption": entry["_action_output_option"]}}}})
+                        __MODE_ACTION__
                         if mode not in ("append", "delete_and_append"):
                             mapping, fields = None, ()
-                        elif "saved_append_map" in entry:
-                            import json
-
-                            saved_map = json.loads(entry["saved_append_map"])
-                            mapping, fields = {append_settings}({{"format_specific_options": {{"AppendMap": saved_map}}}}, mode=mode)
+                        __RESTORE_MAP__
                         sheet_name = {excel_writer}(
                             path, out_df, sheet_name, header=has_header,
                             replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
@@ -788,7 +820,8 @@ def render_io_utils_py(
                             touched.add(path)
                         return record(path, sheet_name=sheet_name)
                     """
-                ).strip(),
+                ).strip().replace("    __MODE_ACTION__\n", textwrap.indent(mode_action + "\n", "    ") if mode_action else "")
+                .replace("    __RESTORE_MAP__\n", textwrap.indent(restore_map + "\n", "    ") if restore_map else ""),
                 "    ",
             )
 
@@ -805,7 +838,7 @@ def render_io_utils_py(
             writer_code += "\n\n" + textwrap.indent(
                 textwrap.dedent(
                     f"""
-                    if fmt in {{"render_html", "render_xlsx", "render_pdf"}}:
+                    if fmt in {tuple(render_formats)!r}:
                         __RENDER_BINDING__
                         workflow_base = Path(runtime.get("input_dir") or PACKAGE_DIR) if runtime.get("use_workflow_output_paths") else None
                         paths = {render}(out_df, resolve_output_path(config, entry), entry, workflow_base=workflow_base)
@@ -1157,6 +1190,11 @@ def render_io_utils_py(
             ).strip()
         )
 
+    roots = {n.id for n in ast.walk(ast.parse("\n\n".join(sections))) if isinstance(n, ast.Name)}
+    io_linker.retain_dependencies(roots, shared=shared_helpers)
+    imports.extend(io_linker.imports)
+    if io_linker.definitions:
+        sections.insert(helper_position, "\n\n".join(io_linker.definitions.values()))
     ordered_imports = sorted(
         set(imports), key=lambda line: (not line.startswith("from __future__ import "), line)
     )

@@ -164,11 +164,13 @@ def _xlsx_workbook_sheets(cells):
     return sheets
 
 
-def render_report(frame, destination, entry, *, workflow_base=None):
+def render_report(frame, destination, entry, *, workflow_base=None, output_format=None):
+    if output_format is None:
+        output_format = entry["format"]
     field = report_field(frame, entry["data_field"])
     targets = _render_targets(frame, destination, entry, workflow_base)
     paths = {}
-    if entry["format"] == "render_xlsx":
+    if output_format == "render_xlsx":
         plans = [(path, _xlsx_workbook_sheets(rows[field]), label) for path, rows, label in targets]
         for path, sheets, label in plans:
             if sheets:
@@ -177,7 +179,7 @@ def render_report(frame, destination, entry, *, workflow_base=None):
                     for name, (table, header) in sheets.items():
                         table.to_excel(writer, sheet_name=name, index=False, header=header)
                 paths[path] = label
-    elif entry["format"] == "render_pdf":
+    elif output_format == "render_pdf":
         plans = [(path, pdf_document([report_fragment(cell) for cell in rows[field]], entry["pdf_page"]), label)
                  for path, rows, label in targets]
         for path, document, label in plans:

@@ -21,15 +21,10 @@ from alteryx2python.workflow_generator import WorkflowBuilder, escape
 def _compile(tmp_path, builder):
     xml = builder.render() if isinstance(builder, WorkflowBuilder) else builder
     workflow = XmlWorkflowParser().parse_xml(xml, tmp_path / "workflow.yxmd")
-    artifact = ModularPackageGenerator().generate(workflow)
+    artifact = ModularPackageGenerator().generate(workflow, target="fabric")
     package = tmp_path / "package"
     artifact.write(package)
     return package, artifact.config_spec
-
-
-def _write_config(package, *, yaml, toml):
-    (package / "config.yaml").write_text(json.dumps(yaml), encoding="utf-8")
-    (package / "config.toml").write_text(toml, encoding="utf-8")
 
 
 def _workbook(path, year):
@@ -243,8 +238,10 @@ def test_native_blob_read_isolation_and_phase_one_two_replay(tmp_path):
     assert result["phase_one_outcome"] == "success", result
     delivery = case / "delivery"
     config = json.loads((delivery / "case_config.json").read_text(encoding="utf-8"))
-    for node in (early, late):
-        alias = config["operations"][f"blob_input_{node}"]["path_aliases"][str(seed.resolve())]
+    blob_inputs = [op for key, op in config["operations"].items() if key.startswith("blob_input_")]
+    assert len(blob_inputs) == 2
+    for operation in blob_inputs:
+        alias = operation["path_aliases"][str(seed.resolve())]
         assert Path(alias).read_bytes() == seed_bytes
     captured = delivery / "phase-one-output"
     phase_one_workbook, = captured.glob(f"python-sink-*-{owner}.xlsm")
@@ -363,12 +360,9 @@ def test_notebook_build_parameter_and_clock_guards(tmp_path, monkeypatch, capsys
         'def validate_parameters(values, *, defaults):\n    return {**values, "amount": int(values["amount"])}\n',
         encoding="utf-8",
     )
-    _write_config(package, yaml={"parameters": {"amount": 1, "as_of": "app", "as_of_2": ""}},
-                  toml='[parameters]\namount = 2\nas_of = "app"\nas_of_2 = ""\n')
-    with pytest.raises(ValueError, match=r"config.toml and config.yaml disagree in: parameters"):
-        onboard_package(package, tmp_path / "invalid", platform="fabric")
-    _write_config(package, yaml={"parameters": {"amount": 1, "as_of": "app", "as_of_2": "", "as_of_3": "", "upload": ""}},
-                  toml='[parameters]\namount = 1\nas_of = "app"\nas_of_2 = ""\nas_of_3 = ""\nupload = ""\n')
+    (package / "config.toml").write_text(
+        '[parameters]\namount = 1\nas_of = "app"\nas_of_2 = ""\nas_of_3 = ""\nupload = ""\n', encoding="utf-8",
+    )
     (package / "manifest.json").write_text(
         '{"clock_parameter":"as_of_2","file_parameters":["upload"]}', encoding="utf-8",
     )

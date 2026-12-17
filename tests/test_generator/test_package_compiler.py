@@ -182,7 +182,9 @@ def test_ubs_packages_keep_host_metadata_out_of_generated_python():
             if path in {"pipeline.py", "transforms.py", "helpers.py"}:
                 assert not re.search(r"(?m)^import (?:ctypes|os)\b", code), path
                 assert "_sort_dictionary_key" not in code, path
-        pipeline = package.files["transforms.py"]
+        pipeline = "\n".join(package.files.get(name, "") for name in (
+            "transforms.py", "relationships.py", "normalization.py", "reporting.py"
+        ))
         if case.name.startswith("02"):
             assert "def compute_is_wash_suspect(" in pipeline
             assert "def compute_rolling_split_notional(" in pipeline
@@ -300,14 +302,12 @@ def test_seven_question_app_compiles_once_and_runs_all_configs_without_recompila
     assert "'APAC'" not in pipeline_py
     assert "'Reviewed'" not in pipeline_py
     assert "to_dict('records')" not in pipeline_py
-    bindings = next((node for node in ast.parse(pipeline_py).body
-                     if isinstance(node, ast.ClassDef) and node.name == "_BindingScope"), None)
-    binding_lines = bindings.end_lineno - bindings.lineno + 1 if bindings else 0
-    assert len(pipeline_py.splitlines()) - binding_lines <= 70
+    assert "class _BindingScope" not in pipeline_py
+    assert len(pipeline_py.splitlines()) <= 70
     # Simple app has no reusable macros or multi-row reference tables -> adaptive layout omits them
     assert not any(k.startswith(("macros/", "references/")) for k in artifact.files)
-    assert "[inputs.input_1]" in config_toml
-    assert "[outputs.output_8]" in config_toml
+    assert "[inputs.input_file]" in config_toml
+    assert "[outputs.report]" in config_toml
     assert 'region = "APAC"' in config_toml
 
     pkg_dir = tmp_path / "tx_report_pkg"
@@ -609,7 +609,7 @@ def test_generated_filter_chain_evaluates_second_predicate_on_surviving_rows(tmp
     monkeypatch.syspath_prepend(str(tmp_path))
     transform = importlib.import_module(package.name).transform
     data = pd.DataFrame({"keep": ["yes", "no"], "x": [2, "not-a-number"]})
-    assert transform({f"input_{source}": data}).to_dict("records") == [{"keep": "yes", "x": 2}]
+    assert transform({"data": data}).to_dict("records") == [{"keep": "yes", "x": 2}]
 
 
 @pytest.mark.parametrize("mode", ["AllSame", "AutoByName", "AutoByPosition"])
@@ -728,12 +728,12 @@ def test_declared_truncation_applies_when_the_same_package_receives_new_data(tmp
         data = pd.DataFrame({"code": [code], "region": ["APAC"]})
         if code == "ABCDEF":
             with pytest.warns(RuntimeWarning, match="truncated to 3 characters"):
-                result = transform({f"input_{inp}": data})
+                result = transform({"raw": data})
         else:
-            result = transform({f"input_{inp}": data})
+            result = transform({"raw": data})
         assert result.to_dict("records") == [{"code": "ABC", "region": "APAC"}]
         assert data.at[0, "code"] == code
-    empty = transform({f"input_{inp}": data.iloc[:0]})
+    empty = transform({"raw": data.iloc[:0]})
     assert empty.empty and list(empty) == ["code", "region"]
 
     p2_out = tmp_path / "p2_out"
@@ -775,7 +775,7 @@ def test_dynamic_input_files_and_reader_are_runtime_bindings(tmp_path, monkeypat
     artifact.write(pkg)
     monkeypatch.syspath_prepend(str(tmp_path))
     transform = importlib.import_module(pkg.name).transform
-    operation = f"dynamic_input_{reader}"
+    operation = "dynamic_input_path"
     references = {artifact.config_spec.reference_key_by_node[str(paths)]: pd.DataFrame({"path": ["in-memory.csv"]})}
 
     def resolve(frame, field):
@@ -815,7 +815,7 @@ def test_directory_and_file_exists_are_injected_into_transform(tmp_path, monkeyp
     artifact.write(pkg)
     monkeypatch.syspath_prepend(str(tmp_path))
     transform = importlib.import_module(pkg.name).transform
-    operation = f"directory_{directory}"
+    operation = "directory_listing"
     result = transform({}, operations={
         operation: lambda: pd.DataFrame({"FullPath": ["virtual.csv"], "FileName": ["virtual.csv"]}),
         "file_exists": lambda path: path == "virtual.csv",
@@ -1386,10 +1386,10 @@ def test_step_auditing_logs_text_jsonl_skip_redaction_and_failures(tmp_path: Pat
     assert [p.name for p in out_dir.iterdir()] == ["report.csv"]
 
     assert "START pipeline" in proc.stderr
-    assert "[Step 1] INPUT input_1 (DbFileInput #1) | 3 rows x 4 cols" in proc.stderr
+    assert "[Step 1] INPUT input_file (DbFileInput #1) | 3 rows x 4 cols" in proc.stderr
     assert "[Step 2] STEP select_trade_id_and_region (Select->Formula->Filter->Select #2,5,6,7)" in proc.stderr
     assert "3x4 -> 1x6 (rows -2" in proc.stderr
-    assert "[Step 3] OUTPUT output_8 (DbFileOutput #8) | 1 rows x 6 cols" in proc.stderr
+    assert "[Step 3] OUTPUT report (DbFileOutput #8) | 1 rows x 6 cols" in proc.stderr
     assert "-> report.csv" in proc.stderr
     assert "DONE pipeline | steps=3 | outputs=1" in proc.stderr
     assert "super-secret-token-123" not in proc.stderr

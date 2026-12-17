@@ -42,8 +42,8 @@ def test_macro_field_map_is_applied_at_boundary(tmp_path, monkeypatch, anchor):
     builder.connect(builder.add_text_input(["actual", "extra"], [[3, "keep"]]), call, target_anchor=anchor)
     workflow = XmlWorkflowParser().parse_xml(builder.render(), tmp_path / "call.yxmd")
     canonical = run_workflow_graph(workflow, WorkflowContext()).node_results[str(call)].outputs["Output"]
-    _, runner, config = compile_run(workflow, tmp_path, monkeypatch)
-    generated = runner.run_pipeline(config)["frames"][f"{call}:Output"]
+    artifact, runner, config = compile_run(workflow, tmp_path, monkeypatch)
+    generated = runner.run_pipeline(config)["frames"][artifact.manifest["terminal_keys"][str(call)]["Output"]]
     assert list(generated.columns) == ["declared", "extra", "doubled"]
     assert generated.to_dict("records") == canonical.to_dict("records") == [
         {"declared": 3, "extra": "keep", "doubled": 6},
@@ -110,7 +110,7 @@ def test_dynamic_select_and_sqlite_query_compile_once(tmp_path, monkeypatch):
         ("SELECT a, b FROM items WHERE a = 2", "b", {"b": "two"}),
     ]:
         config["parameters"].update(query=query_text, fields=f'<SelectField field="{field}" selected="True"/>')
-        frame = runner.run_pipeline(config)["frames"][f"{selection}:Output"]
+        frame = runner.run_pipeline(config)["frames"][artifact.manifest["terminal_keys"][str(selection)]["Output"]]
         assert frame.to_dict("records") == [expected]
     assert (tmp_path / "package/pipeline.py").read_text(encoding="utf-8") == artifact.source
 

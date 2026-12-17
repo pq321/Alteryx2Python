@@ -96,10 +96,13 @@ def test_complex_workflow_finds_first_swapped_join_anchor(reconciliation, tmp_pa
 
     def swap_outputs(generator, *args, **kwargs):
         artifact = original_generate(generator, *args, **kwargs)
-        source = artifact.files["transforms.py"]
+        target = next(node for node in artifact.manifest["nodes"]
+                      if node["node_id"] == str(joins[("Join", "Left")]))
+        path = target["file"]
+        source = artifact.files[path]
         original = "return joined_out, left_out"
         assert original in source
-        artifact.files["transforms.py"] = source.replace(original, "return left_out, joined_out", 1)
+        artifact.files[path] = source.replace(original, "return left_out, joined_out", 1)
         return artifact
 
     monkeypatch.setattr(delivery.ModularPackageGenerator, "generate", swap_outputs)

@@ -274,7 +274,14 @@ def workbook_folders(manifest: dict) -> dict[str, str]:
     return {**manifest.get("render_folders", {}), **manifest.get("multi_file_folders", {})}
 
 
-def native_render_artifacts(directory: Path, manifest: dict) -> dict:
+def native_render_artifacts(directory: Path, manifest: dict, *, captured_paths: set[Path] | None = None) -> dict:
+    if captured_paths is not None:
+        return {
+            folder: {path.relative_to(directory / folder).as_posix(): file_hash(path)
+                     for path in sorted((directory / folder).glob("*.xlsx"))
+                     if path.is_file() and path.resolve() in captured_paths}
+            for folder in workbook_folders(manifest).values()
+        }
     return {
         name: file_artifacts(directory / name)
         for name in workbook_folders(manifest).values()
@@ -1404,7 +1411,11 @@ def collect_native(directory: Path, *, manual: bool = False, capture_report_fiel
         if not ok:
             raise ValueError(f"Native sink artifacts changed after the run ({'; '.join(failures)})")
     if manifest.get("render_folders") and "render_artifacts" in run:
-        if run["render_artifacts"] != native_render_artifacts(directory, manifest):
+        captured_paths = None
+        if run.get("app_outcome") == "failed":
+            captured_paths = {(directory / folder / name).resolve()
+                              for folder, files in run["render_artifacts"].items() for name in files}
+        if run["render_artifacts"] != native_render_artifacts(directory, manifest, captured_paths=captured_paths):
             raise ValueError("Native Render artifacts changed after the run")
     console_path = directory / "native-console.txt"
     console = console_path.read_text(encoding="utf-8") if console_path.exists() else ""

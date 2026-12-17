@@ -8,7 +8,7 @@ from alteryx2python.file_capabilities import split_table_reference
 from alteryx2python.app_bindings import ActionWrite, analyze_app_interface, xml_root
 from alteryx2python.generator.action_bindings import (
     BindingExpression, ConfigurationBinding, ParameterExpression as ParameterExpression, binding_data_expression,
-    emit_binding_expression, legacy_parameter_binding, lower_action_bindings, question_text_binding,
+    emit_binding_expression, direct_parameter_binding, lower_action_bindings, question_text_binding,
 )
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.runtime.app_config import (
@@ -136,7 +136,7 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
     for node_id in analysis.token_references.keys() | analysis.scoped_references.keys():
         for name in set(analysis.token_references.get(node_id, ())) | set(analysis.scoped_references.get(node_id, {}).values()):
             target_ids[name].add(node_id)
-    expressions, legacy, specs = {}, [], []
+    expressions, direct, specs = {}, [], []
     nodes = {node.node_id: node for node in prepared.nodes}
     expression_text = set()
     python_names = {name: f"parameters[{name!r}]" for name in dynamic_names}
@@ -148,27 +148,27 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
             expression_text.update(binding.expression.parameters)
             continue
         emit_binding_expression(binding.expression, python_names)
-        old = legacy_parameter_binding(binding)
+        projection = direct_parameter_binding(binding)
         node = nodes[binding.node_id]
-        if old is None:
+        if projection is None:
             if binding.kind in {"disabled", "detour"}:
                 node.metadata[f"{binding.kind}_binding"] = binding.to_dict()
             continue
-        if binding.kind == "file" and "prefix" in old:
-            # The pre-Wave-2 input adapter accepts a full path or a workbook
+        if binding.kind == "file" and "prefix" in projection:
+            # The input adapter accepts a full path or a workbook
             # path with an unchanged saved selector, not a path fragment.
-            if not old["prefix"] and old["suffix"].startswith("|||"):
-                old.pop("prefix")
-                old.pop("suffix")
+            if not projection["prefix"] and projection["suffix"].startswith("|||"):
+                projection.pop("prefix")
+                projection.pop("suffix")
             elif node.tool_type == "DbFileInput":
                 continue
         if binding.kind == "select":
             if not bind_for_package or node.tool_type != "Select":
                 continue
-            node.metadata["select_parameter"] = (old["name"], questions[old["name"]].choices)
+            node.metadata["select_parameter"] = (projection["name"], questions[projection["name"]].choices)
         elif binding.kind in {"disabled", "detour"}:
-            node.metadata[f"{binding.kind}_parameter"] = old["name"]
-        legacy.append(old)
+            node.metadata[f"{binding.kind}_parameter"] = projection["name"]
+        direct.append(projection)
 
     for validation in validators:
         emit_binding_expression(validation, python_names)
@@ -208,9 +208,9 @@ def prepare_parameters(workflow, answers, constants=None, *, dynamic_questions=N
         prepared = bind_workflow_variables(prepared, constants, preserve_formula_user_literals=True,
                                            preserve_scoped_questions=True, analysis=analysis)
     elif constants:
-        # Keep overrides strict even on the legacy single-file path.
+        # Keep overrides strict even on the single-file path.
         bind_workflow_variables(prepared, constants, preserve_scoped_questions=True, analysis=analysis)
-    prepared.metadata["parameter_bindings"] = legacy
+    prepared.metadata["parameter_bindings"] = direct
     prepared.metadata["action_bindings"] = [binding.to_dict() for binding in bindings]
     prepared.metadata["action_validations"] = [validation.to_dict() for validation in validators]
     prepared.metadata["unused_questions"] = list(analysis.unused_questions)

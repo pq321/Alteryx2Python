@@ -6,16 +6,17 @@ import ast
 import builtins
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import PureWindowsPath
 from typing import Any
 
-from alteryx2python.generator.action_bindings import BindingExpression
 from alteryx2python.generator.binding_lowering import (
     BindingSourceLinker,
     emit_action_code,
     python_anchor_aliases,
 )
 from alteryx2python.generator.config_extractor import ConfigSpec
+from alteryx2python.generator.component_plan import MODULES
 from alteryx2python.generator.ir_optimizer import OptimizationResult
 from alteryx2python.generator.node_lowering import _lower_pure_node, _lower_via_registry_template
 from alteryx2python.generator.parameters import action_bindings_by_node
@@ -31,7 +32,9 @@ from alteryx2python.generator.stage_emitter import (
 from alteryx2python.generator.stage_names import _annotation_name, _ident, _result_name, _stage_name
 from alteryx2python.ir.models import NodeIR
 
-_SCOPE_SOURCE = """
+SCOPE_SOURCE = """from .audit_utils import SOURCE_LABELS
+
+
 class _BindingScope:
     def __init__(self, read, write, operations, path=(), probe=False):
         self.read = read
@@ -56,12 +59,14 @@ class _BindingScope:
                     return kind + prefix + local.removeprefix(kind)
         return prefix + local
 
-    def read_table(self, section, key, label, binding=None):
-        return self.read(section, self.key(key), label, binding)
+    def read_table(self, section, key, binding=None):
+        key = self.key(key)
+        return self.read(section, key, SOURCE_LABELS[section][key], binding)
 
-    def write_table(self, frame, key, label, binding=None):
+    def write_table(self, frame, key, binding=None):
         if not self.probe and self.write is not None:
-            return self.write(frame, self.key(key), label, binding)
+            key = self.key(key)
+            return self.write(frame, key, SOURCE_LABELS["outputs"][key], binding)
 
     def run_operation(self, key, *args, **kwargs):
         if self.probe and key.startswith("command_"):
@@ -84,6 +89,7 @@ class _SubgraphEmitter:
         amp_engine: bool | None = None,
         debug_trace: bool = False,
         semantics: str = "strict",
+        target: str = "local",
         macro_configs: dict[str, ConfigSpec] | None = None,
     ) -> None:
         from alteryx2python.ir.canonical import build_canonical_plan
@@ -95,6 +101,16 @@ class _SubgraphEmitter:
         self.action_bindings, self.dynamic_containers = action_bindings_by_node(self.workflow)
         self.config_spec = config_spec
         self.macro_configs = macro_configs or {}
+        if not is_macro:
+            # A direct file parameter (including a fixed sheet) is already
+            # resolved by the ordinary adapter. Only computed Actions need a scope.
+            for binding in opt.parameter_bindings:
+                key = binding["node_id"]
+                actions = self.action_bindings.get(key, ())
+                if (binding["kind"] == "file" and len(actions) == 1 and actions[0]["kind"] == "file"
+                        and (key in config_spec.input_key_by_node or key in config_spec.output_key_by_node)
+                        and actions[0]["path"][0] == "file"):
+                    del self.action_bindings[key]
         self.uses_scope = is_macro or any(
             node.tool_type in {"MacroSubgraphCall", "MacroLoopCall"}
             or (
@@ -111,6 +127,14 @@ class _SubgraphEmitter:
         self.amp_engine = amp_engine
         self.debug_trace = debug_trace
         self.semantics = semantics
+        self.business = not debug_trace and not is_macro
+        self.target = target
+        self.stage_modules: dict[str, str] = {}
+        self.shared_stages: dict[str, str] = {}
+        self.component_files: dict[str, str] = {}
+        self.terminal_keys: dict[str, dict[str, str]] = {}
+        self.script_sources: dict[str, dict[str, str]] = {}
+        self.io_labels = {"inputs": {}, "references": {}, "outputs": {}}
         self.trace_anchor_aliases = {
             node.node_id: node.metadata["trace_anchor_aliases"]
             for node in self.workflow.nodes
@@ -194,6 +218,8 @@ class _SubgraphEmitter:
             }
             | set(param_names.values())
         )
+        if self.business:
+            used_var_names.update((*MODULES, "publish", "SOURCE_LABELS"))
         var_by_anchor: dict[tuple[str, str], str] = {}
         action_names = {name: f"params[{py!r}]" for name, py in param_names.items()}
         orchestration_lines: list[str | _CompiledOp] = [
@@ -241,26 +267,18 @@ class _SubgraphEmitter:
             # Handle I/O & Reference Boundary Nodes directly in run_pipeline(config)
             if node.tool_type == "DbFileInput":
                 in_key = self.config_spec.input_key_by_node[node_id]
-                entry = self.config_spec.inputs[in_key]
-                # Runtime answers and per-run input bindings must not rename source variables.
-                stem = entry.get("parameter")
-                if (
-                    not stem
-                    and not cfg.get("explicit_input_binding")
-                    and not self.action_bindings.get(node_id)
-                ):
-                    stem = PureWindowsPath(str(entry.get("path", "")).split("|||")[0]).stem
-                var_name = alloc_var(_annotation_name(node) or stem or in_key)
+                var_name = alloc_var(in_key)
                 var_by_anchor[(node_id, "Output")] = var_name
                 used_io_helpers.add("read_input_table")
                 tool_lbl = f"DbFileInput #{node.source_tool_id or node_id}"
+                self.io_labels["inputs"][in_key] = tool_lbl
                 binding = self._io_binding(node, cfg, "inputs", in_key, action_names)
-                scope_key = f"input_{node_id}" if self.is_macro else in_key
-                read = (
-                    f"macro_scope.read_table('inputs', {scope_key!r}, {tool_lbl!r}, {binding})"
-                    if self.uses_scope
-                    else f"read_table('inputs', {in_key!r}, {tool_lbl!r})"
-                )
+                if self.uses_scope:
+                    args = f", {binding}" if binding != "None" else ""
+                    read = f"macro_scope.read_table('inputs', {in_key!r}{args})"
+                else:
+                    label = "" if self.business else f", {tool_lbl!r}"
+                    read = f"read_table('inputs', {in_key!r}{label})"
                 read_lines = [
                     f"    {var_name} = {read}",
                     *_trace_lines(self, node_id, ("Output",), (var_name,)),
@@ -284,6 +302,7 @@ class _SubgraphEmitter:
                         "function": "run_pipeline",
                         "outputs": ["Output"],
                         "variables": {"Output": var_name},
+                        "guarded": bool(guards),
                     }
                 )
                 continue
@@ -298,9 +317,9 @@ class _SubgraphEmitter:
                 var_by_anchor[(node_id, "Output")] = var_name
                 used_io_helpers.add("read_reference_table")
                 tool_lbl = f"TextInput #{node.source_tool_id or node_id}"
-                orchestration_lines.append(
-                    f"    {var_name} = read_table('references', {ref_key!r}, {tool_lbl!r})"
-                )
+                self.io_labels["references"][ref_key] = tool_lbl
+                label_arg = "" if self.business else f", {tool_lbl!r}"
+                orchestration_lines.append(f"    {var_name} = read_table('references', {ref_key!r}{label_arg})")
                 orchestration_lines.extend(_trace_lines(self, node_id, ("Output",), (var_name,)))
                 ref_dtypes = self.config_spec.references[ref_key].get("dtypes", {})
                 self.column_kinds_by_var[var_name] = {
@@ -346,13 +365,15 @@ class _SubgraphEmitter:
                 if "False" not in guards:
                     sink_keys.append(out_key)
                 tool_lbl = f"{node.tool_type} #{node.source_tool_id or node_id}"
+                self.io_labels["outputs"][out_key] = tool_lbl
                 binding = self._io_binding(node, cfg, "outputs", out_key, action_names)
                 write_lines = [] if self.is_macro else [f"results[{out_key!r}] = {src_var}"]
-                if self.uses_scope:
-                    scope_key = f"output_{node_id}" if self.is_macro else out_key
-                    write_lines.append(
-                        f"macro_scope.write_table({src_var}, {scope_key!r}, {tool_lbl!r}, {binding})"
-                    )
+                if self.business:
+                    args = f", {binding}" if self.uses_scope and binding != "None" else ""
+                    write_lines = [f"publish({out_key!r}, {src_var}{args})"]
+                elif self.uses_scope:
+                    args = f", {binding}" if binding != "None" else ""
+                    write_lines.append(f"macro_scope.write_table({src_var}, {out_key!r}{args})")
                 else:
                     write_lines.extend(
                         [
@@ -365,8 +386,9 @@ class _SubgraphEmitter:
                     orchestration_lines.extend("        " + line for line in write_lines)
                     if not self.is_macro:
                         orchestration_lines.append("    elif audit is not None:")
+                        label = f"SOURCE_LABELS['outputs'][{out_key!r}]" if self.business else repr(tool_lbl)
                         orchestration_lines.append(
-                            f"        audit.skip_step({out_key!r}, {tool_lbl!r}, {f'Write output {out_key}'!r})"
+                            f"        audit.skip_step({out_key!r}, {label}, {f'Write output {out_key}'!r})"
                         )
                 else:
                     orchestration_lines.extend("    " + line for line in write_lines)
@@ -377,6 +399,8 @@ class _SubgraphEmitter:
                         "tool_type": node.tool_type,
                         "function": "run_pipeline",
                         "outputs": [],
+                        "inputs": {in_edges[0].target_anchor: src_var},
+                        "guarded": bool(guards),
                         "variables": {},
                     }
                 )
@@ -446,8 +470,13 @@ class _SubgraphEmitter:
                     python_body = ["return None"]
                     all_outputs = skipped_python_outputs(consumed)
                 else:
+                    script = saved_python_script(cfg)
+                    self.script_sources[node_id] = {
+                        "source": "production_mode_script" if str(cfg.get("production_mode_script") or "").strip() else "notebook",
+                        "sha256": sha256(script.encode()).hexdigest(),
+                    }
                     python_body, all_outputs = lower_python_script(
-                        saved_python_script(cfg),
+                        script,
                         arg_names,
                         node_consts,
                         self.linker,
@@ -504,7 +533,7 @@ class _SubgraphEmitter:
                 rt_kwargs = [*rt_kwargs, "operations"]
 
             self.pipeline_imports |= imps
-            fn_stem = _stage_name(node, cfg)
+            fn_stem = _stage_name(node, cfg, operator=self.operators[node_id] if self.business else None)
             fn_name = alloc_func(fn_stem)
 
             out_vars: list[str] = []
@@ -575,15 +604,8 @@ class _SubgraphEmitter:
                 self._link_operations(),
                 debug_trace=self.debug_trace,
                 uses_scope=self.uses_scope,
-            )
-            full_source += (
-                "\n\ndef run_pipeline(config, **options):\n"
-                '    """Run the generated workflow with an optional I/O adapter."""\n'
-                "    if __package__:\n"
-                "        from .runner import run_pipeline as run\n"
-                "    else:\n"
-                "        from runner import run_pipeline as run\n"
-                "    return run(config, **options)\n"
+                business=self.business,
+                target=self.target,
             )
         return full_source, mapping_entries
 
@@ -592,11 +614,13 @@ class _SubgraphEmitter:
     ):
         # Collect terminal non-sink frames (for pure-transform workflows & Macro bodies)
         consumed_vars = {variable for route, variable in var_by_anchor.items() if consumers_count.get(route)}
-        terminals = {
-            f"{nid}:{anchor}": variable
-            for (nid, anchor), variable in var_by_anchor.items()
-            if variable not in consumed_vars
-        }
+        terminals = {}
+        if "write_output_table" not in used_io_helpers or self.is_macro:
+            for (nid, anchor), variable in var_by_anchor.items():
+                if variable not in consumed_vars:
+                    key = variable if self.business else f"{nid}:{anchor}"
+                    self.terminal_keys.setdefault(nid, {})[anchor] = key
+                    terminals[key] = variable
         terminal_items = ", ".join(f"{key!r}: {var}" for key, var in terminals.items())
 
         has_deferred_errors = any("workflow_errors" in op.runtime_kwargs for op in compiled_ops.values())
@@ -632,7 +656,7 @@ class _SubgraphEmitter:
                     f"    params = {{**params, {clock_parameter!r}: params.get({clock_parameter!r}) or _RunClock.now().isoformat()}}"
                 ]
             run_lines = [
-                "def _call_stage(func, /, *args, **kwargs):",
+                "def _call_stage(func, /, *args, _stage=None, **kwargs):",
                 "    return func(*args, **kwargs)",
                 "",
                 "",
@@ -640,6 +664,7 @@ class _SubgraphEmitter:
                 *scope_setup,
                 *clock_setup,
                 *(["    results = {}"] if has_sinks else []),
+                *(self._publish_lines() if self.business and has_sinks else []),
                 *error_setup,
                 *orchestration_lines,
                 *error_check,
@@ -650,14 +675,15 @@ class _SubgraphEmitter:
                 run_lines.append(f"    return {{{terminal_items}}}")
             final_keys = sink_keys if has_sinks else list(terminals)
             return_expr = f"results.get({final_keys[0]!r})" if len(final_keys) == 1 else "results"
+            setup = ['    sources = {"inputs": tables, "references": references or {}}']
             run_lines += [
                 "",
                 "",
                 f"def transform(tables, *, parameters=None, references=None, operations=None{trace_arg}):",
                 '    """Apply workflow rules to in-memory tables and return the final result."""',
-                '    sources = {"inputs": tables, "references": references or {}}',
+                *setup,
                 "",
-                "    def read_table(section, key, _label):",
+                "    def read_table(section, key, _label=None):",
                 "        return sources[section][key]",
                 "",
                 f"    results = _transform(read_table, parameters or {{}}, operations or {{}}{trace_call})",
@@ -671,46 +697,31 @@ class _SubgraphEmitter:
             run_lines.append('    return {"frames": {' + terminal_items + "}}")
         return run_lines
 
+    def _publish_lines(self):
+        lines = [
+            "",
+            "    def publish(key, frame, binding=None):" if self.uses_scope else "    def publish(key, frame):",
+            "        results[key] = frame",
+        ]
+        if self.uses_scope:
+            lines.append("        macro_scope.write_table(frame, key, binding)")
+        else:
+            lines += ["        if write_result is not None:", "            write_result(frame, key, SOURCE_LABELS['outputs'][key])"]
+        return [*lines, ""]
+
     def _render_modules(self, run_lines, compiled_ops):
         all_imports = set(self.pipeline_imports)
+        if self.business:
+            all_imports.add("from .audit_utils import SOURCE_LABELS")
         if self.linker.imports:
             all_imports |= {imp for imp in self.linker.imports if not imp.startswith("from __future__")}
-        helper_names = sorted(self.linker.definitions.keys())
-        if helper_names:
-            helper_import_block = (
-                "if __package__:\n"
-                f"    from .helpers import {', '.join(helper_names)}\n"
-                "else:\n"
-                f"    from helpers import {', '.join(helper_names)}"
-            )
-        else:
-            helper_import_block = ""
-
-        # Fix relative macro imports for dual package/script execution if any
-        macro_imports = sorted(imp for imp in all_imports if imp.startswith("from .macros."))
-        all_imports -= set(macro_imports)
-        if macro_imports:
-            rel_m = "\n    ".join(macro_imports)
-            abs_m = "\n    ".join(imp.replace("from .macros.", "from macros.") for imp in macro_imports)
-            macro_import_block = f"if __package__:\n    {rel_m}\nelse:\n    {abs_m}"
-        else:
-            macro_import_block = ""
-
-        future_imp = "from __future__ import annotations"
-        other_imps = sorted(all_imports - {future_imp})
-        header_parts = [
-            '"""Modular native Python data pipeline. Configuration lives in config.toml."""',
-            future_imp,
-        ]
-        if other_imps:
-            header_parts.append("\n".join(other_imps))
-        for block in (helper_import_block, macro_import_block):
-            if block:
-                header_parts.append(block)
-
+        if self.linker.definitions:
+            helper_names = ", ".join(sorted(self.linker.definitions))
+            all_imports.add(f"from .helpers import {helper_names}")
+        future = "from __future__ import annotations"
+        imports = [future, *sorted(all_imports - {future})]
         stage_blocks = [code for _, _, code in self.stage_defs]
-        scope_blocks = [_SCOPE_SOURCE.strip()] if self.uses_scope and not self.is_macro else []
-        orchestration = [*scope_blocks, *stage_blocks, "\n".join(run_lines)]
+        orchestration = [*stage_blocks, "\n".join(run_lines)]
         compute_names = set()
         if not self.is_macro:
             compute_stages = [
@@ -720,45 +731,48 @@ class _SubgraphEmitter:
             ]
             compute_names = {name for name, _ in compute_stages}
             orchestration = [
-                *scope_blocks,
                 *(code for name, _, code in self.stage_defs if name not in compute_names),
             ]
             orchestration.append("\n".join(run_lines))
-            self.transforms_source = _stage_module(
-                "Workflow computations over in-memory tables.",
-                header_parts[1:],
-                [code for _, code in compute_stages],
-            )
-            if compute_names:
-                header_parts.append(
-                    "if __package__:\n    from . import transforms as tx\nelse:\n    import transforms as tx"
-                )
-            header_parts[0] = '"""Workflow orchestration and in-memory entry points."""'
-        if self.is_macro:
-            # Macro wrappers appended by the parent emitter share these helper imports.
-            full_source = "\n\n".join(header_parts) + "\n\n\n" + "\n\n\n".join(orchestration) + "\n"
-        else:
+            pipeline_imports = imports.copy()
+            if self.uses_scope:
+                pipeline_imports.append("from .bindings import _BindingScope")
+            for module, description in MODULES.items():
+                blocks = [code for name, code in compute_stages if self.stage_modules.get(name, "transforms") == module]
+                if blocks:
+                    self.component_files[f"{module}.py"] = _stage_module(description, imports, blocks)
+                    imported = "transforms as tx" if module == "transforms" else module
+                    pipeline_imports.append(f"from . import {imported}")
             full_source = _stage_module(
-                "Workflow orchestration and in-memory entry points.", header_parts[1:], orchestration
+                "Workflow orchestration and in-memory entry points.", pipeline_imports, orchestration
             )
+        else:
+            # The macro wrapper appended later can use helpers absent from its body.
+            full_source = "\n".join(imports) + "\n\n\n" + "\n\n\n".join(orchestration) + "\n"
         return full_source, compute_names
 
     def _map_statements(self, mapping_entries, full_source, compute_names):
         entry_name = "run_pipeline" if self.is_macro else "_transform"
         functions = {
             file: {item.name: item for item in ast.parse(source).body if isinstance(item, ast.FunctionDef)}
-            for file, source in (
-                ("pipeline.py", full_source),
-                ("transforms.py", getattr(self, "transforms_source", "")),
-            )
+            for file, source in {"pipeline.py": full_source, **self.component_files}.items()
         }
         io_lines = {}
+        call_lines = {}
         if not self.is_macro:
             for statement in ast.walk(functions["pipeline.py"][entry_name]):
                 if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name):
                     io_lines.setdefault(("read", statement.targets[0].id), statement.lineno)
+                if isinstance(statement, ast.Call) and isinstance(statement.func, ast.Name) and statement.args:
+                    if statement.func.id == "run_stage":
+                        callee = statement.args[0]
+                        name = callee.attr if isinstance(callee, ast.Attribute) else callee.id
+                        logical = next((kw.value.value for kw in statement.keywords if kw.arg == "_stage"), name)
+                        call_lines[logical] = statement.lineno
                 if isinstance(statement, ast.Call) and len(statement.args) >= 2:
                     func = statement.func
+                    if isinstance(func, ast.Name) and func.id == "publish" and isinstance(statement.args[0], ast.Constant):
+                        io_lines["write", statement.args[0].value] = statement.lineno
                     if (isinstance(func, ast.Name) and func.id == "write_result") or (
                         isinstance(func, ast.Attribute) and func.attr == "write_table"
                     ):
@@ -768,14 +782,27 @@ class _SubgraphEmitter:
 
         for entry in mapping_entries:
             name = entry["function"]
+            node_id = entry["node_id"]
+            if node_id in self.script_sources:
+                entry["embedded_python"] = self.script_sources[node_id]
+            for section, keys in (("inputs", self.config_spec.input_key_by_node),
+                                  ("references", self.config_spec.reference_key_by_node),
+                                  ("outputs", self.config_spec.output_key_by_node),
+                                  ("operations", self.config_spec.operation_key_by_node)):
+                if node_id in keys:
+                    entry["binding"] = {"section": section, "key": keys[node_id]}
+                    break
             location = None
             if name == "run_pipeline":
                 name = entry["function"] = entry_name
                 key = self.config_spec.output_key_by_node.get(entry["node_id"])
                 location = ("write", key) if key else ("read", entry["variables"].get("Output"))
-            filename = "transforms.py" if name in compute_names else "pipeline.py"
-            function = functions[filename].get(name)
-            entry.update(file=filename, line=io_lines.get(location, function.lineno if function else 1))
+            filename = self.stage_modules.get(name, "transforms") + ".py" if name in compute_names else "pipeline.py"
+            function = functions[filename][name]
+            entry.update(file=filename, line=io_lines.get(location, function.lineno))
+            call_line = io_lines.get(location) if location else call_lines.get(entry.get("stage", name))
+            if call_line:
+                entry.update(call_line=call_line, call_file="pipeline.py")
 
     def _io_binding(self, node, cfg, section, key, names):
         bindings = self.action_bindings.get(node.node_id, ())
@@ -797,26 +824,6 @@ class _SubgraphEmitter:
                 if path[0] in {"output_file", "file_name"}:
                     fields.append(f"'path': str({value})")
                     continue
-                # Retain the old replay-binding contract for simple root file
-                # parameters; richer expressions and child files resolve here.
-                if not self.is_macro and "parameter" in entry and len(bindings) == 1:
-                    from alteryx2python.generator.action_bindings import (
-                        ConfigurationBinding,
-                        legacy_parameter_binding,
-                    )
-
-                    simple = legacy_parameter_binding(
-                        ConfigurationBinding(
-                            binding["node_id"],
-                            tuple(path),
-                            binding["kind"],
-                            BindingExpression.from_dict(binding["expression"]),
-                            binding["native_destination"],
-                        )
-                    )
-                    if simple and not simple.get("prefix") and not simple.get("suffix"):
-                        continue
-
                 from alteryx2python.file_capabilities import split_table_reference
 
                 suffix = PureWindowsPath(split_table_reference(cfg["file"])[0]).suffix.lower()

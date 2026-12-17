@@ -127,32 +127,31 @@ def compile_workflow(graph, base_dir):
     xml, workflow = parse_graph(graph, base_dir)
     result = {"name": graph.get("name", "workflow"), "yxmd": xml, "python": "", "unsupported": [], "blockers": [],
               "compiler": "ReadablePythonGenerator", "phase2Status": "blocked"}
+    gaps = binding_gaps(workflow)
+    if gaps:
+        blocker = {"code": "phase2_unsupported", "errorType": "UnsupportedLowering", "message": "; ".join(gaps)}
+        return {**result, "unsupported": [blocker["message"]], "blockers": [blocker],
+                "packageStatus": "blocked", "packageBlockers": [blocker]}
+    options = {"answers": settings["answers"], "constants": settings["constants"],
+               "parameter_mode": graph.get("parameterMode", "dynamic"),
+               "delivery_profile": settings["delivery_profile"],
+               "input_bindings": settings["input_bindings"], "log_event_ids": settings["log_event_ids"]}
     try:
-        gaps = binding_gaps(workflow)
-        if gaps:
-            raise UnsupportedLowering("; ".join(gaps))
-        options = {"answers": settings["answers"], "constants": settings["constants"],
-                   "parameter_mode": graph.get("parameterMode", "dynamic"),
-                   "delivery_profile": settings["delivery_profile"],
-                   "input_bindings": settings["input_bindings"], "log_event_ids": settings["log_event_ids"]}
         artifact = ReadablePythonGenerator().generate(workflow, **options)
         result.update(python=artifact.source, manifest=artifact.manifest, phase2Status="compiled")
-        try:
-            from alteryx2python.generator.package_compiler import ModularPackageGenerator
-
-            pkg_options = {**options, "parameter_mode": "dynamic" if options["parameter_mode"] == "reusable" else options["parameter_mode"]}
-            pkg_artifact = ModularPackageGenerator().generate(workflow, **pkg_options)
-            result.update(
-                package=pkg_artifact.files,
-                configToml=pkg_artifact.config_toml,
-                pipelinePython=pkg_artifact.source,
-                packageManifest=pkg_artifact.manifest,
-            )
-        except (UnsupportedLowering, NotImplementedError, ImportError, UnsupportedExpressionError):
-            pass
     except (UnsupportedLowering, NotImplementedError, ImportError, UnsupportedExpressionError) as exc:
         result["unsupported"] = [str(exc)]
         result["blockers"] = [{"code": "phase2_unsupported", "errorType": type(exc).__name__, "message": str(exc)}]
+    try:
+        from alteryx2python.generator.package_compiler import ModularPackageGenerator
+
+        if options["parameter_mode"] == "reusable":
+            options["parameter_mode"] = "dynamic"
+        package = ModularPackageGenerator().generate(workflow, target=graph.get("packageTarget", "local"), **options)
+        result.update(package=package.delivery_files(), packageStatus="compiled", configToml=package.config_toml,
+                      pipelinePython=package.source, packageManifest=package.manifest)
+    except (ValueError, NotImplementedError, ImportError, UnsupportedExpressionError) as exc:
+        result.update(packageStatus="blocked", packageBlockers=[{"errorType": type(exc).__name__, "message": str(exc)}])
     return result
 
 
