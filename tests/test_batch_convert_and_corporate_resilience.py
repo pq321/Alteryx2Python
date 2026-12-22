@@ -385,7 +385,7 @@ def test_batch_convert_folder_and_yxzp_embeds_macros_without_splitting(tmp_path,
     ])
     assert rc == 0
     captured = capsys.readouterr()
-    assert "[batch-convert] Discovered 3 workflow(s)" in captured.err
+    assert "[batch-convert] 3 sources discovered (0 checkpointed)" in captured.err
 
     report = json.loads((out_dir / "batch-report.json").read_text(encoding="utf-8"))
     assert report["summary"]["total"] == 3

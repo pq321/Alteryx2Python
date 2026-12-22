@@ -590,7 +590,7 @@ def project_workflow_audit(workflow, audit, saved_xml):
             "blockers": blockers, "missing_macros": missing_macro_references(findings)}
 
 
-def _scan_package(path, source, members, work_dir, budget, macro_roots, delivery_profile):
+def _scan_package(path, source, members, work_dir, budget, macro_roots, delivery_profile, *, inspect_definition=None):
     try:
         entries = _archive_definitions(path, members, work_dir, budget)
     except (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError, ZipDecompressionError) as error:
@@ -603,7 +603,9 @@ def _scan_package(path, source, members, work_dir, budget, macro_roots, delivery
         if suffix in PACKAGES:
             rows.extend(_scan_package(work_dir / member, source, location, work_dir.with_name(
                 f"{work_dir.name}-{index}"
-            ), budget, roots, delivery_profile))
+            ), budget, roots, delivery_profile, inspect_definition=inspect_definition))
+        elif inspect_definition is not None:
+            rows.append(inspect_definition(work_dir / member, source, location, roots, (work_dir,)))
         elif suffix in WORKFLOWS:
             rows.append(_scan_workflow(work_dir / member, source, location, roots, delivery_profile, owners=(work_dir,)))
     if not any(row["kind"] != "skipped_asset" for row in rows):
@@ -623,7 +625,8 @@ def _linked(path):
     )
 
 
-def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_paths=None, cache_directory=None):
+def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_paths=None, cache_directory=None,
+              suffixes=SOURCES):
     jobs, errors = {}, []
     directories = set()
     completed_parents = {}
@@ -654,7 +657,7 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_p
             cached = _cached_input(path) if cached_paths is not None else None
             if cached:
                 add_cached(path, cached)
-            elif path.is_file() and path.suffix.lower() in SOURCES:
+            elif path.is_file() and path.suffix.lower() in suffixes:
                 jobs.setdefault(path, path.parent)
             elif path.is_dir():
                 directories.add(path)
@@ -690,7 +693,7 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_p
                 suffix = candidate.suffix.lower()
                 if macro_dirs is not None and suffix in MACRO_SUFFIXES:
                     macro_dirs.setdefault(base, None)
-                if (collect_sources and suffix in SOURCES and os.path.normcase(candidate) not in completed
+                if (collect_sources and suffix in suffixes and os.path.normcase(candidate) not in completed
                         and not _linked(candidate)):
                     jobs[candidate] = root
 
@@ -709,10 +712,12 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_p
     return sorted(jobs.items()), errors
 
 
-def _scan(job, macro_roots, delivery_profile):
+def _scan(job, macro_roots, delivery_profile, *, inspect_definition=None):
     path, root = job
     archive = path.suffix.lower() in PACKAGES
     if not archive and not any(_remote(candidate) for candidate in (path, root, *macro_roots)):
+        if inspect_definition is not None:
+            return [inspect_definition(path, path, (), (root, *macro_roots), ())]
         return [_scan_workflow(path, path, (), (root, *macro_roots), delivery_profile)]
     with TemporaryDirectory(prefix="a2p-portfolio-") as work:
         work_dir = Path(work).resolve()
@@ -723,7 +728,10 @@ def _scan(job, macro_roots, delivery_profile):
                            stage="archive_extract" if archive else "parse")]
         with local_macro_sources(work_dir / "macros", stage_remote_source):
             if archive:
-                return _scan_package(staged, path, (), work_dir / "package", PackageBudget(), macro_roots, delivery_profile)
+                return _scan_package(staged, path, (), work_dir / "package", PackageBudget(), macro_roots,
+                                     delivery_profile, inspect_definition=inspect_definition)
+            if inspect_definition is not None:
+                return [inspect_definition(staged, path, (), (root, *macro_roots), ())]
             return [_scan_workflow(staged, path, (), (root, *macro_roots), delivery_profile)]
 
 

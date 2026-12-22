@@ -92,6 +92,12 @@ that binding require their own native evidence.
 
 ## Portfolio scanning
 
+To rank observed configuration combinations, use
+`python -m alteryx2python discover-configs "D:\Workflows" --output-dir "D:\Reports\configs-01"`.
+Use a fresh directory and keep the `internal` reports local. See the
+[Operations Runbook](operations_runbook.md#55-discover-the-configuration-combinations-used-by-your-workflows)
+for aggregate review and offline evidence matching.
+
 ```powershell
 uv run --offline alteryx2python scan-portfolio "E:/Company/Exports" --jobs 4 --output-dir "E:/Migration/portfolio-01"
 ```

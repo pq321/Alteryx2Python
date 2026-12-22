@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report, exit_code = args.func(args)
     except KeyboardInterrupt:
-        if args.command not in {"scan-portfolio", "batch-convert"}:
+        if args.command not in {"scan-portfolio", "batch-convert", "discover-configs"}:
             raise
         report = {"command": args.command, "status": "interrupted", "output_dir": str(args.output_dir)}
         exit_code = 130
@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         display = _format_onboard_summary
     if args.command == "verify-fabric" and not args.json:
         display = _format_fabric_verification
-    if args.command in {"scan-portfolio", "batch-convert"}:
+    if args.command in {"scan-portfolio", "batch-convert", "discover-configs"}:
         display = lambda result: json.dumps(_portfolio_stdout(result), indent=2, sort_keys=True)
     _emit_report(report, getattr(args, "log", None), display=display)
     return exit_code
@@ -139,6 +139,16 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     audit_parser.add_argument('--delivery-profile', choices=['html-draft-v1', 'html-smtp-v1', 'xlsx-table-v1'])
     audit_parser.add_argument('--log')
     audit_parser.set_defaults(func=_audit_command)
+
+    discovery = subparsers.add_parser("discover-configs", help="Inventory saved tool settings and local topology")
+    discovery.add_argument("sources", type=Path, nargs="*", help="Directories, workflows, apps, macros or packages")
+    discovery.add_argument("--profile", type=Path, help="Recheck aggregate/configuration-patterns.json without source XML")
+    discovery.add_argument("--output-dir", type=Path, required=True, help="New directory for internal and aggregate reports")
+    discovery.add_argument("--macro-root", type=Path, action="append", default=[], help="Also scan shared macro definitions")
+    discovery.add_argument("--evidence-dir", type=Path, action="append", default=[], help="Trusted local parity reports")
+    discovery.add_argument("--jobs", type=int, default=4, help="Concurrent source scans")
+    discovery.add_argument("--max-xml-mb", type=_positive_xml_mb, default=128)
+    discovery.set_defaults(func=_discover_configs_command)
 
     portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
     portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")
@@ -794,6 +804,12 @@ def _audit_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     report = audit_workflow(workflow, run=args.run, answers=_read_answers(args.answers) if args.answers else None, runtime=runtime,
                             parameter_mode=args.parameter_mode, delivery_profile=args.delivery_profile)
     return report, 0 if report['status'] == 'completed' else 2
+
+
+def _discover_configs_command(args):
+    from .config_discovery import discover
+
+    return discover(args)
 
 
 def _scan_portfolio_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:

@@ -11,6 +11,7 @@ This runbook is a practical, command-by-command operational guide for converting
 3. [Scenario 1: Convert a Single Workflow Directly to Python (No Inputs, Skip Designer Comparison)](#3-scenario-1-convert-a-single-workflow-directly-to-python-no-inputs-skip-designer-comparison)
 4. [Scenario 2: Batch Convert Multiple Workflows, Folders, or YXZP Archives](#4-scenario-2-batch-convert-multiple-workflows-folders-or-yxzp-archives)
 5. [Scenario 3: Portfolio Discovery & Readiness Analysis (`scan-portfolio`)](#5-scenario-3-portfolio-discovery--readiness-analysis-scan-portfolio)
+   - [Find common configurations and review evidence (`discover-configs`)](#55-discover-the-configuration-combinations-used-by-your-workflows)
 6. [Scenario 4: Full 4-Step End-to-End Designer Parity Verification (`demo`)](#6-scenario-4-full-4-step-end-to-end-designer-parity-verification-demo)
 7. [Scenario 5: Running a Generated Standalone Python Package (No Alteryx, No Repo Required)](#7-scenario-5-running-a-generated-standalone-python-package-no-alteryx-no-repo-required)
 8. [Scenario 6: Onboarding & Deploying to Microsoft Fabric (Step-by-Step)](#8-scenario-6-onboarding--deploying-to-microsoft-fabric-step-by-step)
@@ -26,6 +27,7 @@ This runbook is a practical, command-by-command operational guide for converting
 | **Convert 1 workflow directly to standalone Python** (skip comparison) | No | No | `.\scripts\presentation.ps1 convert <workflow>` |
 | **Batch convert a folder / multiple files / `.yxzp` archives** | No | No | `python -m alteryx2python batch-convert <sources...> --output-dir <dir>` |
 | **Analyze & triage a portfolio of workflows** (Wave 1/2/3 + gap ranking) | No | No | `python -m alteryx2python scan-portfolio <sources...> --output-dir <dir>` |
+| **Find common tool configurations and missing evidence** | No | No | `python -m alteryx2python discover-configs <sources...> --output-dir <new-dir>` |
 | **Preflight-inspect a single workflow** (tools, questions, dependencies) | No | No | `python -m alteryx2python inspect --summary <workflow>` |
 | **Full 4-step Designer parity verification & delivery pack** | Yes | Yes | `.\scripts\presentation.ps1 inspect` → `designer` → `compare` → `deliver` |
 | **Run a generated Python package in production / locally** | No | Yes | `python -I -X utf8 '<package_dir>' ...` (or `'<package_dir>\cli.py'`) |
@@ -348,6 +350,59 @@ python -m alteryx2python inspect --summary "C:\path\to\MyWorkflow.yxmd" --output
 # Detailed JSON audit (optional --run executes independent branches locally):
 python -m alteryx2python audit "C:\path\to\MyWorkflow.yxmd" --parameter-mode dynamic
 ```
+
+---
+
+### 5.5 Discover the configuration combinations used by your workflows
+
+Use `discover-configs` to decide which settings need verification first. Read the saved XML of every tool, including unknown plugins, tools in containers and disabled branches. The command also parses the definitions and attempts a static package compilation for each workflow or app. It does not run Designer, execute embedded Python, send mail or open the input tables. Normal conversion and the four-step verification process remain independent.
+
+**On the company machine**, select the workflow roots. The optional `--macro-root` also inventories standalone macro definitions in the selected library. Repeat it for additional libraries. Use a fresh output folder for each run.
+
+```powershell
+$report = Join-Path $env:USERPROFILE ("Downloads\configuration-scan-" + (Get-Date -Format yyyyMMdd-HHmmss))
+python -m alteryx2python discover-configs "D:\Workflows" "D:\Packages" `
+  --macro-root "D:\SharedMacros" --jobs 4 --output-dir $report
+$LASTEXITCODE
+Get-Content (Join-Path $report "aggregate\coverage-summary.md")
+```
+
+Directories are scanned recursively for `.yxmd`, `.yxwz`, `.yxmc`, `.yxmcbatch`, `.yxzp` and `.zip`, including nested packages. Remove any sample paths you do not have. The XML size limit defaults to 128 MiB per definition and can be adjusted with `--max-xml-mb`.
+
+| Exit | Action |
+|---|---|
+| 0 | Inventory completed. Compilation blockers and missing evidence are findings and do not prevent export. |
+| 1 | Some definitions, parser calls, audits or evidence checks were incomplete, or there were no nodes. Review the available reports and resolve scan errors before drawing portfolio-wide conclusions. |
+| 2 | Check the arguments, profile version, directory access and whether the output directory already exists. |
+
+**Review the reports locally.** The primary counts use distinct definitions. Copies with the same XML bytes and resolved macro dependencies count once. Macro definitions have separate counts and do not multiply by their number of calls. A saved setting can be inactive or changed by an App at runtime.
+
+| File | What to check |
+|---|---|
+| `internal/workflow-details.json` | Source paths, archive members, duplicate locations, tool IDs, original plugin names, unknown XML paths and local diagnostics. Keep this directory inside the company. |
+| `internal/configuration-examples.json` | Look up a pattern ID to locate up to three source examples and the available evidence paths. |
+| `aggregate/tool-frequency.json` and `option-frequency.json` | Distinct workflows, macro definitions and nodes using each tool or setting. Repeated identical values at one node count once. |
+| `aggregate/configuration-patterns.json` | Settings observed together, grouped by engine, with counts for each local topology. The parser and compilation counts describe the enclosing definition. A compiler finding identifies a node cited by the compiler. |
+| `aggregate/topology-patterns.json` | Look up a topology ID for adjacent tools, branch anchors, containers and file-output context such as shared saved destinations and cancellation. |
+| `aggregate/coverage-summary.md` and `coverage.json` | Review the first 30 priorities or the full backlog. Rank by affected workflows, then differences, compiler findings, parser and unknown-key gaps, and frequency. |
+
+**Before any transfer**, review the aggregate files against company policy and obtain the required approval. The aggregate uses known tool names and settings, anonymous labels for unknown plugins and paths, field placeholders, and normalized formula tokens. It excludes source paths, business field names, script bodies, credentials and cell contents. Configuration combinations, counts and local topology can still reveal operational information. Unknown labels are local to one scan. Keep all `internal` files on the company machine.
+
+**On the development machine**, only the reviewed `configuration-patterns.json` file is required to recompute coverage. Keep the other aggregate files if you want to inspect individual topologies and frequencies. Use trusted local evidence directories. The reports can reference files on the machine where they were recorded.
+
+```powershell
+$review = Join-Path "reports" ("config-review-" + (Get-Date -Format yyyyMMdd-HHmmss))
+python -m alteryx2python discover-configs `
+  --profile ".\approved\configuration-patterns.json" `
+  --evidence-dir ".\reports\output-native" --output-dir $review
+Get-Content (Join-Path $review "coverage-summary.md")
+```
+
+Repeat `--evidence-dir` for other local runs. See [how to capture Output Data examples](coverage/README.md#check-output-data-settings-locally). Reassessment writes local `coverage.json`, `coverage-summary.md` and `evidence-errors.json`. The original profile stays unchanged. A source scan also accepts `--evidence-dir`.
+
+The ledger links declared settings. A registered parser, successful compilation or a ledger entry alone grants no native coverage. The command checks `verify-tool.json` fixtures and successful Designer target comparisons for individual Output Data sinks. It matches the normalized configuration, engine and local topology. A recorded output difference takes precedence over a historical match. Without local evidence, all nodes start unverified.
+
+Read the three ratios separately. A configuration pattern needs evidence in every observed context. Node coverage weights those contexts by occurrence. Workflow coverage counts workflows whose saved nodes all have evidence. These ratios describe historical examples. Runtime conditions such as empty branches, existing worksheets, file locks, dynamically supplied values and complete workflow equivalence still require targeted runs.
 
 ---
 

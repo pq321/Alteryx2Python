@@ -54,4 +54,5 @@ alteryx2python = ["parser/*.json", "parity/table_view/*.html", "parity/table_vie
 
 [tool.setuptools.data-files]
 "share/alteryx2python/contracts" = ["docs/contracts/*.json"]
+"share/alteryx2python/coverage" = ["docs/coverage/tool_configuration_matrix.csv"]
 "share/alteryx2python/coverage/schemas" = ["docs/coverage/schemas/*.json"]
