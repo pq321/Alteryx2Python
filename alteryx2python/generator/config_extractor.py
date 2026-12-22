@@ -43,7 +43,7 @@ from alteryx2python.tools.dbfileoutput import (
     excel_output_mode,
     excel_append_map,
     excel_output_selection,
-    suppress_blank_output,
+    output_policy,
 )
 from alteryx2python.tools.textinput import _infer_types, _normalize_row
 
@@ -802,7 +802,8 @@ def extract_config(
                     out_entry["action_alternate_options"] = alternate
                 except (ValueError, NotImplementedError) as exc:
                     out_entry["action_alternate_error"] = str(exc)
-            if cfg.get("multi_file"):
+            policy = output_policy(cfg)
+            if policy["multi_file"]:
                 if node.node_id in format_actions or node.node_id in file_param_by_node:
                     raise UnsupportedLowering("Combining MultiFile output with file or format Actions is unsupported")
                 out_entry.update(multi_file_field=cfg["multi_file_field"],
@@ -811,7 +812,9 @@ def extract_config(
                                  multi_file_template=file_val)
                 if "_saved_biff97_file" in cfg:
                     out_entry["migrate_biff97"] = True
-            if suppress_blank_output(cfg):
+            if policy["disabled"]:
+                out_entry["disabled"] = True
+            if policy["suppress_blank_file"]:
                 out_entry["suppress_blank_file"] = True
             if limit is not None:
                 out_entry["max_rows"] = int(limit)
@@ -869,7 +872,7 @@ def extract_config(
     nodes_by_id = {node.node_id: node for node in workflow.nodes}
     for node_id, key in spec.output_key_by_node.items():
         node = nodes_by_id[node_id]
-        if node.tool_type == "DbFileOutput" and (path := configured_file(node)):
+        if node.tool_type == "DbFileOutput" and not node.normalized_config.get("disabled") and (path := configured_file(node)):
             outputs_by_path.setdefault(path, []).append((node_id, key))
     for node_id, key in spec.input_key_by_node.items():
         node = nodes_by_id[node_id]

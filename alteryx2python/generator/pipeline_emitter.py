@@ -171,6 +171,8 @@ class _SubgraphEmitter:
         by_id = {n.node_id: n for n in self.workflow.nodes}
         order = _topological_order(self.workflow.nodes, self.workflow.edges)
         stop_on_error = cancels_on_error(self.workflow.source_xml)
+        self.deferred_outputs = []
+        handoffs = {entry.get("generated_from_output") for entry in self.config_spec.inputs.values()}
 
         # Determine which output anchors of each node are actually consumed downstream
         consumed_by_node: dict[str, set[str]] = {n.node_id: set() for n in self.workflow.nodes}
@@ -362,6 +364,8 @@ class _SubgraphEmitter:
                 guards = self._build_guards(node, by_id, var_by_anchor, param_names, container_guards)
                 if (in_edges[0].source_node_id, in_edges[0].source_anchor) in self.detour_anchors:
                     guards.append(f"{src_var} is not None")
+                if node.tool_type == "DbFileOutput" and cfg.get("disabled"):
+                    guards.append("False")
                 if "False" not in guards:
                     sink_keys.append(out_key)
                 tool_lbl = f"{node.tool_type} #{node.source_tool_id or node_id}"
@@ -381,7 +385,23 @@ class _SubgraphEmitter:
                             f"    write_result({src_var}, {out_key!r}, {tool_lbl!r})",
                         ]
                     )
-                if guards:
+                if (node.tool_type == "DbFileOutput" and not stop_on_error
+                        and out_key not in handoffs and "False" not in guards):
+                    self.deferred_outputs.append(out_key)
+                    if not self.business:
+                        write_lines = [
+                            "try:", *("    " + line for line in write_lines),
+                            "except (OSError, ValueError) as exc:",
+                            f"    exc.add_note({('Writing output ' + out_key)!r})",
+                            "    workflow_errors.append(exc)",
+                        ]
+                if node.tool_type == "DbFileOutput" and cfg.get("disabled"):
+                    if not self.is_macro:
+                        orchestration_lines.extend([
+                            "    if audit is not None:",
+                            f"        audit.skip_step({out_key!r}, {tool_lbl!r}, 'Disabled output')",
+                        ])
+                elif guards:
                     orchestration_lines.append(f"    if {' and '.join(guards)}:")
                     orchestration_lines.extend("        " + line for line in write_lines)
                     if not self.is_macro:
@@ -623,12 +643,14 @@ class _SubgraphEmitter:
                     terminals[key] = variable
         terminal_items = ", ".join(f"{key!r}: {var}" for key, var in terminals.items())
 
-        has_deferred_errors = any("workflow_errors" in op.runtime_kwargs for op in compiled_ops.values())
+        has_deferred_errors = bool(self.deferred_outputs) or any("workflow_errors" in op.runtime_kwargs for op in compiled_ops.values())
         error_setup = ["    workflow_errors = []"] if has_deferred_errors else []
         error_check = (
             [
                 "    if workflow_errors:",
                 "        workflow_errors[0]._alteryx_run_errors = tuple(map(str, workflow_errors))",
+                "        for error in workflow_errors[1:]:",
+                "            workflow_errors[0].add_note(str(error))",
                 "        raise workflow_errors[0]",
             ]
             if has_deferred_errors
@@ -664,8 +686,8 @@ class _SubgraphEmitter:
                 *scope_setup,
                 *clock_setup,
                 *(["    results = {}"] if has_sinks else []),
-                *(self._publish_lines() if self.business and has_sinks else []),
                 *error_setup,
+                *(self._publish_lines() if self.business and has_sinks else []),
                 *orchestration_lines,
                 *error_check,
             ]
@@ -707,6 +729,13 @@ class _SubgraphEmitter:
             lines.append("        macro_scope.write_table(frame, key, binding)")
         else:
             lines += ["        if write_result is not None:", "            write_result(frame, key, SOURCE_LABELS['outputs'][key])"]
+        if self.deferred_outputs:
+            body = lines[3:]
+            lines[3:] = ["        try:", *("    " + line for line in body),
+                         "        except (OSError, ValueError) as exc:"]
+            if set(self.deferred_outputs) != set(self.io_labels["outputs"]):
+                lines += [f"            if key not in {tuple(self.deferred_outputs)!r}:", "                raise"]
+            lines += ['            exc.add_note(f"Writing output {key}")', "            workflow_errors.append(exc)"]
         return [*lines, ""]
 
     def _render_modules(self, run_lines, compiled_ops):

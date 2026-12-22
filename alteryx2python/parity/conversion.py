@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from alteryx2python.audit_contracts import output_configuration_warnings
 from alteryx2python.generator.config_extractor import secret_parameter
 from alteryx2python.generator.macro_sources import explicit_macro_roots, portfolio_macro_roots
 from alteryx2python.generator.package_compiler import ModularPackageGenerator
@@ -89,12 +90,13 @@ def convert(args, source, destination, profile=None):
         )
     args.stage = "Writing the package"
     notes = setup_notes(artifact.config_spec)
+    warnings = output_configuration_warnings(workflow)
     report = {
         "status": "generated", "source": str(source), "source_sha256": workflow.source_hash,
         "package": str(destination), "target": args.target, "optimization_level": 2, "native_equivalence": "unverified",
         "designer": "not_run", "node_count": len(workflow.nodes), "edge_count": len(workflow.edges),
         "settings_source": reused or "workflow defaults", "snapshot_case": str(args.case) if args.case else None,
-        "before_running": notes,
+        "before_running": notes, "output_configuration_warnings": warnings,
     }
     with TemporaryDirectory(dir=destination.parent, prefix=".convert-") as temp:
         package = Path(temp) / "package"
@@ -103,6 +105,9 @@ def convert(args, source, destination, profile=None):
         package.rename(destination)
     lines = [f"Package: {destination}", f"Workflow: {len(workflow.nodes)} tools, {len(workflow.edges)} connections",
              "Designer: not run (unverified)"]
+    if warnings:
+        lines.extend(warnings if args.verbose else warnings[:3])
+        lines.append("Review saved output settings in reports/conversion.json")
     if reused:
         lines.append(f"Settings: {reused}")
     if args.case:

@@ -728,3 +728,67 @@ def test_compare_file_outputs_excludes_smtp_without_discarding_package_drafts(tm
     assert result["notes"]["excluded_email"] == {"tools": [str(email)], "events": ["0"]}
     assert not (case / "compare/o0").exists()
     assert (case / "compare/o2/package/config.toml").read_text(encoding="utf-8").count('mode = "draft"') == 2
+
+@pytest.mark.parametrize("kind", ["fixed", "dynamic", "partial"])
+def test_empty_output_requires_independent_counts_and_rechecks_evidence(tmp_path, kind):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["X", "Path"], [["yes", "one.xlsx|||Data"]])
+    branch = builder.add_filter('[X] = "no"')
+    builder.connect(source, branch)
+    config = ('<File FileFormat="25">template.xlsx|||Data</File><MultiFile value="True"/>'
+              '<MultiFileType>Path</MultiFileType><MultiFileField>Path</MultiFileField>' if kind == "dynamic"
+              else '<File FileFormat="0">out.csv</File><FormatSpecificOptions>'
+                   '<SuppressBlankFile>True</SuppressBlankFile></FormatSpecificOptions>')
+    sink = builder._node("DbFileOutput", config, (500, 100))
+    builder.connect(branch, sink, source_anchor="True")
+    if kind == "partial":
+        builder.connect(source, builder.add_csv_output("missing.csv"))
+    workflow = tmp_path / "empty.yxmd"
+    workflow.write_text(builder.render(), encoding="utf-8")
+    case = tmp_path / "case"
+    prepare_migration(workflow, case, include_probes=False, target_backend=True)
+    native = case / "native"
+    manifest = verify_manifest(native)
+    node = str(sink)
+    count = native / manifest["sink_specs"][node]["count_file"]
+    receipt = {"workflow": str(native / manifest["instrumented_file"]), "status": "outputs_ready",
+               "empty_outputs": [node], "output_files": [str(count)]}
+    if kind == "partial":
+        receipt["status"] = "partial_outputs"
+    path = case / "designer-run.json"
+    write_json(path, [receipt])
+    with pytest.raises(ValueError, match="Missing row count"):
+        record_designer_evidence(native, manifest, receipt, receipt_path=path)
+    count.write_bytes(b"Count\r\n0\r\n")
+    record_designer_evidence(native, manifest, receipt, receipt_path=path)
+    result = target_delivery.verify_target_delivery(case, case / "compare")
+    assert result["empty_outputs"] == {node: "match"}
+    if kind == "partial":
+        assert result["status"] == "incomplete" and result["unverified_native_sinks"]
+        return
+    assert result["status"] == "match"
+    target_delivery.verify_target_receipt(case, result)
+    count.write_bytes(b"Count\r\n1\r\n")
+    with pytest.raises(ValueError, match="zero rows"):
+        target_delivery.verify_target_receipt(case, result)
+
+
+def test_partial_designer_run_compares_surviving_branch(tmp_path):
+    from alteryx2python.parity.output_matrix import build_canvas
+
+    workflow = build_canvas(tmp_path / "source", empty=False, amp=False, collision=True)
+    case = tmp_path / "case"
+    prepare_migration(workflow, case, include_probes=False, target_backend=True)
+    native = case / "native"
+    manifest = verify_manifest(native)
+    csv = next(native / file for file in manifest["sink_files"].values() if file.endswith(".csv"))
+    csv.write_bytes(b"Name,Path\r\nsample,dynamic.xlsx|||Data\r\n")
+    receipt = {"workflow": str(native / manifest["instrumented_file"]), "status": "partial_outputs",
+               "output_files": [str(csv)]}
+    record_designer_evidence(native, manifest, receipt)
+    result = target_delivery.verify_target_delivery(case, case / "compare")
+    assert result["status"] == "incomplete"
+    assert result["comparison_scope"] == "available_outputs"
+    assert result["targets"]["o2"]["status"] == "failed"
+    assert result["sinks"][0]["targets"]["o2"]["status"] == "match"
+    assert result["unverified_native_sinks"]

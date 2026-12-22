@@ -105,6 +105,11 @@ def _load_native_sinks(case, manifest, *, verbose: bool = False):
         if receipt_hash := evidence.get("designer_receipt_sha256"):
             if file_hash(case / "designer-run.json") != receipt_hash:
                 raise ValueError("Designer run receipt changed after capture")
+        if evidence.get("empty_outputs"):
+            from .designer_evidence import verified_empty_outputs
+            receipt, = json.loads((case / "designer-run.json").read_text(encoding="utf-8-sig"))
+            if not receipt_hash or verified_empty_outputs(directory, manifest, receipt) != evidence["empty_outputs"]:
+                raise ValueError("Native empty-output evidence changed after capture")
         expected_raw = evidence.get("sink_artifacts") or {}
         expected_content = evidence.get("sink_content_artifacts") or {}
         if evidence.get("sink_artifacts") is not None:
@@ -147,7 +152,7 @@ def _load_native_renders(directory, manifest, evidence):
     content = evidence.get("render_workbooks") or {}
     if raw:
         captured_paths = None
-        if evidence.get("app_outcome") == "failed":
+        if evidence.get("app_outcome") == "failed" or evidence.get("status") == "partial":
             captured_paths = {(directory / folder / name).resolve() for folder, files in raw.items() for name in files}
         actual = native_render_artifacts(directory, manifest, captured_paths=captured_paths)
         changed = [folder for folder, files in raw.items() if actual.get(folder) != files]
@@ -249,13 +254,20 @@ def _has_external_side_effects(workflow, manifest):
     return bool(_external_side_effect_details(workflow, manifest, _active_workflow(workflow, manifest)))
 
 
-def _native_evidence_gaps(native, active, manifest, sink_hashes, rendered):
+def _native_evidence_gaps(native, active, manifest, sink_hashes, rendered, empty=()):
     details = []
     active_sinks = {node_id: node.tool_type for node_id, node in active.items()
                     if node.tool_type in {"DbFileOutput", "BlobOutput", "PortfolioComposerRender"}}
     if not active_sinks:
         return ["The workflow has no active DbFileOutput, BlobOutput or PortfolioComposerRender sinks."]
     for node, tool in active_sinks.items():
+        spec = manifest.get("sink_specs", {}).get(node, {})
+        if spec.get("disabled"):
+            if spec.get("disabled_probe") and (native / spec["disabled_probe"]).exists():
+                details.append(f"Tool {node} wrote a file despite Disable=True. Check the Designer feature setting.")
+            continue
+        if node in empty:
+            continue
         label = f"Tool {node} {tool}"
         if tool == "PortfolioComposerRender" or node in manifest.get("multi_file_folders", {}):
             folder = workbook_folders(manifest).get(node)
@@ -268,11 +280,15 @@ def _native_evidence_gaps(native, active, manifest, sink_hashes, rendered):
             if not filename:
                 details.append(f"{label} has no filename recorded in manifest sink_files.")
             elif node not in sink_hashes:
+                if (seed := manifest.get("sink_seeds", {}).get(node)) and (native / filename).is_file():
+                    if file_hash(native / filename) == file_hash(native / seed):
+                        details.append(f"{label} left the starting workbook unchanged. No fresh output was captured.")
+                        continue
                 file_status = "present" if (native / filename).is_file() else "missing"
                 details.append(f"{label} has no native sink_artifacts receipt for {filename} (file {file_status}).")
             elif not sink_hashes[node]:
                 details.append(f"{label} has an empty native sink_artifacts receipt for {filename}.")
-    recorded_sinks = sink_hashes.keys() | {node for node, files in rendered.items() if files}
+    recorded_sinks = sink_hashes.keys() | {node for node, files in rendered.items() if files or node in empty}
     for node in sorted(recorded_sinks - active_sinks.keys()):
         details.append(f"Tool {node} has native artifacts and is inactive in the prepared case.")
     return details
@@ -333,7 +349,8 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     workflow_log = trial / "events" / "workflow.jsonl"
     audit_log = trial / "render-audit.jsonl"
     log_args = ["--workflow-log", str(workflow_log)] if log_event_ids else []
-    if workbook_folders(manifest):
+    optional = {node for node, spec in manifest.get("sink_specs", {}).items() if spec.get("omit_when_empty")}
+    if workbook_folders(manifest) or optional:
         log_args.extend(["--audit-log", str(audit_log), "--log-level", "INFO"])
     process = _run_package_subprocess(
         package_dir, config_path=config, input_dir=Path(manifest["source"]).parent,
@@ -362,7 +379,23 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     for node, workbooks in render_files.items():
         unexpected.update(name for key, name in workbooks.items() if key.casefold() not in render_names[node])
     files.update(render_files)
+    absence = {}
+    skipped = set()
+    if optional:
+        if audit_log.is_file():
+            for line in audit_log.read_text(encoding="utf-8").splitlines():
+                event = json.loads(line)
+                if (event.get("kind") == "output" and not event.get("scope") and event.get("rows") == 0
+                        and event.get("skipped") == 1 and event.get("matched") == 0):
+                    skipped.add(event["step"])
+        for node in runtime.get("empty_outputs", {}):
+            key = artifact.config_spec.output_key_by_node.get(node)
+            name = files.get(node)
+            present = bool(name) if isinstance(name, dict) else name in output_names
+            absence[node] = "mismatch" if present else "match" if key in skipped else "incomplete"
     return {
+        **({"empty_outputs": absence, "audit_sha256": file_hash(audit_log) if audit_log.is_file() else None}
+           if absence else {}),
         "status": "success" if process.returncode == 0 else "failed",
         "returncode": process.returncode,
         "package": str(package_dir),
@@ -370,6 +403,7 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
         "config_sha256": file_hash(config),
         "package_sha256": {name: file_hash(package_dir / name) for name in (*artifact.files, "manifest.json")},
         "files": files,
+        "zero_row_skips": sorted(node for node in optional if artifact.config_spec.output_key_by_node.get(node) in skipped),
         "unexpected_files": sorted(unexpected),
         **({"workflow_log": str(workflow_log)} if workflow_log.is_file() else {}),
     }
@@ -444,6 +478,8 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
     manifest = verify_manifest(native) if manifest is None else manifest
     evidence, sink_hashes, sink_content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
     native_status = evidence.get("status", "incomplete")
+    partial = native_status == "partial"
+    empty = evidence.get("empty_outputs", {})
     app_failed = native_status == "failed" and evidence.get("app_outcome") == "failed"
     for node_id, filename in sorted(manifest.get("sink_files", {}).items()):
         sink_path = native / filename
@@ -470,13 +506,15 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
     if app_failed:
         report.update(comparison_scope="outputs_from_failed_app", native_error=evidence.get("detail"))
     blockers = {}
-    if native_status != "success" and not app_failed:
+    if partial:
+        report.update(comparison_scope="available_outputs", native_error=evidence.get("detail"))
+    if native_status != "success" and not (app_failed or partial):
         detail = evidence.get("detail") or evidence.get("reason")
         blockers["native_success_unverified"] = [
             f"Designer outcome is {native_status}." + (f" {detail}" if detail else "")
         ]
-    gaps = _native_evidence_gaps(native, active, manifest, sink_hashes, rendered)
-    if gaps and not (app_failed and (any(sink_hashes.values()) or any(rendered.values()))):
+    gaps = _native_evidence_gaps(native, active, manifest, sink_hashes, rendered, empty)
+    if gaps and not ((app_failed or partial) and (empty or any(sink_hashes.values()) or any(rendered.values()))):
         blockers["native_sink_evidence_incomplete"] = gaps
     elif gaps:
         report["unverified_native_sinks"] = gaps
@@ -506,12 +544,13 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         runtime = _case_runtime(manifest)
         runtime["blob_output_names"] = {node: tuple(sink_hashes[node]) for node in comparison_manifest["blob_output_folders"]}
         runtime["render_names"] = {node: {name.casefold(): name for name in files}
-                                   for node, files in rendered.items() if files}
+                                   for node, files in rendered.items() if files or node in empty}
+        runtime["empty_outputs"] = empty
         runtime["output_node_seeds"] = {
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()
         }
         report["targets"] = {"o2": _run_logged_target(
-            workflow, destination, manifest if app_failed else comparison_manifest, runtime,
+            workflow, destination, manifest if app_failed or partial or empty else comparison_manifest, runtime,
             level=2, as_of=report["as_of"], timeout=timeout, verbose=verbose, package_target=package_target,
         )}
         _vprint(verbose, "Comparing target outputs against Designer outputs...")
@@ -565,7 +604,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             if is_office:
                 candidates = [
                     path for key, path in output_paths.items()
-                    if (report["targets"][key]["status"] == "success" or app_failed) and path.is_file()
+                    if report["targets"][key]["status"] in {"success", "failed"} and path.is_file()
                     and (native_path, path) not in comparisons
                 ]
                 if candidates:
@@ -584,11 +623,15 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                 cmp_t0 = perf_counter()
                 try:
                     target_entry: dict[str, object] = {"status": status}
-                    compare_output = target["status"] == "success" or (app_failed and target["status"] == "failed")
+                    compare_output = target["status"] in {"success", "failed"}
                     if not compare_output:
                         target_entry["reason"] = f"-O{key[1:]} target execution {target['status']}."
                     elif not path or not path.is_file():
                         target_entry["reason"] = f"No target output for {native_filename}."
+                        if node in target.get("zero_row_skips", ()):
+                            status = "mismatch"
+                            target_entry["status"] = status
+                            target_entry["reason"] = "Python received zero rows but Designer produced a file."
                     if path and path.is_file():
                         target_entry["path"] = str(path)
                         target_entry["sha256"] = raw_hashes[path].result() if path in raw_hashes else file_hash(path)
@@ -667,10 +710,14 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                     comparisons[pair] = row["targets"][key]
             report["sinks"].append(row)
         statuses = {item["status"] for row in report["sinks"] for item in row["targets"].values()}
+        if empty:
+            report["empty_outputs"] = report["targets"]["o2"].get("empty_outputs", {})
+            statuses.update(report["empty_outputs"].get(node, "incomplete") for node in empty)
         unexpected = any(target.get("unexpected_files") for target in report["targets"].values())
         if "mismatch" in statuses or (unexpected and not report.get("unverified_native_sinks")):
             report["status"] = "mismatch"
-        elif not gaps and statuses and statuses <= {"match", "coarse_match"}:
+        elif (not gaps and not partial and statuses and statuses <= {"match", "coarse_match"}
+              and (report["targets"]["o2"]["status"] == "success" or app_failed)):
             report["status"] = "coarse_match" if "coarse_match" in statuses else "match"
     write_json(destination / "acceptance.json", report)
     verify_manifest(native)
@@ -686,7 +733,16 @@ def verify_target_receipt(case, report, *, verbose: bool = False):
     manifest = verify_manifest(native)
     if file_hash(native / "manifest.json") != report.get("native_manifest_sha256"):
         raise ValueError("Designer case manifest changed after comparison. Run demo compare again.")
-    _, hashes, content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
+    evidence, hashes, content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
+    if empty := evidence.get("empty_outputs"):
+        target = report["targets"]["o2"]
+        outputs = Path(target["package"]).parent / "outputs"
+        if (report.get("empty_outputs") != {node: "match" for node in empty}
+                or file_hash(outputs.parent / "render-audit.jsonl") != target["audit_sha256"]):
+            raise ValueError("Empty-output comparison evidence changed")
+        expected_files = {Path(t["path"]).resolve() for row in report["sinks"] for t in row["targets"].values()}
+        if any(file.resolve() not in expected_files for file in outputs.rglob("*") if file.is_file()):
+            raise ValueError("Unexpected target file after empty-output comparison")
     blob_folders = manifest.get("blob_output_folders", {})
     artifact_integrity = lru_cache(maxsize=None)(check_artifact_integrity)
     for row in report["sinks"]:

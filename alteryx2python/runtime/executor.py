@@ -423,7 +423,9 @@ def _run_workflow_graph(
                 if not isinstance(exc, WorkflowMessageError):
                     blocked.add(node_id)
                     continue
-            if stop_on_error or node.tool_type != 'RunCommand' or not isinstance(exc, (CalledProcessError, TimeoutExpired, FileNotFoundError)):
+            command_failed = node.tool_type == 'RunCommand' and isinstance(exc, (CalledProcessError, TimeoutExpired, FileNotFoundError))
+            write_failed = node.tool_type == 'DbFileOutput' and isinstance(exc, (OSError, ValueError))
+            if stop_on_error or not (command_failed or write_failed):
                 raise
             context.continuing_errors.append(exc)
             blocked.add(node_id)

@@ -699,3 +699,21 @@ def test_convert_after_inspect_and_reuse_only_matching_snapshots(tmp_path, capsy
     snapshot.write_text("X\nchanged\n", encoding="utf-8")
     assert main(args) == 2
     assert "snapshot changed" in capsys.readouterr().out
+
+
+def test_unverified_output_setting_warns_without_blocking_export(tmp_path, capsys, demo_reports_dir):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Name"], [["sample"]])
+    output = builder.add_csv_output("sample.csv")
+    builder.connect(source, output)
+    workflow = tmp_path / "Options.yxmd"
+    workflow.write_text(builder.render().replace(
+        "</FormatSpecificOptions>", "<FutureOption>private-value</FutureOption></FormatSpecificOptions>"
+    ), encoding="utf-8")
+    assert main(["demo", "inspect", str(workflow)]) == 0
+    assert "FutureOption" in capsys.readouterr().out
+    assert main(["demo", "convert", str(workflow), "--output-dir", str(tmp_path)]) == 0
+    display = capsys.readouterr().out
+    assert f"Output Data {output}" in display and "FutureOption" in display and "private-value" not in display
+    report = json.loads((tmp_path / "Options/reports/conversion.json").read_bytes())
+    assert "FutureOption" in report["output_configuration_warnings"][0]

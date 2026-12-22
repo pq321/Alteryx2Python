@@ -68,6 +68,30 @@ def insert_input_formula(root, target_id, new_id, field, expression):
     ET.SubElement(edge, "Destination", ToolID=target_id, Connection="Input")
 
 
+def add_output_count(connections, parent, target_id, new_id, path):
+    """Tap the original incoming stream without changing the writer's data or schema."""
+    origins = [edge.find("Origin") for edge in connections.findall("Connection")
+               if edge.find("Destination").get("ToolID") == target_id
+               and edge.find("Destination").get("Connection") == "Input"]
+    if len(origins) != 1:
+        raise ValueError(f"Output Data {target_id} needs one input to verify empty output")
+    counter = ET.SubElement(parent, "Node", ToolID=str(new_id))
+    gui = ET.SubElement(counter, "GuiSettings", Plugin="")
+    ET.SubElement(gui, "Position", x="850", y=str(new_id * 10))
+    ET.SubElement(ET.SubElement(counter, "Properties"), "Configuration")
+    ET.SubElement(counter, "EngineSettings", Macro="CountRecords.yxmc")
+    builder = WorkflowBuilder(next_tool_id=new_id + 1)
+    builder.add_csv_output(str(path))
+    parent.append(ET.fromstring(builder.nodes_xml[-1]))
+    incoming = ET.SubElement(connections, "Connection")
+    ET.SubElement(incoming, "Origin", **origins[0].attrib)
+    ET.SubElement(incoming, "Destination", ToolID=str(new_id), Connection="Input8")
+    output = ET.SubElement(connections, "Connection")
+    ET.SubElement(output, "Origin", ToolID=str(new_id), Connection="Output9")
+    ET.SubElement(output, "Destination", ToolID=str(new_id + 1), Connection="Input")
+    return new_id + 2
+
+
 def dynamic_output_issue(cfg):
     """Check the saved Output Data settings shared by inspect and Designer preparation."""
     if cfg.get("multi_file_type", "").casefold() != "path":

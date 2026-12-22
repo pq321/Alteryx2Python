@@ -426,6 +426,8 @@ def _inspect_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
 
 
 def _inspection_report(workflow: Any) -> dict[str, Any]:
+    from alteryx2python.audit_contracts import output_configuration_warnings
+
     unsupported_nodes = _unsupported_nodes(workflow)
     inputs, dynamic_inputs, dynamic_outputs = _inspect_file_paths(workflow)
     return {
@@ -449,6 +451,7 @@ def _inspection_report(workflow: Any) -> dict[str, Any]:
         "input_paths": inputs,
         "dynamic_inputs": dynamic_inputs,
         "dynamic_outputs": dynamic_outputs,
+        "output_configuration_warnings": output_configuration_warnings(workflow),
         "unsupported_nodes": unsupported_nodes,
         "warnings": list(workflow.warnings),
     }
@@ -469,7 +472,7 @@ def _inspect_file_paths(workflow):
         if node.node_id in skipped or (not is_app and None in container_guards(node, nodes, ())):
             continue
         config = node.config.get("normalized", {})
-        if node.tool_type == "DbFileOutput" and config.get("multi_file"):
+        if node.tool_type == "DbFileOutput" and config.get("multi_file") and not config.get("disabled"):
             dynamic_outputs.append({
                 "node_id": node.node_id, "field": config.get("multi_file_field"),
                 "mode": config.get("multi_file_type"), "capture_issue": dynamic_output_issue(config),
@@ -585,6 +588,7 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
         "input_paths": inspection["input_paths"],
         "dynamic_inputs": inspection["dynamic_inputs"],
         "dynamic_outputs": inspection["dynamic_outputs"],
+        "output_configuration_warnings": inspection["output_configuration_warnings"],
         "warnings": inspection["warnings"],
         "analysis_mode": perspective,
         "blockers": blockers,

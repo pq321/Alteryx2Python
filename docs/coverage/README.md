@@ -11,6 +11,30 @@ Designer comparisons against standalone `-O0` and `-O2` packages. Each row
 defines the scope of its evidence. The full configuration ledger tracks the
 remaining configurations and the separate `verify-tool` receipt gate.
 
+## Check Output Data settings locally
+
+Choose a fresh work directory for each command. The first command generates
+eight small Classic and AMP workflows and runs their standalone O2 packages.
+The second also drives an open Designer window. The third reuses that native
+capture to check a changed converter without rerunning Designer.
+
+```powershell
+python -m alteryx2python.parity check-outputs --work-dir reports/output-python
+$designer = Get-Process AlteryxGui | Select-Object -First 1
+python -m alteryx2python.parity check-outputs --work-dir reports/output-native --designer-pid $designer.Id
+python -m alteryx2python.parity check-outputs --work-dir reports/output-replay --native-runs reports/output-native
+```
+
+Review `output-matrix.json` under the work directory. The cases vary CSV
+`HeaderRow`, `Disable`, `SuppressBlankFile`, dynamic XLSX Path and `KeepField`
+with populated and empty branches. Two more cases per engine deliberately
+create a worksheet conflict with `CancelOnError` off and on. An
+`expected_error` records the intended failure scenario. Inspect the individual
+outputs in `comparison/acceptance.json`. A `review` can occur when AMP finishes
+a concurrent write before cancellation. Both `review` and `failed` return a
+nonzero exit code. A Python-only check reports `native: not_run`. These runs
+do not change the configuration ledger or block normal exports.
+
 ## Run a fixture
 
 Run the commands from the repository root. A fixture names the XML path to vary,

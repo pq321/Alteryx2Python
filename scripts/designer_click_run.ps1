@@ -952,6 +952,27 @@ function Get-PreparedCase($Entry) {
     if ($manifest.Contains('multi_file_folders')) {
         $renderFolders += @($manifest.multi_file_folders.Values | ForEach-Object { Join-Path $folder $_ })
     }
+    $optional = @{}
+    $counts = @{}
+    $sinkIds = @{}
+    if ($manifest.sink_specs) {
+        foreach ($entry in $manifest.sink_specs.GetEnumerator()) {
+            $id = $entry.Key
+            $spec = $entry.Value
+            if ($spec.disabled) { continue }
+            $relative = if ($spec.multi_file) { $manifest.multi_file_folders[$id] } else { $manifest.sink_files[$id] }
+            if (-not $relative) { continue }
+            $target = Join-Path $folder $relative
+            $sinkIds[$target] = @($sinkIds[$target] | Where-Object { $_ }) + $id
+            if ($spec.allow_zero_bytes) { $emptyArtifacts[$target] = $true }
+            if ($spec.count_file) {
+                $counts[$id] = Join-Path $folder $spec.count_file
+                $artifacts += $counts[$id]
+                $sinkIds[$counts[$id]] = @($id)
+                if ($spec.omit_when_empty) { $optional[$target] = $counts[$id] }
+            }
+        }
+    }
     $app = $filename.EndsWith('.yxwz')
     $numeric = $null
     $answers = @()
@@ -1006,6 +1027,7 @@ function Get-PreparedCase($Entry) {
     @{
         path = $path; artifacts = $artifacts; emptyArtifacts = $emptyArtifacts
         renderFolders = $renderFolders; app = $app; seeds = $seeds
+        counts = $counts; optional = $optional; sinkIds = $sinkIds
         numeric = $numeric; answers = $answers; questionCount = $questionCount; folder = $folder
         remainingDefaults = $remainingDefaults
         useDefaults = [bool]($app -and $UseAppDefaults -and -not $manifest.answers)
@@ -1635,15 +1657,17 @@ function Run-AnalyticApp($Case) {
         throw 'The managed Analytic App remained open.'
     }
     if ($usedWand) { Close-ManagedWorkflow ([IO.Path]::GetFileName($Case.path)) }
-    $captureResult = Get-AppOutputCapture $Case $started
+    $captureResult = Wait-SettledCapture $Case $started
     return @{
-        status = if ($captureResult.complete) { 'outputs_ready' } elseif (-not $ok) { 'app_failed' } else { 'output_timeout' }
+        status = if ($captureResult.complete) { 'outputs_ready' } elseif (-not $ok) { 'app_failed' } else { 'partial_outputs' }
         app_outcome = if ($ok) { 'success' } else { 'failed' }
         detail = $detail
         workflow = $Case.path
         designer_pid = $script:sessionId
-        expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count
+        expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count - $Case.counts.Count
         output_files = $captureResult.files
+        empty_outputs = $captureResult.empty
+        missing_outputs = $captureResult.missing
         run_started_utc = $started.ToString('o')
         screenshot = $capture
         app_answer = $Case.numeric.value
@@ -1658,15 +1682,6 @@ function Get-RenderWorkbooks($Case) {
     foreach ($folder in $Case.renderFolders) {
         Get-ChildItem -LiteralPath $folder -Filter '*.xlsx' -File | Where-Object { $_.Length -gt 0 }
     }
-}
-
-function Test-RenderFolders($Case) {
-    foreach ($folder in $Case.renderFolders) {
-        if (-not (Get-ChildItem -LiteralPath $folder -Filter '*.xlsx' -File | Where-Object { $_.Length -gt 0 } | Select-Object -First 1)) {
-            return $false
-        }
-    }
-    return $true
 }
 
 function Add-BrowseWorkers($Owners) {
@@ -1737,14 +1752,57 @@ function Get-ReadyArtifact($Case, [string]$Path, [datetime]$Since) {
 
 function Get-AppOutputCapture($Case, [datetime]$Since) {
     $files = @($Case.artifacts | Where-Object { Get-ReadableAppArtifact $Case $_ $Since })
-    $complete = $files.Count -eq $Case.artifacts.Count
+    $missing = @($Case.artifacts | Where-Object { $_ -notin $files })
+    $missingIds = @()
+    $empty = @()
+    $complete = $true
     foreach ($folder in $Case.renderFolders) {
         $candidates = @(Get-ChildItem -LiteralPath $folder -Filter '*.xlsx' -File)
         $workbooks = @($candidates | Where-Object { Get-ReadableAppArtifact $Case $_.FullName $Since })
-        if (-not $workbooks.Count -or $workbooks.Count -ne $candidates.Count) { $complete = $false }
+        if (-not $candidates.Count) { $missing += $folder }
+        if ($workbooks.Count -ne $candidates.Count) {
+            $complete = $false
+            if ($Case.sinkIds -and $Case.sinkIds[$folder]) { $missingIds += $Case.sinkIds[$folder] }
+        }
         $files += @($workbooks | ForEach-Object FullName)
     }
-    @{ complete = $complete; files = $files }
+    foreach ($path in $missing) {
+        $ids = if ($Case.sinkIds) { $Case.sinkIds[$path] }
+        if ($Case.optional -and $Case.optional[$path] -in $files -and @($ids).Count -eq 1) {
+            $count = @(Get-Content -LiteralPath $Case.optional[$path] -Encoding utf8)
+            if ($count.Count -eq 2 -and $count[1].Trim() -eq '0' -and
+                ($path -in $Case.renderFolders -or -not (Test-Path -LiteralPath $path) -or
+                 ($Case.seeds[$path] -and (Get-FileHash -LiteralPath $path).Hash -eq $Case.seeds[$path]))) {
+                $empty += $ids
+                continue
+            }
+        }
+        $complete = $false
+        if ($ids) { $missingIds += $ids }
+    }
+    $result = @{ complete = $complete; files = $files }
+    if ($Case.sinkIds) {
+        $result.empty = $empty
+        $result.missing = @($missingIds | Select-Object -Unique)
+    }
+    return $result
+}
+
+function Wait-SettledCapture($Case, [datetime]$Since) {
+    $state = @{ signature = $null; result = $null }
+    $settled = Wait-For {
+        $current = Get-AppOutputCapture $Case $Since
+        $signature = @($current.files | ForEach-Object {
+            $item = Get-Item -LiteralPath $_
+            "$_/$($item.Length)/$($item.LastWriteTimeUtc.Ticks)"
+        }) -join '|'
+        $state.result = $current
+        if ($null -ne $state.signature -and $state.signature -eq $signature) { return $true }
+        $state.signature = $signature
+        Start-Sleep -Milliseconds 500
+    } ([Math]::Min(30, $TimeoutSeconds))
+    if (-not $settled) { throw 'Designer output files did not settle.' }
+    return $state.result
 }
 
 function Get-ReadableAppArtifact($Case, [string]$Path, [datetime]$Since) {
@@ -1766,7 +1824,7 @@ function Run-Case($Case) {
         (-not $Case.answers.Count -or $Case.answers.Count -ne $Case.questionCount)) {
         return @{ status = 'requires_app_inputs'; workflow = $Case.path }
     }
-    if (-not $Case.artifacts.Count -and -not $Case.renderFolders.Count) { throw 'No probe or output file was declared for the workflow.' }
+    if (-not $Case.artifacts.Count -and -not $Case.renderFolders.Count) { throw 'No active output or probe to capture. Use demo convert for an unverified Python package.' }
     if (@(Get-RenderWorkbooks $Case).Count) { throw 'Workbook output already exists. Use a fresh run.' }
     foreach ($path in $Case.artifacts) {
         if (Test-Path -LiteralPath $path) {
@@ -1799,41 +1857,23 @@ function Run-Case($Case) {
     }
     Set-DesignerStage "wait for $name outputs" $TimeoutSeconds
     $freshSince = $before.AddSeconds(-1)
-    $complete = Wait-For {
-        if ($CaptureBrowseCache) { Add-BrowseWorkers $cacheOwners }
-        $missing = @($Case.artifacts | Where-Object { -not (Get-ReadyArtifact $Case $_ $freshSince) })
-        if ($missing.Count -eq 0 -and (Test-RenderFolders $Case)) { $true }
-    } $TimeoutSeconds
-    if ($complete -and ($Case.artifacts.Count -or $Case.renderFolders.Count)) {
-        Start-Sleep -Milliseconds 750
-        # Wait until large output files (e.g. 300k-row workbooks) finish flushing and release write locks.
-        $stableSizes = @{}
-        $complete = Wait-For {
-            $allSettled = $true
-            $outputs = @($Case.artifacts) + @(Get-RenderWorkbooks $Case | ForEach-Object FullName)
-            if (-not (Test-RenderFolders $Case)) { return }
-            foreach ($artifact in $outputs) {
-                $item = Get-ReadyArtifact $Case $artifact $freshSince
-                if (-not $item) { $allSettled = $false; break }
-                $prev = $stableSizes[$artifact]
-                $stableSizes[$artifact] = $item.Length
-                if ($null -eq $prev -or $prev -ne $item.Length) { $allSettled = $false; continue }
-                try {
-                    $stream = [IO.File]::Open($artifact, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-                    $stream.Dispose()
-                } catch {
-                    $allSettled = $false
-                }
-            }
-            if ($allSettled) { $true }
-        } ([Math]::Min(60, $TimeoutSeconds))
-    }
-    $finishTimeout = [Math]::Min(45, $TimeoutSeconds)
-    Set-DesignerStage "wait for $name to finish" ($finishTimeout + 10)
+    # A fast workflow can finish between polls. A fresh artifact is also a
+    # start witness. An idle Run button by itself does not prove a run.
+    $run = @{ started = $false }
     $idle = Wait-For {
-        if ([DesignerMouse]::IsRunReady($handle)) { $true }
-        else { Find-DesignerRunButton }
-    } $finishTimeout
+        if ($CaptureBrowseCache) { Add-BrowseWorkers $cacheOwners }
+        if (-not ([DesignerMouse]::IsRunReady($handle) -or (Find-DesignerRunButton))) {
+            $run.started = $true
+            return
+        }
+        if ($run.started) { return $true }
+        foreach ($file in $Case.artifacts) {
+            if (Get-ReadyArtifact $Case $file $freshSince) { return $true }
+        }
+        if (@(Get-RenderWorkbooks $Case).Count) { return $true }
+    } $TimeoutSeconds
+    $result = if ($idle) { Wait-SettledCapture $Case $freshSince }
+    $complete = $idle -and $result.complete
     Set-DesignerStage "capture the $name result"
     $capture = Join-Path $Case.folder 'designer-result.png'
     try { [DesignerMouse]::Save($handle, $capture) }
@@ -1850,13 +1890,17 @@ function Run-Case($Case) {
     }
     return @{
         workflow = $Case.path
-        status = if (-not $idle) { 'designer_not_idle' } elseif ($closeError) { 'tab_close_blocked' } elseif (-not $complete) { 'output_timeout' } else { 'outputs_ready' }
+        status = if (-not $idle) { 'designer_not_idle' } elseif ($closeError) { 'tab_close_blocked' } elseif (-not $complete -and $Case.sinkIds.Count) { 'partial_outputs' } elseif (-not $complete) { 'output_timeout' } else { 'outputs_ready' }
         detail = if (-not $idle) { 'Designer did not show the ready Run control after producing output.' }
-            elseif (-not $complete) { 'Designer did not produce all expected outputs.' } else { $closeError }
+            elseif ($closeError) { $closeError }
+            elseif (-not $complete) { 'Check the Designer results for missing or unreadable outputs.' }
         stage = if (-not $idle) { "wait for $name to finish" }
         designer_pid = $script:sessionId
-        output_files = @($Case.artifacts | Where-Object { Test-Path -LiteralPath $_ }) + @(Get-RenderWorkbooks $Case | ForEach-Object FullName)
-        expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count
+        output_files = @($result.files | Where-Object { $_ })
+        run_started_utc = $before.ToString('o')
+        empty_outputs = $result.empty
+        missing_outputs = $result.missing
+        expected_output_count = $Case.artifacts.Count + $Case.renderFolders.Count - $Case.counts.Count
         screenshot = $capture
         browse_cache = $browse
     }

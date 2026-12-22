@@ -8,7 +8,9 @@ from alteryx2python.parser.tool_parsers.common import ToolParserResult, attribut
 def parse_dbfileoutput_config(raw_config: dict[str, Any]) -> ToolParserResult:
     file_node = child(raw_config, "File")
     format_options = child(raw_config, "FormatSpecificOptions")
+    disable = child(raw_config, "Disable")
     normalized = {
+        "disabled": str(attributes(disable).get("value", text(disable, ""))).strip().casefold() in {"true", "1"},
         "file": text(file_node, ""),
         "file_attributes": attributes(file_node),
         "format_specific_options": format_options,

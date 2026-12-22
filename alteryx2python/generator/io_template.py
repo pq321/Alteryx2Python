@@ -935,6 +935,9 @@ def render_io_utils_py(
                             {record_write}(runtime, path, fmt, frame=rows, sheet_name=sheet)
                         if audit is not None:
                             audit.record_io("output", key, tool_label, rows, path, (time.perf_counter() - started) * 1000.0)
+                    if not paths and audit is not None:
+                        audit.record_io("output", key, tool_label, frame, None,
+                                        (time.perf_counter() - started) * 1000.0, matched=0, skipped=1)
                     return paths[-1] if paths else None
             """).strip()
             )

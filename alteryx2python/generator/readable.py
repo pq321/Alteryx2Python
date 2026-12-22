@@ -830,6 +830,7 @@ class ReadablePythonGenerator:
         )
         if self.reusable and continue_after_append_error:
             raise UnsupportedLowering('Reusable single-file export cannot preserve AppendFields output writes with CancelOnError=False. Use package export.')
+        continue_after_output_error = not stop_on_error and any(node.tool_type == 'DbFileOutput' for node in workflow.nodes)
         continue_after_command_error = not stop_on_error and any(node.tool_type == 'RunCommand' for node in workflow.nodes)
         continue_after_message_error = not stop_on_error and any(
             node.tool_type == 'Message' and (node.normalized_config.get('type') or '').lower() in {'error', 'errorstop'}
@@ -1170,6 +1171,10 @@ class ReadablePythonGenerator:
                                 calls.extend('        ' + line for line in empty_frame(self, node.tool_type, config, empty, node.expected_output_schema, variable))
                 else:
                     calls.append('    ' + (', '.join(node_vars) + ' = ' if node_vars else '') + call)
+                if continue_after_output_error and node.tool_type == 'DbFileOutput':
+                    calls[start:] = ['    try:', *['    ' + line for line in calls[start:]],
+                                     '    except (OSError, ValueError) as output_error:',
+                                     '        workflow_errors.append(output_error)']
                 if continue_after_command_error and node.tool_type == 'RunCommand':
                     self.linker.imports.add('from subprocess import CalledProcessError, TimeoutExpired')
                     calls[start:] = ['    try:', *['    ' + line for line in calls[start:]],
@@ -1233,7 +1238,7 @@ class ReadablePythonGenerator:
         if has_messages:
             pipeline += '    deferred_messages = []\n'
             calls.extend(['    for emit in deferred_messages:', '        emit()'])
-        if continue_after_command_error or continue_after_message_error or continue_after_append_error:
+        if continue_after_output_error or continue_after_command_error or continue_after_message_error or continue_after_append_error:
             pipeline += '    workflow_errors = []\n'
             calls.extend([
                 '    if workflow_errors:',

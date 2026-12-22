@@ -204,6 +204,26 @@ def _boundary_issues(tool, engine, values, format_name, documents):
                "message": rule.get("message") or evidence.get("behavior") or evidence["detail"]}
 
 
+def output_configuration_warnings(workflow):
+    """Report unresolved saved output keys without printing their values or blocking export."""
+    from alteryx2python.runtime.executor import workflow_uses_amp
+
+    engine = "amp" if workflow_uses_amp(workflow.source_xml) else "classic"
+    try:
+        root = contract_root()
+    except FileNotFoundError:
+        return ["Output Data configuration check unavailable. Install the versioned contracts."]
+    warnings = []
+    for node in workflow.nodes:
+        if node.tool_type != "DbFileOutput" or node.normalized_config.get("disabled"):
+            continue
+        fields = sorted({issue["field"] for issue in node_contract_issues(node, engine, root)
+                         if issue["code"] in {"unverified_configuration_path", "unimplemented_format_option"}})
+        if fields:
+            warnings.append(f"Output Data {node.node_id}: unverified settings {', '.join(fields)}")
+    return warnings
+
+
 def node_contract_issues(node, engine: str, root: Path):
     raw = node.config.get("raw")
     if raw is None:

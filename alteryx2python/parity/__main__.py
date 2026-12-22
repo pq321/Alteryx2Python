@@ -125,6 +125,12 @@ def main(argv: list[str] | None = None) -> int:
     schema_ledger.add_argument("--historical-csv", type=Path)
     schema_ledger.add_argument("--refresh-ledger", action="store_true",
                                help="Refresh schema rows while preserving existing cases and receipts")
+    outputs = commands.add_parser("check-outputs", help="Run synthetic Output Data cases in standalone Python and optionally Designer")
+    outputs.add_argument("--work-dir", type=Path, required=True)
+    native = outputs.add_mutually_exclusive_group()
+    native.add_argument("--designer-pid", type=int)
+    native.add_argument("--native-runs", type=Path)
+    outputs.add_argument("--timeout", type=int, default=90)
     check_tool = commands.add_parser("check-tool", help="Check explicit configuration fixtures with strict compilation")
     check_tool.add_argument("tool")
     check_tool.add_argument("--cases", type=Path)
@@ -144,6 +150,10 @@ def main(argv: list[str] | None = None) -> int:
     update_ledger.add_argument("--receipts", nargs="+", type=Path, default=[Path("reports")])
     args = parser.parse_args(argv)
     try:
+        if args.command == "check-outputs":
+            from .output_matrix import check_outputs
+
+            return check_outputs(args.work_dir, designer_pid=args.designer_pid, native_runs=args.native_runs, timeout=args.timeout)
         if args.command == "update-ledger":
             from .ledger import attest_ledger_from_receipts
 

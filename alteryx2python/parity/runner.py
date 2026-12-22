@@ -544,7 +544,7 @@ def fixed_file_writers(workflow, base, variables, *, skipped=()):
         if node.node_id in skipped:
             continue
         cfg = node.config.get("normalized", node.config)
-        if node.tool_type == "DbFileOutput" and not cfg.get("multi_file"):
+        if node.tool_type == "DbFileOutput" and not cfg.get("multi_file") and not cfg.get("disabled"):
             reference = cfg.get("file")
         elif node.tool_type == "BlobOutput":
             _, reference, method, _ = blob_output_options(cfg)
@@ -800,7 +800,12 @@ def prepare(
     blob_origins = {}
     blob_outputs = {}
     blob_input_adapters = {}
+    from alteryx2python.runtime.executor import cancels_on_error
+    from alteryx2python.tools.dbfileoutput import output_policy, _format_option
+    from .local_adapters import add_output_count
+
     sink_files = {}
+    sink_specs = {}
     multi_file_folders = {}
     sink_seeds = {}
     excel_sinks = {}
@@ -828,10 +833,21 @@ def prepare(
                 raw = resolve_variable_tokens(raw, blob_variables)
                 sink_files[node.node_id] = f"native-sink-{node.node_id}{PureWindowsPath(raw).suffix}"
         if node.tool_type == "DbFileOutput":
+            cfg = node.config["normalized"]
+            policy = sink_specs[node.node_id] = output_policy(cfg)
+            if policy["disabled"]:
+                # Keep a local fixed CSV in the native copy so an ignored Disable
+                # flag is visible. Never leave a dynamic business destination live.
+                if not policy["multi_file"] and str(cfg.get("file", "")).lower().endswith(".csv"):
+                    policy["disabled_probe"] = f"disabled-{node.node_id}.csv"
+                continue
             file_node = original_node.find("Properties/Configuration/File")
             if file_node is None or not file_node.text:
-                raise ValueError("Output sink is missing a file path")
-            cfg = node.config["normalized"]
+                raise ValueError(f"Output Data {node.node_id} is missing a file path")
+            policy["allow_zero_bytes"] = (file_node.get("FileFormat") == "0"
+                                          and _format_option(cfg, "HeaderRow", "True").lower() in {"false", "0"})
+            if isolate_multi_file and policy["omit_when_empty"]:
+                policy["count_file"] = f"output-count-{node.node_id}.csv"
             if cfg.get("multi_file"):
                 issue = dynamic_output_issue(cfg)
                 if issue:
@@ -1005,6 +1021,18 @@ def prepare(
                     target.parent.mkdir(parents=True, exist_ok=True)
                     config.find(xpath).text = str(target) + marker + selector
         if node.tool_type == "DbFileOutput":
+            policy = sink_specs[node.node_id]
+            if probe := policy.get("disabled_probe"):
+                original_node.find("Properties/Configuration/File").text = str(destination / probe)
+                continue
+            if policy["disabled"]:
+                siblings.remove(original_node)
+                for edge in connections.findall("Connection"):
+                    if edge.find("Destination").get("ToolID") == node.node_id:
+                        connections.remove(edge)
+                continue
+            if count_file := policy.get("count_file"):
+                next_id = add_output_count(connections, siblings, node.node_id, next_id, destination / count_file)
             file_node = original_node.find("Properties/Configuration/File")
             _, marker, sheet = file_node.text.partition("|||")
             if node.node_id in multi_file_folders:
@@ -1156,6 +1184,8 @@ def prepare(
         **({"input_origins": blob_origins} if blob_origins else {}),
         **({"input_patterns": input_patterns} if input_patterns else {}),
         "sink_files": sink_files,
+        "sink_specs": sink_specs,
+        "cancel_on_error": cancels_on_error(workflow.source_xml),
         **({"multi_file_folders": multi_file_folders} if multi_file_folders else {}),
         **({"blob_output_folders": blob_outputs} if blob_outputs else {}),
         **({"sink_owners": sink_owners} if sink_owners else {}),

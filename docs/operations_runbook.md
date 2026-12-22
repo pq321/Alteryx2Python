@@ -388,6 +388,8 @@ Read the first line of each command before following a path printed below it. Us
 
 #### Step 2 — Run in Alteryx Designer (Stage Inputs & Capture Native Outputs)
 
+Review any **unverified settings** shown by `inspect` or `convert`. These identify saved Output Data configuration paths that the local contracts cannot confirm. Export continues. Check `output_configuration_warnings` in `inspect.json` or the package's `reports/conversion.json`. For local checks of supported output settings, see [Check Output Data settings locally](coverage/README.md#check-output-data-settings-locally).
+
 If you only want Python, run `.\scripts\presentation.ps1 convert` after inspection and stop there. `designer --prepare-only` still needs readable source inputs. For a missing network file such as Tool 762, restore access before verification or use `convert` and edit the exported input path.
 
 ```powershell
@@ -395,6 +397,8 @@ If you only want Python, run `.\scripts\presentation.ps1 convert` after inspecti
 ```
 
 - For dynamic XLSX Output Data tools in the default target mode, Designer resolves the file names at run time. Capture redirects supported destinations into the case. Check the actual captured files, including the sheet names. The configured template workbook may never be written.
+- A disabled Output Data tool does not require a file. For dynamic destinations and `SuppressBlankFile`, the verification copy records how many rows reached the writer in `native\output-count-<ToolID>.csv`. Keep these files with the case. A zero count can explain an absent file. A headerless empty CSV can also be a valid zero-byte file.
+- If Step 2 reports **PARTIAL**, inspect the missing tool IDs in `designer-run.json` and the Designer messages. Run Step 3 to check any captured files. For a **Create New Sheet** conflict, check whether the sheet already exists in the starting workbook. Confirm the intended write mode before changing it.
 - If preparation fails during a refresh, open `last-designer-failure.json` in the inspection folder. The previous case and profile stay together. Retry Step 2 before using automatic compare or deliver. Use `--archive` to keep attempts separate.
 - Automatically migrates detected `After Run` command events (e.g. `AlteryxLogTest.bat`) to local JSONL logging without prompting.
 - For `.yxwz` Analytic Apps: prompts once for App answers and saves them to `profile.json` so subsequent runs reuse them automatically.
@@ -424,7 +428,9 @@ If you only want Python, run `.\scripts\presentation.ps1 convert` after inspecti
   - **`mismatch`**: Real value, schema, or row-count differences (detailed per-sheet and per-column diagnostics in `comparison-summary.md`).
   - **`incomplete`**: Blocked before or during execution (exact `blocker_details` printed to terminal, `acceptance.json`, and `comparison-summary.md`).
 - Writes `acceptance.json` and `comparison-summary.md` under `case\compare\` by default. The comparison builds the package in `o2\package\` under that directory. Once built, the `-O2` path appears in `acceptance.json` at `targets.o2.package`. With `compare --archive`, `case\presentation-result.json` points to the timestamped comparison receipt.
-- If the case has a candidate and the comparison has only reports, open `comparison-summary.md` for the blocker details. A blocked Designer result or missing native sink evidence stops comparison before package compilation. Resolve the reported blocker before rerunning Step 3. If Designer failed after writing files, rerun Step 2 with `--archive` to capture fresh evidence first.
+- A zero-file match requires a recorded zero input count from Designer and a corresponding Python skip. Check `empty_outputs` in `acceptance.json`. An absent file without this evidence remains unverified.
+- With `CancelOnError=False`, a terminal file write error allows independent writes to continue. Python still reports failure. A partial capture can show matches on individual files while the overall comparison remains incomplete or shows a mismatch. With cancellation enabled, AMP may have finished an independent write before another branch failed.
+- If no usable outputs were captured, open `comparison-summary.md` for details. After fixing the underlying issue, rerun Step 2 with `--archive` and repeat Step 3. Use `convert` for an unverified package when you only need the Python code.
 - Useful flags:
   - `--case "C:\path\to\...\case"` — compare a specific case folder instead of `latest.json`.
   - `--outcome success` — manually attest Designer outcome when running Designer manually rather than via UI automation.

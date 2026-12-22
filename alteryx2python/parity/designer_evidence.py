@@ -16,6 +16,35 @@ from .runner import (
 )
 
 
+def verified_empty_outputs(directory, manifest, receipt):
+    """An absent file is evidence only with a fresh, successful zero-count branch."""
+    if receipt.get("status") not in {"outputs_ready", "partial_outputs"} or receipt.get("app_outcome") == "failed":
+        return {}
+    captured = {Path(path).resolve() for path in receipt.get("output_files", ())}
+    empty = {}
+    for node in receipt.get("empty_outputs") or ():
+        spec = manifest.get("sink_specs", {}).get(node, {})
+        if spec.get("disabled") or not spec.get("omit_when_empty") or not spec.get("count_file"):
+            raise ValueError(f"Unexpected zero-file receipt for Output Data {node}")
+        count = directory / spec["count_file"]
+        if count.resolve() not in captured or not count.is_file():
+            raise ValueError(f"Missing row count for Output Data {node}")
+        rows = count.read_text(encoding="utf-8-sig").splitlines()
+        if len(rows) != 2 or rows[1].strip() != "0":
+            raise ValueError(f"Output Data {node} did not receive zero rows")
+        if spec.get("multi_file"):
+            folder = directory / manifest["multi_file_folders"][node]
+            if not folder.is_dir() or any(folder.iterdir()):
+                raise ValueError(f"Expected an empty capture folder for Output Data {node}")
+        else:
+            target = directory / manifest["sink_files"][node]
+            seed = manifest.get("sink_seeds", {}).get(node)
+            if target.exists() and (not seed or file_hash(target) != file_hash(directory / seed)):
+                raise ValueError(f"Unexpected native file for empty Output Data {node}")
+        empty[node] = file_hash(count)
+    return empty
+
+
 def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None, skip_amp_probes=False):
     evidence_path = directory / "designer-evidence.json"
     receipt_hash = file_hash(receipt_path) if receipt_path else None
@@ -46,14 +75,16 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     capture_manifest = manifest
     app_failed = status == "failed" and instrumented.suffix.lower() == ".yxwz"
     output_paths = None
-    if app_failed:
+    empty = verified_empty_outputs(directory, manifest, receipt) if status in {"success", "partial"} else {}
+    if app_failed or status == "partial" or empty:
         output_paths = {Path(path).resolve() for path in receipt.get("output_files", ())}
         # Older receipts listed files by existence, including unchanged workbook seeds.
         seeds = manifest.get("sink_seeds", {})
         sink_files = {}
         for node, filename in manifest.get("sink_files", {}).items():
             path = directory / filename
-            if path.resolve() not in output_paths or not path.is_file() or not path.stat().st_size:
+            allow_blank = manifest.get("sink_specs", {}).get(node, {}).get("allow_zero_bytes")
+            if node in empty or path.resolve() not in output_paths or not path.is_file() or (not path.stat().st_size and not allow_blank):
                 continue
             seed = seeds.get(manifest.get("sink_owners", {}).get(node, node))
             if seed and not receipt.get("run_started_utc") and file_hash(path) == file_hash(directory / seed):
@@ -85,7 +116,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     renders = native_render_artifacts(directory, manifest, captured_paths=output_paths)
     if "sink_artifacts" in previous:
         ok, _, failures = verify_sink_artifacts(
-            directory, manifest, previous["sink_artifacts"], previous.get("sink_content_artifacts")
+            directory, capture_manifest, previous["sink_artifacts"], previous.get("sink_content_artifacts")
         )
         if not ok:
             raise ValueError(
@@ -103,7 +134,9 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     outcomes = {}
     for node in manifest["nodes"]:
         node_id = node["node_id"]
-        if node_id in skipped:
+        if node_id in empty:
+            outcomes[node_id] = "empty"
+        elif node_id in skipped or manifest.get("sink_specs", {}).get(node_id, {}).get("disabled"):
             outcomes[node_id] = "skipped"
         elif expected[node_id]:
             outcomes[node_id] = ("success" if all((node_id, anchor) in snapshots for anchor in expected[node_id])
@@ -116,6 +149,8 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         "source_sha256": manifest["source_sha256"], "instrumented_sha256": manifest["instrumented_sha256"],
         "answers": manifest.get("answers"), "output_sha256": hashes,
         "skipped_nodes": sorted(skipped), "node_outcomes": outcomes, "containers": containers,
+        **({"empty_outputs": empty} if empty else {}),
+        **({"detail": receipt.get("detail"), "missing_outputs": receipt.get("missing_outputs")} if status == "partial" else {}),
         **({"app_outcome": "failed", "detail": receipt.get("detail")} if app_failed else {}),
         **({"designer_receipt_sha256": receipt_hash} if receipt_hash else {}),
         **({"sink_artifacts": sinks} if manifest.get("sink_files") else {}),
@@ -135,10 +170,14 @@ def designer_outcome(instrumented, manifest, receipt):
     if native_status == "output_timeout":
         return "incomplete"
     if instrumented.suffix.lower() != ".yxwz":
+        if native_status == "partial_outputs":
+            return "partial"
         return "success" if native_status == "outputs_ready" else "incomplete"
     answers = manifest.get("answers") or {}
     if answers and (not receipt.get("finish_clicked") or not _answers_match(answers, receipt)):
         return "incomplete"
+    if native_status == "partial_outputs" and receipt.get("app_outcome") == "success":
+        return "partial"
     if native_status in {"outputs_ready", "app_failed"}:
         outcome = receipt.get("app_outcome")
         if outcome in {"success", "failed"}:

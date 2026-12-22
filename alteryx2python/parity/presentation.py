@@ -218,6 +218,8 @@ def format_result(args, report, exit_code):
         elif step == "designer":
             if report.get("designer", {}).get("status") == "blocked":
                 verdict = "BLOCKED"
+            elif report.get("designer", {}).get("status") == "partial_outputs":
+                verdict = "PARTIAL"
             elif args.prepare_only:
                 verdict = "PREPARED"
     header = f"[{number}/4 {step.upper()}] {verdict}"
@@ -244,6 +246,8 @@ def _inspect_display(report, verbose, format_inspect):
             lines.append(f"{site}: {reason}")
         if report["blockers"]:
             lines.append(f'Blocker details: {report["blocker_details_report"]}')
+    warnings = report.get("output_configuration_warnings", [])
+    lines.extend(warnings if verbose else warnings[:3])
     outputs = report.get("dynamic_outputs", [])
     unsupported = [out for out in outputs if out["capture_issue"]]
     for out in unsupported[:3]:
@@ -517,9 +521,19 @@ def _designer(args, state_file, state):
         result["designer_launcher"] = str(args.designer_launcher.resolve())
     write_json(case / "migration.json", result)
     outcome = designer_outcome(Path(result["native_workflow"]), manifest, receipt)
-    captured_after_error = outcome == "failed" and bool(receipt.get("output_files"))
+    counts = {spec.get("count_file") for spec in manifest.get("sink_specs", {}).values()}
+    has_files = any(Path(file).name not in counts for file in receipt.get("output_files") or ())
+    captured_after_error = outcome == "failed" and has_files
     ready = captured_after_error or (receipt["status"] == "outputs_ready" and outcome == "success")
-    if captured_after_error:
+    if outcome == "partial":
+        lines.insert(0, "Designer finished with incomplete outputs.")
+        if receipt.get("missing_outputs"):
+            lines.append("Missing output from Tool " + ", ".join(map(str, receipt["missing_outputs"])))
+        if has_files or receipt.get("empty_outputs"):
+            lines.append("Next: demo compare (available outputs only)")
+        else:
+            lines.append("No output files to compare. Check the Designer messages and rerun Step 2.")
+    elif captured_after_error:
         lines.insert(0, "Designer reported an App error. Captured files are available for comparison.")
     elif ready:
         lines.insert(0, "Designer outputs ready. Comparison pending.")
@@ -541,6 +555,8 @@ def _designer(args, state_file, state):
                 lines.append("Missing output from Tool " + ", ".join(missing))
             else:
                 lines.append("Designer did not finish writing all required output files in time.")
+    if outcome in {"success", "partial"} and receipt.get("empty_outputs"):
+        lines.append("Zero input rows, no file expected for Tool " + ", ".join(map(str, receipt["empty_outputs"])))
     if verbose or not ready or captured_after_error:
         if (case / "designer-run.json").is_file():
             lines.append(f'Results: {case / "designer-run.json"}')
@@ -1291,12 +1307,21 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         display.append(app_error_note)
         if result.get("native_error"):
             display.append(result["native_error"])
+    if result.get("comparison_scope") == "available_outputs":
+        app_error_note = ("Partial Designer run. Only captured outputs were compared." if result["sinks"] or result.get("empty_outputs")
+                          else "Partial Designer run. No outputs could be compared.")
+        display.append(app_error_note)
+    if result.get("comparison_scope") and result["status"] != "match":
+        matched = [row for row in result["sinks"] if row["targets"]["o2"]["status"] == "match"]
+        if matched:
+            ids = ", ".join(dict.fromkeys(str(row["node_id"]) for row in matched))
+            display.append(f"Matched captured outputs from Tool {ids}.")
     unverified = result.get("unverified_native_sinks", [])
     display.extend(unverified)
     for reason in result.get("reasons", ()):
         display.extend(result.get("blocker_details", {}).get(reason) or [reason])
     if result["status"] == "match":
-        count = len(result["sinks"])
+        count = len(result["sinks"]) + len(result.get("empty_outputs", {}))
         display.append(f"Designer and Python (-O2) matched on {count} output{'s' if count != 1 else ''}.")
     for key, target in result["targets"].items():
         line = f"-O{key[1:]} execution: {target['status']}"
@@ -1307,7 +1332,10 @@ def _write_target_summary(args, case, destination, result, *, verbose):
             if stderr_log.is_file():
                 from .target_delivery import _stderr_tail
 
-                line += f" - {_stderr_tail(stderr_log, 1)} (see {stderr_log})"
+                message = _stderr_tail(stderr_log, 1)
+                if message.startswith("Writing output "):
+                    message = _stderr_tail(stderr_log, 2)
+                line += f" - {message} (see {stderr_log})"
         if verbose or target["status"] != "success":
             display.append(line)
         if extra := target.get("unexpected_files"):
@@ -1332,9 +1360,13 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         markdown.extend([note, ""])
     if blocker_notes := _target_blocker_notes(result):
         markdown.extend(["## Verification issues", "", *blocker_notes, ""])
+    for node, verdict in result.get("empty_outputs", {}).items():
+        note = f"Tool {node}: {verdict} (Designer received zero rows and produced no file)."
+        display.append(note)
+        markdown.extend([note, ""])
     if result["sinks"]:
         markdown.extend(["| Tool ID | Python -O2 | Summary |", "| --- | --- | --- |"])
-    else:
+    elif not result.get("empty_outputs"):
         markdown.append("No sink outputs were compared.")
     details = []
     workbook_diffs = {}
@@ -1362,7 +1394,7 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         if filename := row.get("multi_file_name"):
             note = f"{filename}: {note}"
         if not diff_obj and o2.get("reason"):
-            if all(target["status"] == "success" for target in result["targets"].values()):
+            if result.get("comparison_scope") or all(target["status"] == "success" for target in result["targets"].values()):
                 display.append(f"Tool {row['node_id']}: {note}")
         if shared:
             display.append(f"Tool {row['node_id']}: {note}")
@@ -1490,6 +1522,8 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
     if result.get("notes", {}).get("excluded_email"):
         md.extend(["Email was excluded from comparison. The package writes local drafts by default.", ""])
     md.extend(["## Outputs (Alteryx vs Python)", ""])
+    for node, verdict in result.get("empty_outputs", {}).items():
+        md.extend([f"Tool {node} — {verdict} (zero rows, no file)", ""])
     rows = [row for row in result.get("sinks", []) if not node_filter or row["node_id"] == node_filter]
     levels = list(result.get("targets") or {"o2": {}})
     if rows:

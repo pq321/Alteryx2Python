@@ -196,7 +196,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($runner, [ref]$tokens, [ref]$errors)
 if ($errors) { throw ($errors | Out-String) }
-$names = @('Get-PreparedCase', 'Get-ReadyArtifact', 'Run-Case', 'Get-RenderWorkbooks', 'Test-RenderFolders')
+$names = @('Get-PreparedCase', 'Get-ReadyArtifact', 'Run-Case', 'Get-RenderWorkbooks', 'Get-ReadableAppArtifact', 'Get-AppOutputCapture', 'Wait-SettledCapture')
 foreach ($definition in $ast.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names

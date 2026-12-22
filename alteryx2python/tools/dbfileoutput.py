@@ -1059,6 +1059,20 @@ def excel_output_selection(selector):
     return (match[1], match[2]) if match else (text.removesuffix("$"), None)
 
 
+def output_policy(config):
+    """Settings that determine whether a terminal writer should produce a file."""
+    multi = bool(config.get("multi_file"))
+    suppress = suppress_blank_output(config)
+    return {
+        "disabled": bool(config.get("disabled")),
+        "multi_file": multi,
+        "multi_file_type": config.get("multi_file_type", "") if multi else "",
+        "suppress_blank_file": suppress,
+        "omit_when_empty": multi or suppress,
+        "output_option": _format_option(config, "OutputOption", ""),
+    }
+
+
 def suppress_blank_output(config):
     return _format_option(config, "SuppressBlankFile", "False").strip().lower() in {"true", "1"}
 
@@ -1164,6 +1178,8 @@ def dbfileoutput_tool(
     config: dict[str, Any],
     context: WorkflowContext,
 ) -> dict[str, pd.DataFrame]:
+    if config.get("disabled"):
+        return {}
     if "Input" not in inputs:
         raise KeyError("DbFileOutput tool requires an Input anchor")
     input_frame = inputs["Input"]

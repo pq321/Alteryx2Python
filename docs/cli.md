@@ -59,8 +59,11 @@ package against those artifacts. The default verification case excludes Email
 tools and workflow email events from both runs. For XLSX Output Data in MultiFile
 Path mode, the Designer copy writes to `native/xlsx-<ToolID>/`. Capture keeps
 the filename, worksheet and KeepField behavior. Comparison pairs actual files
-by tool and filename. Each active output needs a captured workbook. Use
-distinct filenames across independent outputs. Legacy and probe modes do
+by tool and filename. For a dynamic destination or `SuppressBlankFile`, an
+independent Designer row count of zero and a Python zero-row skip can confirm
+that no file was expected. A missing file alone cannot confirm this. A partial
+run can still be compared for diagnosis. Use distinct filenames across
+independent outputs. Legacy and probe modes do
 not support this adapter.
 
 Only an exact match produces an OK verification verdict. A coarse match
