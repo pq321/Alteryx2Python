@@ -44,6 +44,8 @@ def add_parser(subparsers, handler):
     convert.add_argument("--target", choices=TARGETS, default="local", help="Adapters to include (default local)")
     convert.add_argument("--answers", type=Path, help="JSON with non-secret parameter defaults")
     convert.add_argument("--case", type=Path, help="Reuse verified input snapshots from a matching prepared case")
+    convert.add_argument("--semantics", choices=["modern", "strict"], default="modern",
+                         help="Preserve Unicode and full text by default. Use strict for legacy field widths.")
     convert.add_argument("--bind-input", action="append", default=[], metavar="NODE_ID=PATH")
     convert.add_argument("--macro-root", type=Path, action="append", default=[])
     convert.add_argument("-v", "--verbose", action="store_true", help="List configuration items to review")
@@ -90,6 +92,8 @@ def add_parser(subparsers, handler):
     compare.add_argument("--failed-node", action="append", default=[])
     compare.add_argument("--skipped-node", action="append", default=[])
     compare.add_argument("--case", type=Path)
+    compare.add_argument("--semantics", choices=["modern", "strict"], default="modern",
+                         help="Generate modern Python by default. Use strict for legacy field widths.")
     compare.add_argument("--package-target", choices=TARGETS, default="local",
                          help="Include the selected deployment adapters in the compared target package")
     compare.add_argument("--target", action="store_true",
@@ -199,7 +203,8 @@ def format_result(args, report, exit_code):
         if exit_code:
             reason = report.get("error", {}).get("message") or report.get("display", "Unknown error")
             return f"[CONVERT] FAILED\n{getattr(args, 'stage', 'Selecting workflow')}: {reason}"
-        return "[CONVERT] SUCCESS\n" + report["display"]
+        verdict = "NEEDS EDIT" if report.get("manual_steps") else "SUCCESS"
+        return f"[CONVERT] {verdict}\n" + report["display"]
     number = ("inspect", "designer", "compare", "deliver").index(step) + 1
     status = report.get("status")
     verdict = "FAILED" if exit_code else "OK"
@@ -213,7 +218,9 @@ def format_result(args, report, exit_code):
         body = f"{stage}: {message}" if stage else message
     else:
         body = report["display"]
-        if status in {"cancelled", "needs_review", "blocked", "incomplete", "mismatch", "coarse_match"}:
+        if status == "coarse_match" and "business_pass" in report:
+            verdict = "PASSED WITH DIFFERENCES" if report["business_pass"] else "FAILED"
+        elif status in {"cancelled", "needs_review", "blocked", "incomplete", "mismatch", "coarse_match"}:
             verdict = status.replace("_", " ").upper()
         elif step == "designer":
             if report.get("designer", {}).get("status") == "blocked":
@@ -1279,6 +1286,7 @@ def _compare_target(args, case, manifest):
     with nullcontext() if archive else _refresh_directory(destination):
         result = verify_target_delivery(
             case, destination, manifest=manifest, timeout=timeout, verbose=verbose, package_target=args.package_target,
+            semantics=args.semantics,
         )
         args.stage = "Writing comparison report"
         return _write_target_summary(args, case, destination, result, verbose=verbose)
@@ -1300,6 +1308,9 @@ def _target_blocker_notes(result):
 
 
 def _write_target_summary(args, case, destination, result, *, verbose):
+    from .target_delivery import business_pass
+
+    passed = business_pass(result)
     display = [f"Designer outcome: {result['native_status']}"] if verbose else []
     app_error_note = ""
     if result.get("comparison_scope") == "outputs_from_failed_app":
@@ -1340,12 +1351,13 @@ def _write_target_summary(args, case, destination, result, *, verbose):
             display.append(line)
         if extra := target.get("unexpected_files"):
             display.append(f"-O{key[1:]} unexpected outputs: {', '.join(extra)}")
-    if result["status"] == "coarse_match":
-        display.append("Coarse match. See the comparison report for the exact differing values.")
+    if passed and result["status"] == "coarse_match":
+        display.append("Final outputs passed with tolerated differences. Details are in the comparison report.")
     if args.node or args.anchor:
         display.append("This comparison covers attested final sink artifacts.")
     markdown = [
         "# Designer and Python target comparison", "",
+        f"Business result **{'PASSED' if passed else 'FAILED'}**",
         f"Overall status **{result['status']}**", "",
     ]
     if app_error_note:
@@ -1401,9 +1413,9 @@ def _write_target_summary(args, case, destination, result, *, verbose):
             continue
         if diff_obj:
             is_coarse = diff_obj.get("coarse_match_eligible") is True or o2.get("status") == "coarse_match"
-            if is_coarse:
+            if is_coarse and (verbose or args.node or not passed):
                 display.append(f"Tool {row['node_id']}: coarse_match - {note}")
-            else:
+            elif not is_coarse:
                 display.append(f"Tool {row['node_id']} diff: {note}")
             row_mismatches: list[str] = []
             if diff_obj.get("kind") == "workbook":
@@ -1483,13 +1495,15 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     if not verbose and len(display) > 8:
         display = display[:8] + ["More issues in the comparison report."]
     display.append(f"Comparison report: {summary}")
-    if result["status"] == "match":
+    if passed:
         display.append("Next: demo deliver")
     write_json(case / "presentation-result.json", {"report": result["report"], "node": args.node})
-    return {**result, "display": "\n".join(display)}, 0 if result["status"] == "match" else 1
+    return {**result, "business_pass": passed, "display": "\n".join(display)}, int(not passed)
 
 
 def _render_delivery_summary_md(result, directory, case, replay_commands, *, node_filter=None):
+    from .target_delivery import business_pass
+
     packages = {level: target for level, target in result.get("targets", {}).items() if target.get("package")}
     preferred_level = "o2" if "o2" in packages else next(iter(packages), None)
     preferred = packages.get(preferred_level, {})
@@ -1510,6 +1524,8 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
     o2_status = result.get("targets", {}).get("o2", {}).get("status", "—")
     md = [
         f"# Delivery Summary — {workflow_name}",
+        "",
+        f"Business result **{'PASSED' if business_pass(result) else 'FAILED'}**",
         "",
         f"- **Designer / Target Status**: `{result['status']}` "
         f"(Designer: `{result.get('native_status', '—')}`, `-O2`: `{o2_status}`)",
@@ -1626,14 +1642,18 @@ def _render_delivery_summary_md(result, directory, case, replay_commands, *, nod
 
 
 def _deliver_target(args, result, directory, case):
+    from .target_delivery import business_pass
+
     verbose = bool(getattr(args, "verbose", False))
-    verified = result["status"] == "match"
-    if verified and result.get("comparison_scope") == "outputs_from_failed_app":
+    verified = business_pass(result)
+    if result["status"] == "match" and result.get("comparison_scope") == "outputs_from_failed_app":
         lines = ["The produced files matched. See the run errors in the comparison report."]
+    elif verified and result["status"] == "coarse_match":
+        lines = ["Final outputs passed with tolerated differences. The Python package is available."]
     elif verified:
         lines = ["Verified Python package and comparison files are available."]
     else:
-        lines = ["Exact verification did not pass. Files are available for review only."]
+        lines = ["Final output verification did not pass. Files are available for review only."]
         lines.extend(_target_blocker_notes(result)[:3])
         if result["status"] == "mismatch":
             lines.append(f"See Step 3 differences in {directory / 'comparison-summary.md'}")
@@ -1687,8 +1707,9 @@ def _deliver_target(args, result, directory, case):
     return {
         **result,
         "delivery_summary": str(delivery_summary),
+        "business_pass": verified,
         "display": "\n".join(lines),
-    }, 0 if result["status"] in {"match", "coarse_match"} else 1
+    }, int(not verified)
 
 
 def _deliver(args, case):

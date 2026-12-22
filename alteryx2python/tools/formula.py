@@ -10,14 +10,20 @@ from alteryx2python.expressions.standard_functions import frame_field_types
 from alteryx2python.expressions.parser import parse_expression
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import coerce_field, field_contract
+from alteryx2python.tools.field_contracts import STRING_TYPES, coerce_field, field_contract
 
 
-def convert_formula_field(frame, name, dtype, size=None, *, semantics="strict"):
+def convert_formula_field(frame, name, dtype, size=None, *, semantics="strict", preserve_string=False):
     """Convert an assigned Formula field and update its declared schema."""
+    fields = {field["name"]: field for field in frame.attrs.get("alteryx_schema", [])}
+    previous = fields.get(name, {})
+    # Classic Formula writes into the existing buffer. AMP, Select and Multi-Field Formula
+    # also use this cast helper, but can explicitly change a field's width.
+    if (preserve_string and dtype in STRING_TYPES and previous.get("type") in STRING_TYPES
+            and previous.get("size")):
+        dtype, size = previous["type"], previous["size"]
     frame[name] = coerce_field(frame[name], dtype, size, semantics=semantics)
     contract = field_contract(dtype, size)
-    fields = {field["name"]: field for field in frame.attrs.get("alteryx_schema", [])}
     fields[name] = {"name": name, **contract}
     frame.attrs["alteryx_schema"] = list(fields.values())
 
@@ -64,7 +70,7 @@ def formula_tool(
             # round an Int64 value if a list containing nulls is inferred as float.
             output[str(field_name)] = pd.Series(values, index=output.index, dtype=object)
             convert_formula_field(output, str(field_name), field_config['type'], field_config.get('size'),
-                                  semantics=semantics)
+                                  semantics=semantics, preserve_string=not (context.runtime_config or {}).get("_amp_engine"))
         else:
             output[str(field_name)] = values
         applied_fields.append({"field": field_name, "expression": expression})

@@ -72,7 +72,7 @@ def test_cli_readable_directory_emits_modular_package(tmp_path: Path, capsys):
     wf_path.write_text(builder.render(), encoding="utf-8")
 
     out_pkg = tmp_path / "simple_pkg"
-    rc = main(["readable", str(wf_path), "--output", str(out_pkg)])
+    rc = main(["readable", str(wf_path), "--output", str(out_pkg), "--json"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["format"] == "package"

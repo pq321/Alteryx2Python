@@ -10,6 +10,8 @@ from hashlib import sha256
 from pathlib import PureWindowsPath
 from typing import Any
 
+from alteryx2python.expressions.errors import UnsupportedExpressionError
+
 from alteryx2python.generator.binding_lowering import (
     BindingSourceLinker,
     emit_action_code,
@@ -91,10 +93,13 @@ class _SubgraphEmitter:
         semantics: str = "strict",
         target: str = "local",
         macro_configs: dict[str, ConfigSpec] | None = None,
+        editable: bool = False,
     ) -> None:
         from alteryx2python.ir.canonical import build_canonical_plan
 
         self.opt = opt
+        self.editable = editable
+        self.manual_steps = []
         self.canonical_plan = build_canonical_plan(opt.workflow, opt.parameter_expressions)
         self.operators = {operator.node_id: operator for operator in self.canonical_plan.operators}
         self.workflow = opt.workflow
@@ -153,6 +158,32 @@ class _SubgraphEmitter:
         self.needs_excel_in = any(v.get("format") == "excel" for v in config_spec.inputs.values())
         self.needs_excel_out = any(v.get("format") == "excel" for v in config_spec.outputs.values())
         self.column_kinds_by_var: dict[str, dict[str, str]] = {}
+
+    def _manual_step(self, node, inputs, outputs, reason):
+        from alteryx2python.diagnostics import redact_diagnostic_xml
+
+        tool = node.metadata.get("manual_tool", node.tool_type)
+        name = f"implement_{_ident(tool)}_{len(self.manual_steps) + 1}"
+        self.manual_steps.append({
+            "function": name, "tool": tool, "node_id": node.node_id,
+            "inputs": list(inputs), "outputs": list(outputs),
+            "reason": redact_diagnostic_xml(str(reason)).split("\n", 1)[0][:240],
+        })
+        args = ", ".join(inputs.values())
+        return [f"from .manual_steps import {name}", f"return {name}({args})"]
+
+    def manual_source(self):
+        lines = ['"""Finish these transformations using the saved settings in workflow.ir.json."""']
+        for step in self.manual_steps:
+            name = step["function"]
+            args = ", ".join(f"frame_{i}" for i in range(1, len(step["inputs"]) + 1))
+            label = f"{step['tool']} #{step['node_id']}"
+            contract = (f"{label}. Inputs in order: {step['inputs']}. Return one DataFrame per output "
+                        f"in order: {step['outputs']}. {step['reason']}")
+            error = f"Complete {name} in manual_steps.py ({label})"
+            lines.extend(["", "", f"def {name}({args}):", f"    {contract!r}",
+                          f"    raise NotImplementedError({error!r})"])
+        return "\n".join(lines) + "\n"
 
     def compile_pipeline(self) -> tuple[str, list[dict[str, Any]]]:
         """Return (pipeline_py_source, node_mapping_entries)."""
@@ -464,7 +495,12 @@ class _SubgraphEmitter:
             node_consts = node.metadata.get("workflow_constants") or static_consts
             python_body = None
             aliases = {}
-            if node.tool_type in {"MacroSubgraphCall", "MacroLoopCall", "DateTimeNow"}:
+            if node.tool_type == "ManualTransform" and self.editable and node.metadata.get("manual_reason"):
+                all_outputs = tuple(sorted(consumed)) or tuple(a.name for a in node.output_anchors)
+                if not arg_names or not all_outputs:
+                    raise UnsupportedLowering(node.metadata["manual_reason"])
+                python_body = self._manual_step(node, arg_names, all_outputs, node.metadata["manual_reason"])
+            elif node.tool_type in {"MacroSubgraphCall", "MacroLoopCall", "DateTimeNow"}:
                 all_outputs = tuple(a.name for a in node.output_anchors)
             elif node.tool_type == "ControlContainer":
                 all_outputs = (
@@ -509,9 +545,12 @@ class _SubgraphEmitter:
                 try:
                     all_outputs = TOOL_REGISTRY.get(node.tool_type).output_anchors
                 except KeyError as exc:
-                    raise UnsupportedLowering(
-                        f"Unsupported tool/connector: {node.tool_type} (node #{node_id})"
-                    ) from exc
+                    if not (self.editable and arg_names and consumed):
+                        raise UnsupportedLowering(
+                            f"Unsupported tool/connector: {node.tool_type} (node #{node_id})"
+                        ) from exc
+                    all_outputs = tuple(sorted(consumed))
+                    python_body = self._manual_step(node, arg_names, all_outputs, "Unsupported workflow tool")
 
             # For Filter / Unique / Join / BlockUntilDone, only return anchors actually consumed (unless terminal!)
             if self.debug_trace:
@@ -525,18 +564,26 @@ class _SubgraphEmitter:
                 eff_outputs = all_outputs
 
             self.expression_needs_file_exists = False
-            lowered_res = (
-                (python_body, set(), set(), [], False, {})
-                if python_body is not None
-                else _lower_pure_node(
+            try:
+                lowered = None if python_body is not None else _lower_pure_node(
                     self, node, cfg, arg_names, input_vars, consumed, eff_outputs, param_names, node_consts
                 )
-            )
-            if lowered_res is not None:
-                body_lines, imps, p_used, rt_kwargs, can_inline, out_kinds = lowered_res
-            else:
-                body_lines = _lower_via_registry_template(self, node, cfg, arg_names, eff_outputs)
-                imps, p_used, rt_kwargs, can_inline, out_kinds = set(), set(), [], False, {}
+                if lowered is None:
+                    body = python_body if python_body is not None else _lower_via_registry_template(
+                        self, node, cfg, arg_names, eff_outputs
+                    )
+                    lowered = body, set(), set(), [], False, {}
+            except (UnsupportedLowering, UnsupportedExpressionError) as error:
+                if not (self.editable and arg_names and eff_outputs and node.tool_type in {
+                    "Formula", "Filter", "Select", "Sort", "Summarize", "Join", "Union", "Unique",
+                    "MultiFieldFormula", "MultiRowFormula", "Sample", "DynamicSelect", "DynamicRename",
+                    "RegEx", "DateTime", "TextToColumns", "CrossTab", "Transpose", "FindReplace",
+                }):
+                    raise
+                self.expression_needs_file_exists = False
+                body = self._manual_step(node, arg_names, eff_outputs, error)
+                lowered = body, set(), set(), [], False, {}
+            body_lines, imps, p_used, rt_kwargs, can_inline, out_kinds = lowered
             if bypass := node.metadata.get("batch_bypass"):
                 control, sentinel = bypass
                 param = param_names[control]

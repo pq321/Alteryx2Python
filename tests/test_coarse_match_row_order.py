@@ -24,6 +24,30 @@ def _write_book(path, rows, *, headers=("ID", "Price"), extra_sheet=False):
     book.save(path)
 
 
+@pytest.mark.parametrize("extension", [".xlsx", ".csv"])
+def test_preserved_text_requires_declared_boundary_and_unchanged_other_values(tmp_path, extension):
+    expected, actual = (tmp_path / (name + extension) for name in ("native", "python"))
+
+    def write(path, text, price):
+        if extension == ".xlsx":
+            _write_book(path, [(text, price)])
+        else:
+            path.write_text(f"ID,Price\n{text},{price}\n", encoding="utf-8")
+
+    def accepted(widths=None):
+        return fast_xlsx.describe_file_difference(expected, actual, legacy_widths=widths)["coarse_match_eligible"]
+
+    write(expected, "AB", 10)
+    write(actual, "ABCD", 10)
+    assert not accepted()
+    assert not accepted({"ID": 3})
+    assert accepted({"ID": 2})
+    write(actual, "ABCD", 11)
+    assert not accepted({"ID": 2})
+    write(actual, "ACCD", 10)
+    assert not accepted({"ID": 2})
+
+
 def test_workbook_exact_row_multiset(tmp_path):
     expected, actual = (tmp_path / name for name in ("native.xlsx", "python.xlsx"))
     _write_book(expected, [("A", 1), ("A", 1), ("B", 2)])
@@ -186,11 +210,14 @@ def test_target_delivery_reports_row_order_coarse_match(tmp_path):
         "output_files": [str(output)],
     }])
 
-    assert main(["demo", "compare", "--case", str(case)]) == 1
+    assert main(["demo", "compare", "--case", str(case)]) == 0
 
     delivery = case / "compare"
     report = json.loads((delivery / "acceptance.json").read_bytes())
     assert report["status"] == "coarse_match"
+    assert report["business_pass"] is True
     sink_report, = report["sinks"]
     assert {target["status"] for target in sink_report["targets"].values()} == {"coarse_match"}
     assert "row_order_diff=True" in (delivery / "comparison-summary.md").read_text(encoding="utf-8")
+    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+    assert "Business result **PASSED**" in (delivery / "delivery-summary.md").read_text(encoding="utf-8")

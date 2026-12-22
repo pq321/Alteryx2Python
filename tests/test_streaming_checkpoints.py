@@ -46,7 +46,7 @@ def test_batch_resume_rejects_changed_package_settings(tmp_path, monkeypatch):
     assert not (manifest.parent / "adapters/fabric_onelake.py").exists()
     batch.batch_convert([source], output, resume=True, **options)
     before = _checkpoint(output)
-    for change in ({"target": "fabric"}, {"semantics": "modern"}, {"optimization_level": "0"},
+    for change in ({"target": "fabric"}, {"semantics": "strict"}, {"optimization_level": "0"},
                    {"delivery_profile": "local"}):
         with pytest.raises(ValueError, match="settings changed"):
             batch.batch_convert([source], output, resume=True, **{**options, **change})

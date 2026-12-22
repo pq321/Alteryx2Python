@@ -194,17 +194,20 @@ def _compile_one(
                     optimization_level=level,
                     delivery_profile=delivery_profile,
                     semantics=semantics, target=target,
+                    editable=semantics == "modern" and level == 2,
                 )
                 target_dir = destination / f"o{level}" if len(levels) > 1 else destination
                 stage = "emit"
                 written = write_package(artifact, target_dir)
+                if manual := artifact.manifest.get("manual_steps"):
+                    entry["manual_steps"] = manual
                 entry["packages"][f"o{level}"] = {
                     "path": str(target_dir),
                     "entrypoint": str(target_dir / "cli.py"),
                     "files": len(written),
                     "outputs": list(artifact.config_spec.outputs.keys()),
                 }
-        entry["status"] = "converted"
+        entry["status"] = "needs_edit" if entry.get("manual_steps") else "converted"
     except Exception as error:
         blocker = compiler_blocker(error, stage, workflow=workflow)
         recovered = []
@@ -280,7 +283,7 @@ def batch_convert(
     output_dir: Path,
     *,
     optimization_level: str = "2",
-    semantics: str = "strict",
+    semantics: str = "modern",
     target: str | None = None,
     delivery_profile: str | None = None,
     macro_roots: tuple[Path, ...] = (),
@@ -348,11 +351,14 @@ def batch_convert(
         skipped_assets = [row for row in rows if row["status"] == "skipped_asset"]
         results = [row for row in rows if row["status"] != "skipped_asset"]
         converted = sum(row["status"] == "converted" for row in results)
-        blocked = len(results) - converted
+        needs_edit = sum(row["status"] == "needs_edit" for row in results)
+        blocked = len(results) - converted - needs_edit
+        if status == "completed" and (blocked or needs_edit):
+            status = "completed_with_blockers" if blocked else "completed_with_edits"
         return {
             "command": "batch-convert",
             "target": target, "template_version": PACKAGE_TEMPLATE_VERSION,
-            "status": "completed_with_blockers" if status == "completed" and blocked else status,
+            "status": status,
             "output_dir": str(output_dir),
             "semantics": semantics,
             "optimization_levels": list(levels),
@@ -363,6 +369,7 @@ def batch_convert(
                 "total_sources": total,
                 "total": len(results),
                 "converted": converted,
+                "needs_edit": needs_edit,
                 "blocked": blocked,
                 "skipped_assets": len(skipped_assets),
                 "embedded_macro_links": sum(len(item.get("embedded_macros", ())) for item in results),
@@ -555,7 +562,8 @@ def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
         "# Batch conversion report",
         "",
         f"- Sources completed: **{summary['completed_sources']} / {summary['total_sources']}** ({report['status']})",
-        f"- Converted: **{summary['converted']} / {summary['total']}** (blocked: {summary['blocked']})",
+        f"- Converted: **{summary['converted']} / {summary['total']}** "
+        f"(needs edit: {summary['needs_edit']}, blocked: {summary['blocked']})",
         f"- Semantics: `{report['semantics']}` | Optimization levels: `{report['optimization_levels']}` | Native Designer parity: `{report['native_equivalence']}`",
         f"- Embedded macro references folded into workflow packages: {summary['embedded_macro_links']}",
         f"- Nested data archives skipped: {summary['skipped_assets']}",
@@ -574,8 +582,10 @@ def _write_markdown_report(path: Path, report: dict[str, Any]) -> None:
         macros = len(item.get("embedded_macros", ()))
         stage = category = location = ""
         additional = 0
-        if item["status"] == "converted":
+        if item["status"] in {"converted", "needs_edit"}:
             detail = ", ".join(f"`{lvl}`: `{info['path']}`" for lvl, info in item["packages"].items())
+            if item.get("manual_steps"):
+                detail += " — edit manual_steps.py (" + ", ".join(s["function"] for s in item["manual_steps"]) + ")"
         else:
             err = item.get("error", {})
             detail = f"{err.get('type', 'Error')}: {err.get('message', '')}"

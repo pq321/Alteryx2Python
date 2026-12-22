@@ -146,11 +146,14 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
                         f'{saved_columns!r}, native_names={native_names!r}, '
                         f'order_changed={config.get("order_changed", False)!r}).reset_index(drop=True)']
     if kind == 'Union':
-        from alteryx2python.tools.union import _ordered_input_anchors, _expected_output_columns, rename_union_fields, stack_union_rows
+        from alteryx2python.tools.union import (
+            _align_manual, _ordered_input_anchors, _expected_output_columns, connection_order, rename_union_fields, stack_union_rows,
+        )
         ordered = _ordered_input_anchors(arguments, config)
         if not ordered:
             raise UnsupportedLowering('Union needs input data')
-        frames = '[' + ', '.join(arguments[name] for name in ordered) + ']'
+        anchors = connection_order(arguments)
+        frames = '[' + ', '.join(arguments[name] for name in anchors) + ']'
         lines = [f'frames = {frames}']
         mode = str(config.get('mode', 'ByName')).lower()
         if mode == 'byname':
@@ -160,14 +163,22 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
             rename = compiler.linker.function(rename_union_fields)
             lines += [f'columns = {expected!r}' if expected else 'columns = list(frames[0].columns)',
                       f'frames = [{rename}(frame, columns[:len(frame.columns)]) for frame in frames]']
+        elif mode in {"manual", "manualdelayed"}:
+            manual = compiler.linker.function(_align_manual)
+            options = {key: config.get(key, {}) for key in ("manual_inputs", "input_connection_names")}
+            lines.append(f"columns, frames = {manual}({ordered!r}, dict(zip({anchors!r}, frames)), {options!r})")
         else:
             raise UnsupportedLowering(f'Unsupported Union mode: {mode}')
+        if mode in {"byname", "bypos"} and ordered != anchors:
+            indices = {name: index for index, name in enumerate(anchors)}
+            lines.append(f"frames = [frames[i] for i in {[indices[name] for name in ordered]!r}]")
         stack = compiler.linker.function(stack_union_rows)
         return lines + [f'return {stack}(frames, columns)']
     if kind == 'Join':
         from alteryx2python.tools.join import join_frames, join_keys, join_records
         left, right = arguments['Left'], arguments['Right']
         by_position = config.get('join_by_record_pos', False)
+        amp = bool(compiler.amp_engine)
         left_keys = [] if by_position else join_keys(config, 'Left')
         right_keys = [] if by_position else join_keys(config, 'Right')
         if not by_position and (not left_keys or len(left_keys) != len(right_keys)):
@@ -177,7 +188,7 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         returns = 'return ' + ', '.join(result[anchor] for anchor in (join_anchors or result))
         if join_selection is None and (names := _fixed_join_projection(fields, explicit_renames)) is not None:
             join = compiler.linker.function(join_records)
-            lines = [f'joined_out, left_out, right_out = {join}({left}, {right}, {left_keys!r}, {right_keys!r}, {by_position!r})']
+            lines = [f'joined_out, left_out, right_out = {join}({left}, {right}, {left_keys!r}, {right_keys!r}, {by_position!r}, amp={amp!r})']
             if fields:
                 project = compiler.linker.function(project_join_columns)
                 lines += [f'columns = {pformat(names, width=82, sort_dicts=False)}',
@@ -215,7 +226,7 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
             lines.append(f'selections = {fields_expr}')
         function = compiler.linker.function(join_frames)
         lines.append(f'joined_out, left_out, right_out = {function}({left}, {right}, {left_keys!r}, {right_keys!r}, '
-                     f'selections, {config.get("order_changed", True)!r}, {by_position!r})')
+                     f'selections, {config.get("order_changed", True)!r}, {by_position!r}, amp={amp!r})')
         return lines + [returns]
     if kind == 'AppendFields':
         from alteryx2python.tools.appendfields import append_rows

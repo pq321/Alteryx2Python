@@ -315,7 +315,7 @@ def _target_workbook_files(artifact, audit_log, render_names, by_name):
     return files
 
 
-def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, package_target):
+def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, package_target, semantics):
     trial = destination / f"o{level}"
     package_dir = trial / "package"
     outputs = trial / "outputs"
@@ -324,6 +324,7 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     log_event_ids = manifest.get("log_event_ids") or ()
     artifact = ModularPackageGenerator().generate(
         workflow, optimization_level=level, portable_staged_inputs=True, input_bindings=patterns, target=package_target,
+        semantics=semantics,
         log_event_ids=log_event_ids, delivery_profile=XLSX_PROFILE if manifest.get("render_folders") else None,
     )
     files = _outputs_for_sinks(artifact, manifest)
@@ -350,7 +351,7 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     audit_log = trial / "render-audit.jsonl"
     log_args = ["--workflow-log", str(workflow_log)] if log_event_ids else []
     optional = {node for node, spec in manifest.get("sink_specs", {}).items() if spec.get("omit_when_empty")}
-    if workbook_folders(manifest) or optional:
+    if workbook_folders(manifest) or optional or semantics == "modern":
         log_args.extend(["--audit-log", str(audit_log), "--log-level", "INFO"])
     process = _run_package_subprocess(
         package_dir, config_path=config, input_dir=Path(manifest["source"]).parent,
@@ -381,13 +382,18 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
     files.update(render_files)
     absence = {}
     skipped = set()
-    if optional:
-        if audit_log.is_file():
-            for line in audit_log.read_text(encoding="utf-8").splitlines():
+    widths = {}
+    if audit_log.is_file():
+        with audit_log.open(encoding="utf-8") as events:
+            for line in events:
                 event = json.loads(line)
-                if (event.get("kind") == "output" and not event.get("scope") and event.get("rows") == 0
-                        and event.get("skipped") == 1 and event.get("matched") == 0):
+                if event.get("kind") != "output" or event.get("scope"):
+                    continue
+                if event.get("rows") == 0 and event.get("skipped") == 1 and event.get("matched") == 0:
                     skipped.add(event["step"])
+                if semantics == "modern" and event.get("artifact_path") and event.get("string_widths"):
+                    widths[str(Path(event["artifact_path"]).resolve())] = event["string_widths"]
+    if optional:
         for node in runtime.get("empty_outputs", {}):
             key = artifact.config_spec.output_key_by_node.get(node)
             name = files.get(node)
@@ -405,18 +411,19 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
         "files": files,
         "zero_row_skips": sorted(node for node in optional if artifact.config_spec.output_key_by_node.get(node) in skipped),
         "unexpected_files": sorted(unexpected),
+        "string_widths": widths,
         **({"workflow_log": str(workflow_log)} if workflow_log.is_file() else {}),
     }
 
 
-def _run_logged_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, verbose, package_target):
+def _run_logged_target(workflow, destination, manifest, runtime, *, level, as_of, timeout, verbose, package_target, semantics):
     started = perf_counter()
-    _vprint(verbose, f"Compiling and running -O{level}"
+    _vprint(verbose, f"[2/4] Compiling and running -O{level}"
                      f" standalone package (timeout={timeout}s)...")
     try:
         target = _run_target(
             workflow, destination, manifest, runtime, level=level, as_of=as_of, timeout=timeout,
-            package_target=package_target,
+            package_target=package_target, semantics=semantics,
         )
     except (ValueError, RuntimeError, OSError, KeyError, ExpressionError, subprocess.TimeoutExpired) as error:
         _vprint(verbose, f"  -O{level} failed after {perf_counter() - started:.1f}s: {type(error).__name__}: {error}")
@@ -470,11 +477,21 @@ def _sink_pairs(manifest, sink_hashes, targets, rendered):
             yield node, name, node, "multi_file_name" if node in manifest.get("multi_file_folders", {}) else "render_filename"
 
 
-def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False, package_target="local"):
+def business_pass(report):
+    """Accept comparable final files only after a complete successful run."""
+    return (report.get("status") in {"match", "coarse_match"}
+            and report.get("native_status") == "success" and not report.get("comparison_scope")
+            and not report.get("unverified_native_sinks")
+            and report.get("targets", {}).get("o2", {}).get("status") == "success"
+            and not any(t.get("unexpected_files") for t in report["targets"].values()))
+
+
+def verify_target_delivery(case, destination, *, manifest=None, timeout=600, verbose=False, package_target="local",
+                           semantics="modern"):
     """Compare the standalone target with attested native final sinks."""
     started = perf_counter()
     native = case / "native"
-    _vprint(verbose, f"Validating case manifest and Designer outputs in {case}")
+    _vprint(verbose, f"[1/4] Validating case manifest and Designer outputs in {case}")
     manifest = verify_manifest(native) if manifest is None else manifest
     evidence, sink_hashes, sink_content_hashes, rendered = _load_native_sinks(case, manifest, verbose=verbose)
     native_status = evidence.get("status", "incomplete")
@@ -493,6 +510,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
     destination.mkdir(parents=True)
     report = {
         "verification": "designer-target",
+        "semantics": semantics,
         "status": "incomplete",
         "native_status": native_status,
         "report": str(destination / "acceptance.json"),
@@ -552,13 +570,14 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         report["targets"] = {"o2": _run_logged_target(
             workflow, destination, manifest if app_failed or partial or empty else comparison_manifest, runtime,
             level=2, as_of=report["as_of"], timeout=timeout, verbose=verbose, package_target=package_target,
+            semantics=semantics,
         )}
-        _vprint(verbose, "Comparing target outputs against Designer outputs...")
+        _vprint(verbose, "[3/4] Comparing target outputs against Designer outputs...")
         from alteryx2python.comparison.fast_xlsx import describe_file_difference
 
         native_digest_cache: dict[Path, str] = {}
         comparisons: dict[tuple[Path, Path], dict] = {}
-        diffs: dict[tuple[Path, str], dict] = {}
+        diffs = {}
         blob_folders = comparison_manifest["blob_output_folders"]
         blob_nodes = {node.node_id for node in workflow.nodes if node.tool_type == "BlobOutput"}
         for node, filename, reference, name_key in _sink_pairs(
@@ -655,13 +674,16 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
                                 matched = native_sha256 == cache_key
                         status = "match" if matched else "mismatch"
                         if status == "mismatch":
-                            diff_key = (native_path, cache_key)
+                            widths = target.get("string_widths", {}).get(str(path.resolve()), {})
+                            diff_key = (native_path, cache_key, tuple(sorted(widths.items())))
                             diff_info = diffs.get(diff_key)
                             if diff_info is None:
                                 diff_t0 = perf_counter()
                                 diff_info = (
                                     {"kind": "binary", "primary_reason": "binary content differs"}
-                                    if is_blob and not is_office else describe_file_difference(native_path, path)
+                                    if is_blob and not is_office else describe_file_difference(
+                                        native_path, path, legacy_widths=widths,
+                                    )
                                 )
                                 diffs[diff_key] = diff_info
                                 is_coarse = diff_info.get("coarse_match_eligible") is True
@@ -719,10 +741,11 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         elif (not gaps and not partial and statuses and statuses <= {"match", "coarse_match"}
               and (report["targets"]["o2"]["status"] == "success" or app_failed)):
             report["status"] = "coarse_match" if "coarse_match" in statuses else "match"
+    report["business_pass"] = business_pass(report)
     write_json(destination / "acceptance.json", report)
     verify_manifest(native)
     _load_native_sinks(case, manifest, verbose=verbose)
-    _vprint(verbose, f"Done in {perf_counter() - started:.1f}s -> status={report['status']} ({destination / 'acceptance.json'})")
+    _vprint(verbose, f"[4/4] Saved {report['status']} in {perf_counter() - started:.1f}s ({destination / 'acceptance.json'})")
     return report
 
 

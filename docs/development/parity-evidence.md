@@ -15,6 +15,12 @@ Provenance includes source/instrumented/runtime/engine/output hashes where avail
 Official inventory remains independent of catalog and registry; missing IDs stay visible.
 
 ## 4. Validation and error matrix
+
+For final-file delivery, `business_pass` requires successful native and Python runs, complete capture and no unexpected outputs. Both `match` and `coarse_match` qualify. Retain the raw status for diagnosis and exact coverage accounting. Modern comparison can recognize text preserved past the declared width using the output audit schema, a unique header and an exact prefix at the width boundary. Missing data, changed multiplicities and unexplained values remain differences.
+
+Synthetic configuration replay applies the same distinction per branch. A pass covers the projected settings and engine in that example. Only exact, reproducible matches count toward exact configuration evidence. Company workflow data and unobserved paths remain unverified.
+
+The following checkpoint rules apply to detailed diagnostics.
 Default behavioral acceptance: both fail regardless of exception class/text, or both succeed with equal per-node data. Known node outcomes must agree; successful upstream checkpoints remain checked after later failure. Numeric values may match across int/float/decimal representations; strings remain distinct, null/empty and row/column order are preserved.
 Presentation Step 3 additionally aligns fields by name and accepts checkpoint row permutations with identical records and duplicate counts. Sort outputs and inputs to order-sensitive tools retain ordered comparison. The table views retain original positions and report ordering differences independently of the verdict. File artifact comparison retains its own format-specific rules.
 An ordered checkpoint whose aligned data matches still fails the order check. Report it as a row order mismatch and show aligned rows and both original positions so a move is not rendered as a changed value.

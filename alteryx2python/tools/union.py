@@ -24,13 +24,15 @@ def union_tool(
 
     ordered_anchors = _ordered_input_anchors(inputs, config)
     ordered_frames = [inputs[anchor] for anchor in ordered_anchors]
+    # OutputOrder controls record blocks. Field layout follows the input connections.
+    schema_frames = [inputs[anchor] for anchor in connection_order(inputs)]
     if mode.lower() == "byname":
         output_mode, error_mode = byname_union_options(config)
         check_byname_fields(ordered_frames, error_mode, context.record_warning)
-        columns = _byname_output_columns(ordered_frames, output_mode)
+        columns = _byname_output_columns(schema_frames, output_mode)
         frames = ordered_frames
     elif mode.lower() == "bypos":
-        columns = _bypos_output_columns(ordered_frames, config)
+        columns = _bypos_output_columns(schema_frames, config)
         frames = [rename_union_fields(frame, columns[:len(frame.columns)]) for frame in ordered_frames]
     elif mode.lower() in {"manual", "manualdelayed"}:
         columns, frames = _align_manual(ordered_anchors, inputs, config)
@@ -294,17 +296,21 @@ def _field_names(fields: Any) -> list[str]:
     return [str(field["name"]) for field in fields if isinstance(field, dict) and "name" in field]
 
 
+def connection_order(inputs):
+    """Sort numbered connections naturally, independently of the requested row order."""
+    from alteryx2python.tools.crew_macros import ordered_anchors
+
+    return ordered_anchors(inputs)
+
+
 def _ordered_input_anchors(inputs: dict[str, pd.DataFrame], config: dict[str, Any]) -> list[str]:
     input_connection_names = config.get("input_connection_names")
     output_order = [str(name) for name in config.get("output_order", []) if name]
     if not isinstance(input_connection_names, dict) or not output_order:
-        return sorted(inputs)
+        return connection_order(inputs)
 
     order_index = {name: index for index, name in enumerate(output_order)}
     return sorted(
-        inputs,
-        key=lambda anchor: (
-            order_index.get(str(input_connection_names.get(anchor, "")), len(order_index)),
-            anchor,
-        ),
+        connection_order(inputs),
+        key=lambda anchor: order_index.get(str(input_connection_names.get(anchor, "")), len(order_index)),
     )

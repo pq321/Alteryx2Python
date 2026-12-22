@@ -709,7 +709,8 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
                     lines.append(f"{field} = {stringify}({field}).mask({field}.isna())")
                 convert = emitter.linker.function(convert_formula_field)
                 lines.append(
-                    f"{convert}({frame}, {target_col!r}, {f_type!r}, {f_entry.get('size')!r}, semantics={emitter.semantics!r})"
+                    f"{convert}({frame}, {target_col!r}, {f_type!r}, {f_entry.get('size')!r}, "
+                    f"semantics={emitter.semantics!r}, preserve_string={not emitter.amp_engine!r})"
                 )
                 k_tag = _declared_field_kind(f_type)
             out_kinds[target_col] = k_tag
@@ -773,47 +774,7 @@ def _lower_relational(emitter, node, cfg, arg_names, outputs, param_names, bindi
     kind = node.tool_type
     imps: set[str] = set()
     params_used: set[str] = set()
-    if kind == "Union":
-        from alteryx2python.generator.native_relational import lower_union_by_name
-        from alteryx2python.tools.union import (
-            _align_manual,
-            _expected_output_columns,
-            _ordered_input_anchors,
-            rename_union_fields,
-            stack_union_rows,
-        )
-
-        ordered = _ordered_input_anchors(arg_names, cfg)
-        if not ordered:
-            raise UnsupportedLowering("Union needs input data")
-        frames_expr = "[" + ", ".join(arg_names[a] for a in ordered) + "]"
-        mode = str(cfg.get("mode", "ByName")).lower()
-        lines = [f"frames = {frames_expr}"]
-        if mode == "byname":
-            lines.extend(lower_union_by_name(emitter, cfg))
-        elif mode == "bypos":
-            expected = _expected_output_columns(cfg.get("expected_output_schema"))
-            h_rename = emitter.linker.function(rename_union_fields)
-            lines.extend(
-                [
-                    f"columns = {expected!r}" if expected else "columns = list(frames[0].columns)",
-                    f"frames = [{h_rename}(f, columns[:len(f.columns)]) for f in frames]",
-                ]
-            )
-        elif mode in {"manual", "manualdelayed"}:
-            h_manual = emitter.linker.function(_align_manual)
-            manual_cfg = {key: cfg.get(key, {}) for key in ("manual_inputs", "input_connection_names")}
-            lines.append(
-                f"columns, frames = {h_manual}({ordered!r}, dict(zip({ordered!r}, frames)), {manual_cfg!r})"
-            )
-        else:
-            raise UnsupportedLowering(f"Unsupported Union mode: {mode}")
-
-        h_stack = emitter.linker.function(stack_union_rows)
-        lines.append(f"return {h_stack}(frames, columns)")
-        return lines, imps, params_used, [], False, {}
-
-    if kind in {"FindReplace", "JoinMultiple"}:
+    if kind in {"Union", "FindReplace", "JoinMultiple"}:
         from alteryx2python.generator.native_relational import lower_relational
 
         lines = lower_relational(emitter, kind, cfg, arg_names)

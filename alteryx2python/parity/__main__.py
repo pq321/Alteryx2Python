@@ -131,6 +131,17 @@ def main(argv: list[str] | None = None) -> int:
     native.add_argument("--designer-pid", type=int)
     native.add_argument("--native-runs", type=Path)
     outputs.add_argument("--timeout", type=int, default=90)
+    configs = commands.add_parser("check-configs", help="Replay observed configuration shapes on synthetic data")
+    configs.add_argument("--profile", type=Path, required=True, help="Aggregate ZIP or configuration-patterns.json")
+    configs.add_argument("--work-dir", type=Path, required=True)
+    configs.add_argument("--designer-pid", type=int, help="Run new synthetic workflows in this Designer session")
+    configs.add_argument("--native-runs", type=Path, action="append", default=[],
+                         help="Reuse unchanged workflows from a trusted local capture (repeatable)")
+    configs.add_argument("--limit", type=int, help="Top reproducible patterns by distinct workflow count")
+    configs.add_argument("--observed-context", action="store_true",
+                         help="Require a reproducible local topology from topology-patterns.json")
+    configs.add_argument("--batch-size", type=int, default=48)
+    configs.add_argument("--timeout", type=int, default=120)
     check_tool = commands.add_parser("check-tool", help="Check explicit configuration fixtures with strict compilation")
     check_tool.add_argument("tool")
     check_tool.add_argument("--cases", type=Path)
@@ -150,6 +161,10 @@ def main(argv: list[str] | None = None) -> int:
     update_ledger.add_argument("--receipts", nargs="+", type=Path, default=[Path("reports")])
     args = parser.parse_args(argv)
     try:
+        if args.command == "check-configs":
+            from .config_replay import check_configs
+
+            return check_configs(args)
         if args.command == "check-outputs":
             from .output_matrix import check_outputs
 

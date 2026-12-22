@@ -66,8 +66,8 @@ def _selected_output(joined, select_fields, left_columns, right_columns, order_c
     return output
 
 
-def join_records(left, right, left_keys, right_keys, by_position):
-    """Return matched and unmatched records in workflow order, before column selection."""
+def join_records(left, right, left_keys, right_keys, by_position, *, amp=False):
+    """Return matched and unmatched records before column selection."""
     if not by_position and (not left_keys or len(left_keys) != len(right_keys)):
         raise ValueError("Join requires equally many Left and Right fields")
     ensure_fields_exist(left, left_keys)
@@ -87,7 +87,9 @@ def join_records(left, right, left_keys, right_keys, by_position):
                     (normalize_join_key(value) for value in values), index=frame.index, dtype=object
                 )
         merged = left_indexed.dropna(subset=keys).merge(right_indexed.dropna(subset=keys), on=keys)
-        order = [*keys, "__right_index", "__left_index"]
+        # AMP traverses duplicate pairs left-first. Its group order remains engine dependent.
+        ties = ["__left_index", "__right_index"] if amp else ["__right_index", "__left_index"]
+        order = [*keys, *ties]
         merged = sort_binary_frame(merged, order, [True] * len(order))
     left_matched = set(merged["__left_index"].tolist())
     right_matched = set(merged["__right_index"].tolist())
@@ -103,13 +105,18 @@ def join_records(left, right, left_keys, right_keys, by_position):
     ]
     if schema:
         joined.attrs["alteryx_schema"] = schema
-    return (joined,
-            left.iloc[[idx for idx in range(len(left)) if idx not in left_matched]].reset_index(drop=True),
-            right.iloc[[idx for idx in range(len(right)) if idx not in right_matched]].reset_index(drop=True))
+    def unmatched(original, indexed, matched, index_name):
+        remaining = indexed.loc[~indexed[index_name].isin(matched)]
+        if not by_position and not amp and len(remaining) > 1:
+            remaining = sort_binary_frame(remaining, keys, [True] * len(keys))
+        return original.iloc[remaining[index_name].tolist()].reset_index(drop=True)
+
+    return (joined, unmatched(left, left_indexed, left_matched, "__left_index"),
+            unmatched(right, right_indexed, right_matched, "__right_index"))
 
 
-def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_position):
-    joined, left_only, right_only = join_records(left, right, left_keys, right_keys, by_position)
+def join_frames(left, right, left_keys, right_keys, fields, order_changed, by_position, *, amp=False):
+    joined, left_only, right_only = join_records(left, right, left_keys, right_keys, by_position, amp=amp)
     if fields:
         joined = _selected_output(joined, fields, left.columns, right.columns, order_changed)
     return joined.reset_index(drop=True), left_only, right_only
@@ -134,7 +141,8 @@ def join_tool(
                     if field.get("rename") != field["source"].split("_", 1)[-1]]
         fields = resolve_join_output_names(left.columns, right.columns, fields, explicit)
     outputs = dict(zip(("Join", "Left", "Right"), join_frames(
-        left, right, left_keys, right_keys, fields, config.get("order_changed", True), by_position
+        left, right, left_keys, right_keys, fields, config.get("order_changed", True), by_position,
+        amp=bool((context.runtime_config or {}).get("_amp_engine"))
     )))
     context.record_node(
         node_id=str(config.get("node_id", "unknown")),

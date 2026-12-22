@@ -330,21 +330,20 @@ def _assert_union_contract(
 ) -> list[ContractAssertion]:
     if not inputs or "Output" not in outputs:
         return []
-    from alteryx2python.tools.union import _align_manual, _byname_output_columns, _ordered_input_anchors
+    from alteryx2python.tools.union import _align_manual, _byname_output_columns, _ordered_input_anchors, connection_order
 
-    ordered_anchors = _ordered_input_anchors(inputs, config)
-    ordered_frames = [inputs[anchor] for anchor in ordered_anchors]
+    schema_frames = [inputs[anchor] for anchor in connection_order(inputs)]
     mode = str(config.get("mode", "ByName")).lower()
     if mode == "bypos":
-        expected_columns = _expected_output_columns(config.get("expected_output_schema")) or list(ordered_frames[0].columns)
+        expected_columns = _expected_output_columns(config.get("expected_output_schema")) or list(schema_frames[0].columns)
         message = "Union ByPos output columns must match the first input columns"
     elif mode in {"manual", "manualdelayed"}:
-        expected_columns, _ = _align_manual(ordered_anchors, inputs, config)
+        expected_columns, _ = _align_manual(_ordered_input_anchors(inputs, config), inputs, config)
         message = "Union output columns must follow the manual column mapping"
     else:
-        expected_columns = _byname_output_columns(ordered_frames, config.get("by_name_output_mode", "All"))
+        expected_columns = _byname_output_columns(schema_frames, config.get("by_name_output_mode", "All"))
         message = "Union output columns must follow the configured by-name output mode"
-    expected_row_count = sum(len(frame.index) for frame in ordered_frames)
+    expected_row_count = sum(len(frame.index) for frame in schema_frames)
     output = outputs["Output"]
     return [
         _assertion(

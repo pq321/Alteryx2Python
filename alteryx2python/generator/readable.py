@@ -521,16 +521,16 @@ class ReadablePythonGenerator:
                         computed.add(raw_name)
                     values = raw_name
                 if field.get('type'):
-                    from alteryx2python.generator.native_fields import (
-                        coerce,
-                        declaration,
-                    )
                     values = f'pd.Series({values}, index=output.index, dtype=object)'
                 lines.append(f'output[{field["field"]!r}] = {values}')
                 if field.get('type'):
-                    series = f'output[{field["field"]!r}]'
-                    lines.append(f'{series} = {coerce(self, series, field["type"], field.get("size"))}')
-                    lines.append(declaration(self, 'output', field['field'], field['type'], field.get('size')))
+                    from alteryx2python.tools.formula import convert_formula_field
+
+                    convert = self.linker.function(convert_formula_field)
+                    lines.append(
+                        f"{convert}(output, {field['field']!r}, {field['type']!r}, {field.get('size')!r}, "
+                        f"semantics={self.semantics!r}, preserve_string={not self.amp_engine!r})"
+                    )
             return lines + ['return output']
         if kind == 'Filter':
             if config.get('unsupported_operator'):
@@ -817,7 +817,8 @@ class ReadablePythonGenerator:
         has_email = any(node.tool_type in {'Email', 'MacroBatchEffect'} for node in workflow.nodes)
         from alteryx2python.runtime.executor import workflow_uses_amp
 
-        sort_summary_groups = not workflow_uses_amp(prepared.source_xml)
+        self.amp_engine = workflow_uses_amp(prepared.source_xml)
+        sort_summary_groups = not self.amp_engine
         for node in workflow.nodes:
             if node.node_id in dynamic_containers:
                 node.normalized_config['disabled'] = False

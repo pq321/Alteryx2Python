@@ -40,7 +40,23 @@ from alteryx2python.generator.pipeline_emitter import SCOPE_SOURCE, _SubgraphEmi
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import WorkflowIR
 
-PACKAGE_TEMPLATE_VERSION = "native-package/4.0.0"
+PACKAGE_TEMPLATE_VERSION = "native-package/4.1.0"
+
+
+def _isolate_untranslated_expressions(workflow, bound):
+    """Keep an untranslatable expression out of adjacent Formula/Select optimizations."""
+    from alteryx2python.expressions.errors import UnsupportedExpressionError
+    from alteryx2python.expressions.parser import parse_expression
+    from alteryx2python.ir.canonical import _expressions
+
+    for node in workflow.nodes:
+        try:
+            for path, text in _expressions(node.tool_type, node.normalized_config):
+                if (node.node_id, path) not in bound:
+                    parse_expression(text)
+        except UnsupportedExpressionError as exc:
+            node.metadata = {**node.metadata, "manual_tool": node.tool_type, "manual_reason": str(exc)}
+            node.tool_type = "ManualTransform"
 
 
 def _clear_secret_defaults(workflow: WorkflowIR) -> None:
@@ -159,6 +175,7 @@ class ModularPackageGenerator:
         semantics: str = "strict",
         target: str = "local",
         setup_notes: tuple[str, ...] = (),
+        editable: bool = False,
     ) -> PackageArtifact:
         log_event_ids = tuple(log_event_ids)
         original = deepcopy(workflow)
@@ -211,6 +228,8 @@ class ModularPackageGenerator:
         if input_bindings:
             bind_target_inputs(prepared, input_bindings)
 
+        if editable:
+            _isolate_untranslated_expressions(prepared, param_exprs)
         opt = optimize_workflow_ir(
             prepared,
             parameters=param_specs,
@@ -227,6 +246,7 @@ class ModularPackageGenerator:
             runtime_facts=runtime_facts,
             debug_trace=optimization_level == 0,
             setup_notes=setup_notes,
+            editable=editable,
             target=target,
             semantics=semantics,
         )
@@ -243,6 +263,7 @@ class ModularPackageGenerator:
         semantics: str = "strict",
         target: str = "local",
         setup_notes: tuple[str, ...] = (),
+        editable: bool = False,
     ) -> PackageArtifact:
         config_spec = extract_config(
             opt, original_workflow=original, delivery_profile=delivery_profile, log_event_ids=log_event_ids
@@ -276,6 +297,7 @@ class ModularPackageGenerator:
             target=target,
             semantics=semantics,
             macro_configs=macro_configs,
+            editable=editable,
         )
         formats = {entry.get("format", "") for entry in config_spec.outputs.values()}
         emitter.needs_render_html = "render_html" in formats
@@ -372,6 +394,11 @@ class ModularPackageGenerator:
 
         files.update(macro_files)
         files.update(config_spec.reference_files)
+        if emitter.manual_steps:
+            files["manual_steps.py"] = emitter.manual_source()
+            setup_notes = (*setup_notes, "Complete the marked functions in manual_steps.py before running.",
+                           *(f"{item['function']} — {item['tool']} #{item['node_id']}: {item['reason']}"
+                             for item in emitter.manual_steps))
 
         # Safety gate: zero project imports or graph/expression interpreters in any generated .py file!
         forbidden_tokens = (
@@ -422,6 +449,7 @@ class ModularPackageGenerator:
             "cli_entrypoint": "cli.py",
             "config_file": "config.toml",
             "components": sorted(emitter.component_files),
+            "manual_steps": emitter.manual_steps,
             "maintenance_report": "reports/maintainability.json",
             "workflow_id": original.workflow_id,
             "source_sha256": original.source_hash,

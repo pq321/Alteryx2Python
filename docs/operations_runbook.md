@@ -148,6 +148,14 @@ python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
 
 `readable` writes to a new or empty directory. If you provide a populated parent folder such as Downloads, it creates a fresh workflow subfolder. An existing package with `manifest.json` is protected against overwrite.
 
+`convert` and `readable` default to one optimized package with modern field handling. The console counts output steps. A dynamic step can write zero or many files. Use `readable --json` for a machine-readable result.
+
+- **SUCCESS** means the package was written. Check paths, answers and credentials in the generated configuration before running.
+- **NEEDS EDIT** means the package was written with unfinished transformations. Complete the named functions in `manual_steps.py` using the input and output order in each function and the original settings in `workflow.ir.json`. An unfinished function raises an error when called. Export returns 0 for both written states. Automation can inspect `status` and `manual_steps`.
+- **FAILED** means generation could not complete. Missing required macros, unsupported sources or destinations and invalid workflows may still require changes before export.
+
+Modern handling keeps Unicode and long text, widens overflowing integers and uses Python-style numeric conversions. For example, a float of 12.7 cast to an integer becomes 12. Explicit operations such as `Left` still apply. Use `--semantics strict` on `convert`, `readable`, `batch-convert` or `compare` when investigating legacy rounding or field widths. Strict, trace and single-file exports require fully translatable operations.
+
 ### 3.2 Common Options for Direct Single-Workflow Conversion
 
 | Option | Values | When to Use |
@@ -155,7 +163,7 @@ python -m alteryx2python readable "C:\path\to\MyWorkflow.yxmd" `
 | `--format` | `auto` (default), `package`, `single-file` | Use `package` for separate calculation modules and configuration. The `single-file` form takes a Python file path. |
 | `--target` | `local` (default), `fabric`, `databricks`, `portable` | Select the adapters included in a package. |
 | `--optimization-level`, `-O` | `2` (default), `0` | `2` = optimized delivery package (fused stages, cleaner code). `0` = unoptimized node-traceable debug package preserving every tool boundary. |
-| `--semantics` | `strict` (default), `modern` | `strict` enforces Alteryx fixed string widths/ANSI behavior. `modern` preserves full Unicode width and logs warnings instead of truncating. |
+| `--semantics` | `modern` (default), `strict` | Keep full text by default. Strict mode applies legacy width and encoding rules. |
 | `--delivery-profile` | `xlsx-table-v1`, `html-draft-v1`, `html-smtp-v1` | Optional for Email. Drafts are the default. Select `html-smtp-v1` for live SMTP. A Render tool with no saved format may need an explicit format profile. |
 | `--log-event ID` | Repeatable (e.g. `--log-event 0`) | Migrates an Alteryx After Run command event (e.g. `AlteryxLogTest.bat`) to structured local JSONL logging instead of shell execution. |
 | `--answers FILE.json` | JSON file | Optionally supply default Analytic App answers (`.yxwz`) at compile time. |
@@ -235,7 +243,6 @@ python -m alteryx2python batch-convert `
   --output-dir "C:\path\to\batch_output_20261203" `
   --macro-root "C:\path\to\shared_macros" `
   --optimization-level 2 `
-  --semantics strict `
   --jobs 4 `
   --platform fabric `
   -v
@@ -249,7 +256,7 @@ python -m alteryx2python batch-convert `
 | `--output-dir PATH` | *(required)* | Fresh output directory (must be empty or non-existent). |
 | `--cache-dir PATH` | *(none)* | Reuse archive definitions and standalone UNC workflows from a persistent local cache shared with `scan-portfolio`. |
 | `--optimization-level`, `-O` | `2` | `0`, `2`, or `both` (emits `o0/` and `o2/` subfolders per workflow). |
-| `--semantics` | `strict` | `strict` (Alteryx parity) or `modern` (no width truncation, warn instead). |
+| `--semantics` | `modern` | Preserve full text or select `strict` for legacy field handling. |
 | `--delivery-profile` | *(none)* | `xlsx-table-v1`, `html-draft-v1`, or `html-smtp-v1` (applies to workflows using Render/Email). |
 | `--macro-root PATH` | *(auto-discovered)* | Repeatable extra directory to resolve shared `.yxmc` macros. Local `.yxmc` files are never emitted as top-level targets—they are automatically embedded into the calling workflow's Python package. |
 | `--jobs` / `--workers` | `4` | Number of concurrent source conversions. Each archive is extracted and converted in its own local work directory. |
@@ -258,6 +265,8 @@ python -m alteryx2python batch-convert `
 | `-v`, `--verbose` | off | Prints one progress line per completed source to stderr. |
 
 ### 4.4 Output Layout & Reports
+
+Batch reports count `converted`, `needs_edit` and blocked workflows separately. A package marked `needs_edit` includes the functions you need to finish locally. A batch with only successful exports and editable packages reports `completed_with_edits` when at least one edit is required.
 
 `checkpoint.jsonl` records each completed source immediately, including its workflow results and skipped archive assets. `batch-report.md` and `batch-report.json` refresh every 10 completed sources, on Ctrl+C, and at the end. After reconnecting to a share, rerun with `--resume` and the same `--output-dir` to keep completed packages and continue. If the output directory already contains a platform deployment and more sources are converted, the resumed run writes an updated deployment to a numbered directory.
 
@@ -418,6 +427,49 @@ The ledger links declared settings. A registered parser, successful compilation 
 
 Read the three ratios separately. A configuration pattern needs evidence in every observed context. Node coverage weights those contexts by occurrence. Workflow coverage counts workflows whose saved nodes all have evidence. These ratios describe historical examples. Runtime conditions such as empty branches, existing worksheets, file locks, dynamically supplied values and complete workflow equivalence still require targeted runs.
 
+### 5.6 Replay observed settings and repair conversion differences
+
+**Phase 4 — generate synthetic workflows on the development machine.** Use an approved aggregate ZIP containing a single `configuration-patterns.json`, or pass that JSON file directly. The optional context pass also reads `topology-patterns.json` from the archive or the same directory. Keep source workflows, company spreadsheets and credentials on the company machine.
+
+```powershell
+$profileFile = "D:\Approved\aggregate.zip"
+$root = Join-Path "reports" ("config-replay-" + (Get-Date -Format yyyyMMdd-HHmmss))
+python -m alteryx2python.parity check-configs --profile $profileFile --work-dir "$root\preview" --limit 20
+Get-Process AlteryxGui | Select-Object Id, MainWindowTitle
+```
+
+The preview prepares examples only. Review `probe.yxmd` and `cases.json` under each batch. The command ranks patterns by distinct workflow count, breaks ties by node count and generates examples from fixed recipes. It checks the projected settings and engine against the scanned pattern ID. A projected match can represent many different literals and field names. Unknown keys and settings without recipes stay in the backlog.
+
+**Run Designer** in a dedicated, open session. Replace the example PID with the ID displayed above. Leave that desktop available to Designer automation. Omit `--limit` to process all reproducible patterns. The second command picks one observed local topology per eligible pattern, prioritizing workflow count. It checks the neighboring tools, anchors and supported container nesting against the exported topology ID. Neighbor settings and input rows are synthetic.
+
+```powershell
+$designerId = 12345
+python -m alteryx2python.parity check-configs --profile $profileFile --designer-pid $designerId --work-dir "$root\base"
+python -m alteryx2python.parity check-configs --profile $profileFile --observed-context --designer-pid $designerId --work-dir "$root\context"
+Get-Content "$root\context\summary.md"
+```
+
+**Phase 5 — fix and replay.** Start with `summary.md` and the full ranked `results.json`. Open the affected batch's `cases.json` for the target node and each output anchor, then `comparison\acceptance.json` for native and generated files. The comparison executes the standalone optimized Python package. Check the fixture, parser and generated transformations before changing a conversion rule. Retain the original captures and use a new output folder for every comparison.
+
+```powershell
+python -m alteryx2python.parity check-configs --profile $profileFile --native-runs "$root\base" --work-dir "$root\fixed"
+python -m alteryx2python.parity check-configs --profile $profileFile --observed-context --native-runs "$root\context" --work-dir "$root\fixed-context"
+python -m alteryx2python discover-configs --profile $profileFile --evidence-dir "$root\fixed" --evidence-dir "$root\fixed-context" --output-dir "$root\coverage"
+```
+
+Use trusted local captures. Keep the same profile, selection and batch size. `--native-runs` reuses matching workflows and staged inputs. Add `--designer-pid` to capture new or changed workflows. Generate fresh captures after parser changes because the saved case contains the parsed workflow. A failed batch can be isolated with a smaller `--batch-size` and a new Designer run.
+
+| Result | Interpretation |
+|---|---|
+| `prepared` | No native comparison was requested. |
+| `match` | Every observed output of this synthetic branch matched the native comparison. |
+| `coarse_match` | Business pass with explained differences. Exact coverage is tracked separately. |
+| `mismatch` | Inspect the differing output, schema or values. |
+| `incomplete` | A capture, build, execution or required output was missing or failed. |
+| `unknown_keys`, `no_fixture`, `no_context_fixture`, `deferred` | Unverified. Unknown settings, unavailable recipe, unsupported neighborhood or outside the selected limit. |
+
+Exit code 1 flags a mismatch, incomplete run or empty selection. Exit code 2 flags a command or profile error. A completed preview or a selection with only exact or tolerated passes returns 0. Check source scan errors separately. Reassessment with `--evidence-dir` verifies receipts and regenerates probes. Only exact branches with matching pattern and topology pairs contribute to exact coverage. A workflow containing one matching pattern can still have many unverified steps.
+
 ---
 
 ## 6. Scenario 4: Full 4-Step End-to-End Designer Parity Verification (`demo`)
@@ -493,11 +545,12 @@ If you only want Python, run `.\scripts\presentation.ps1 convert` after inspecti
 - Compiles and executes one `-O2` standalone Python package in an isolated subprocess (`python -I -X utf8`).
 - Compares logical workbook/CSV/YXDB content against Designer:
   - **`match`**: Exact logical equality.
-  - **`coarse_match`**: Identical logical data with only floating-point precision roundoff (`1e-6` abs / `1e-9` rel) and/or AMP unordered row-order differences (multiset-equal rows).
+  - **`coarse_match`** records tolerated differences such as reordered rows with unchanged duplicate counts, numeric roundoff, equivalent cell representations or text preserved past a declared field width.
   - **`mismatch`**: Real value, schema, or row-count differences (detailed per-sheet and per-column diagnostics in `comparison-summary.md`).
   - **`incomplete`**: Blocked before or during execution (exact `blocker_details` printed to terminal, `acceptance.json`, and `comparison-summary.md`).
 - Writes `acceptance.json` and `comparison-summary.md` under `case\compare\` by default. The comparison builds the package in `o2\package\` under that directory. Once built, the `-O2` path appears in `acceptance.json` at `targets.o2.package`. With `compare --archive`, `case\presentation-result.json` points to the timestamped comparison receipt.
 - A zero-file match requires a recorded zero input count from Designer and a corresponding Python skip. Check `empty_outputs` in `acceptance.json`. An absent file without this evidence remains unverified.
+- Steps 3 and 4 return 0 for `match` and `coarse_match` after complete, successful runs with all expected outputs accounted for. Check `business_pass` in `acceptance.json`. Partial captures, failed apps and unexpected files cannot pass even when the files compared individually match.
 - With `CancelOnError=False`, a terminal file write error allows independent writes to continue. Python still reports failure. A partial capture can show matches on individual files while the overall comparison remains incomplete or shows a mismatch. With cancellation enabled, AMP may have finished an independent write before another branch failed.
 - If no usable outputs were captured, open `comparison-summary.md` for details. After fixing the underlying issue, rerun Step 2 with `--archive` and repeat Step 3. Use `convert` for an unverified package when you only need the Python code.
 - Useful flags:
@@ -806,10 +859,9 @@ Upload the wheel to your Unity Catalog Volume (`PACKAGE_SEARCH_DIR`, default `/V
 - It means the workflow XML contains a tool configuration tag path (shown in parentheses) that has not yet been formally added to the versioned Designer contract JSON under `docs/coverage/schemas/`. You can proceed normally with Steps 2–4 or direct conversion.
 
 ### 3. Step 3 `compare` reports `coarse_match`
-- `coarse_match` means all logical data matches Alteryx Designer within strict tolerances:
-  - Floating-point precision roundoff (`1e-6` absolute or `1e-9` relative), and/or
-  - Row order differs on unordered AMP streams while the exact row multiset (including duplicate multiplicities) is identical.
-- Open `case\compare\comparison-summary.md` to review the exact sample cells and confirm business sign-off.
+- A complete comparison can pass with explained differences. Check `case\compare\comparison-summary.md` for examples.
+- Modern mode can accept a longer string in a uniquely named delimited or single-sheet Excel column when the Designer value is exactly the prefix at the declared width. An arbitrary shared prefix, missing record or changed amount still requires investigation.
+- If row position or legacy rounding matters for this report, inspect those differences before deployment. `--semantics strict` changes field conversions only. The comparison still records row-order differences.
 
 ### 4. `PermissionError` or `FileNotFoundError` when running `compare` or standalone Python
 - Generated packages faithfully preserve the workflow's own configured paths without silent fallbacks.

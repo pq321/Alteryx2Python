@@ -6,6 +6,8 @@
 
 ## Scenario: Template-Driven Step Auditing in Generated Phase 2 Packages
 
+Output events may include `string_widths`, a mapping of final text field names to declared widths. Modern comparison associates these declarations with the emitted artifact path. Keep cell values out of this mapping. Missing declarations disable width-based tolerance.
+
 ### 1. Scope / Trigger
 - Applies to all generated Phase 2 modular Python packages (`ModularPackageGenerator`, `package_templates.py`, `config_extractor.py`, `package_compiler.py`) and explicit Alteryx After-Run workflow logging migrations (`alteryx2python/workflow_logging.py`).
 

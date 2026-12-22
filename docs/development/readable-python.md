@@ -61,6 +61,8 @@ Links in `README.md` and `reports/maintainability.json` come from the final sour
 
 `-O0` retains trace hooks and individual calls for inspection. It can expose extra unused output anchors. Both modes omit isolated statically disabled branches. Dynamic guards and boundary connections stay explicit. The `strict` and `modern` choices govern field semantics independently of the layout.
 
+User-facing package exports default to modern `-O2`. This keeps complete strings and Unicode and retains explicit string operations. The modern numeric cast policy also applies. The generator API retains strict, fully translated defaults. Only editable exports may isolate unsupported intermediate operations in `manual_steps.py`. Mark these packages `needs_edit`, record functions and anchors in the manifest, and raise at the incomplete operation. Keep comparison runs fully translated.
+
 ### How workflow simplification works
 
 At `-O2`, both exports use `projection_plan.py`. Each pass propagates known schemas forward and required fields backward, taking the union at forks. A dynamic binding or unknown schema limits what can be removed on the affected path. The optimizer repeats while nodes or fields are being removed. It does not impose a fixed limit on chain length.
@@ -79,7 +81,7 @@ Use `manifest.json`'s `optimization_provenance` to follow a fused or removed nod
 ### 2. Signatures
 - `optimize_workflow_ir(workflow, *, parameters=None, parameter_bindings=None, parameter_expressions=None) -> OptimizationResult`
 - `extract_config(opt, *, original_workflow=None, delivery_profile=None, log_event_ids=()) -> ConfigSpec`
-- `ModularPackageGenerator().generate(workflow, *, answers=None, constants=None, parameter_mode="dynamic", delivery_profile=None, log_event_ids=(), input_bindings=None, optimization_level=2, semantics="strict", target="local", setup_notes=()) -> PackageArtifact`
+- `ModularPackageGenerator().generate(workflow, *, answers=None, constants=None, parameter_mode="dynamic", delivery_profile=None, log_event_ids=(), input_bindings=None, optimization_level=2, semantics="strict", target="local", setup_notes=(), editable=False) -> PackageArtifact`
 - Generated package API `transform(tables, *, parameters=None, references=None, operations=None)` returns the final DataFrame for a single output and the named final results for multiple workflow sinks.
 - CLI: `alteryx2python readable <source> --output <dir_or_py> [--format auto|package|single-file] [--target local|fabric|databricks|portable]`
 

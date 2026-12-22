@@ -62,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
             return format_result(args, result, exit_code)
     if args.command == "onboard" and not args.json:
         display = _format_onboard_summary
+    if args.command == "readable" and not args.json:
+        from alteryx2python.generator.export_summary import readable_display
+        display = readable_display
     if args.command == "verify-fabric" and not args.json:
         display = _format_fabric_verification
     if args.command in {"scan-portfolio", "batch-convert", "discover-configs"}:
@@ -93,8 +96,9 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     readable.add_argument('--target', choices=TARGETS, help='Package adapters to include (default local)')
     readable.add_argument('--optimization-level', '-O', type=int, choices=[0, 2], default=2,
                           help='Target optimization level: 0 (node-traceable debug) or 2 (optimized delivery, default)')
-    readable.add_argument('--semantics', choices=['strict', 'modern'], default='strict',
-                          help='Type/width policy: strict (Alteryx parity, default) or modern (no ANSI/width loss, warn instead)')
+    readable.add_argument('--semantics', choices=['strict', 'modern'], default='modern',
+                          help='Preserve Unicode and full text by default. Use strict for legacy field widths.')
+    readable.add_argument('--json', action='store_true', help='Print machine-readable export details')
     readable.add_argument('-v', '--verbose', action='store_true', help='Print compilation diagnostics')
     readable.set_defaults(func=_readable_command)
     benchmark = subparsers.add_parser('benchmark', help='Build or verify the deterministic two-phase benchmark')
@@ -142,7 +146,7 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
 
     discovery = subparsers.add_parser("discover-configs", help="Inventory saved tool settings and local topology")
     discovery.add_argument("sources", type=Path, nargs="*", help="Directories, workflows, apps, macros or packages")
-    discovery.add_argument("--profile", type=Path, help="Recheck aggregate/configuration-patterns.json without source XML")
+    discovery.add_argument("--profile", type=Path, help="Recheck an aggregate ZIP or configuration-patterns.json without source XML")
     discovery.add_argument("--output-dir", type=Path, required=True, help="Directory for internal and aggregate reports")
     mode = discovery.add_mutually_exclusive_group()
     mode.add_argument("--fast", "--skip-compile", action="store_false", dest="audit",
@@ -186,8 +190,8 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     batch.add_argument("--target", choices=TARGETS, help="Package adapters to include (defaults to --platform or local)")
     batch.add_argument("--optimization-level", "-O", choices=["0", "2", "both"], default="2",
                        help="Emit -O0, -O2 (default), or both per workflow")
-    batch.add_argument("--semantics", choices=["strict", "modern"], default="strict",
-                       help="Type/width policy: strict (Alteryx parity, default) or modern (preserve full Unicode/width with warnings)")
+    batch.add_argument("--semantics", choices=["strict", "modern"], default="modern",
+                       help="Preserve Unicode and full text by default. Use strict for legacy field widths.")
     batch.add_argument("--delivery-profile", choices=["html-draft-v1", "html-smtp-v1", "xlsx-table-v1"])
     batch.add_argument("--macro-root", type=Path, action="append", default=[],
                        help="Additional directory for local shared macros (.yxmc files are embedded into calling workflows)")
@@ -1437,7 +1441,7 @@ def _batch_convert_command(args: argparse.Namespace) -> tuple[dict[str, Any], in
             resume=args.resume,
             cache_dir=args.cache_dir,
         )
-    return report, 0 if report["status"] == "completed" else 1
+    return report, 0 if report["status"] in {"completed", "completed_with_edits"} else 1
 
 
 def _portfolio_stdout(report):
@@ -1513,7 +1517,7 @@ def _readable_command(args):
     constants = json.loads(Path(args.constants).read_text(encoding='utf-8-sig')) if args.constants else None
     fmt = getattr(args, 'format', 'auto')
     opt_level = getattr(args, 'optimization_level', 2)
-    semantics = getattr(args, 'semantics', 'strict')
+    semantics = args.semantics
     verbose = bool(getattr(args, 'verbose', False))
     use_package = fmt == 'package' or (
         fmt == 'auto' and not str(args.output).lower().endswith('.py') and args.parameter_mode != 'reusable'
@@ -1537,9 +1541,13 @@ def _readable_command(args):
             optimization_level=opt_level,
             target=args.target or "local",
             semantics=semantics,
+            editable=semantics == "modern" and opt_level == 2,
         )
+        from alteryx2python.generator.export_summary import package_summary
+        summary = package_summary(artifact, workflow)
         paths = artifact.write(destination)
-        return {'status': 'generated', 'phase': 2, 'format': 'package', 'package': str(destination.resolve()),
+        return {**summary, 'phase': 2, 'format': 'package', 'package': str(destination.resolve()),
+                'verbose': verbose, 'target': args.target or 'local',
                 'optimization_level': opt_level, 'semantics': semantics,
                 'files': [str(path.resolve()) for path in paths],
                 'nodes': len(artifact.manifest['nodes']), 'native_equivalence': 'unverified'}, 0

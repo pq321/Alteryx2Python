@@ -168,7 +168,7 @@ def check_outputs(work_dir, *, designer_pid=None, native_runs=None, timeout=90):
                         if conflict not in row["missing"] or result["native_status"] != "partial":
                             raise ValueError("Expected incomplete native outputs after the sheet conflict")
                         if not options["cancel"] and not any(
-                            sink["targets"]["o2"]["status"] == "match" for sink in result["sinks"]
+                            sink["targets"]["o2"]["status"] in {"match", "coarse_match"} for sink in result["sinks"]
                         ):
                             raise ValueError("No matching independent file after the sheet conflict")
                         if result["targets"] and result["targets"]["o2"]["status"] != "failed":
@@ -182,7 +182,7 @@ def check_outputs(work_dir, *, designer_pid=None, native_runs=None, timeout=90):
                         else:
                             row["status"] = "expected_error"
                         continue
-                    if result["status"] != "match":
+                    if not result["business_pass"]:
                         raise ValueError("Check comparison/acceptance.json")
                 row["status"] = "passed"
             except (OSError, ValueError, RuntimeError, ET.ParseError, subprocess.TimeoutExpired) as exc:

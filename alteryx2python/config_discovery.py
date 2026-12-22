@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 import re
+from zipfile import BadZipFile, ZipFile
 from xml.etree import ElementTree as ET
 
 from . import portfolio
@@ -258,17 +259,33 @@ def summarize(profile, evidence, directory):
     return totals
 
 
+def _aggregate_json(path, filename):
+    if path.suffix.lower() == ".zip":
+        with ZipFile(path) as archive:
+            members = [info for info in archive.infolist()
+                       if info.filename.rsplit("/", 1)[-1] == filename]
+            if len(members) != 1:
+                raise ValueError(f"Expected one {filename} in the aggregate ZIP")
+            with archive.open(members[0]) as stream:
+                return json.load(stream)
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
 def _read_profile(path):
-    profile = json.loads(path.read_text(encoding="utf-8"))
+    profile = _aggregate_json(path, "configuration-patterns.json")
     if profile["schema_version"] != 1 or profile.get("scan_mode", "audit") not in {"audit", "xml"}:
         raise ValueError("Unknown configuration profile version")
     contexts = set()
+    seen = set()
     for pattern in profile["patterns"]:
         tool = pattern["tool"]
         if tool not in KNOWN_TOOLS and not re.fullmatch(r"(UnknownTool|CustomMacro)_[0-9]+", tool):
             raise ValueError("Invalid tool alias")
         if pattern["id"] != pattern_id({key: pattern[key] for key in ("tool", "engine", "settings")}):
             raise ValueError("Changed configuration profile")
+        if pattern["id"] in seen:
+            raise ValueError("Duplicate configuration pattern")
+        seen.add(pattern["id"])
         for tid in pattern["contexts"]:
             if not re.fullmatch("[a-f0-9]{24}", tid):
                 raise ValueError("Invalid topology identifier")
@@ -293,7 +310,7 @@ def discover(args):
     directory.mkdir(parents=True, exist_ok=True)
     try:
         profile = _read_profile(args.profile) if args.profile else None
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (BadZipFile, OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"command": "discover-configs", "status": "invalid_profile",
                 "hint": "Use an unchanged aggregate/configuration-patterns.json from this scanner version."}, 2
     try:

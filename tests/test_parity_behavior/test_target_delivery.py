@@ -168,9 +168,10 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
     if mode == "combined":
         compare_args += ["--outcome", "success"]
     expected = "coarse_match" if mode == "render" else "match"
-    assert main(compare_args) == int(expected != "match")
+    assert main(compare_args) == int(app_error)
     report = json.loads((case / "compare" / "acceptance.json").read_bytes())
     assert report["status"] == expected, report
+    assert report["business_pass"] == (not app_error)
     if app_error:
         assert report["native_status"] == report["targets"]["o2"]["status"] == "failed"
     workbook_rows = [row for row in report["sinks"] if row.get("render_filename")]
@@ -189,7 +190,7 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
             assert json.loads(Path(target["workflow_log"]).read_bytes())["event_id"] == "0"
     summaries = case / "compare"
     assert "xlsx" in (summaries / "comparison-summary.md").read_text(encoding="utf-8")
-    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+    assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == int(app_error)
     delivery = (summaries / "delivery-summary.md").read_text(encoding="utf-8")
     for row in workbook_rows:
         assert row["native"] in delivery and row["targets"]["o2"]["path"] in delivery
@@ -201,7 +202,7 @@ def test_target_compares_and_delivers_render_workbooks(tmp_path, mode, capsys):
         evidence.pop("render_artifacts")
         evidence["render_workbooks"] = {render: workbook_artifacts(folder)}
         write_json(path, evidence)
-        assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 0
+        assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == int(app_error)
     (folder / workbooks[0][0]).unlink()
     assert main(["demo", "deliver", "--case", str(case), "--paths-only"]) == 2
     assert "Native Render" in capsys.readouterr().out
@@ -430,8 +431,10 @@ def test_target_compares_only_outputs_captured_from_an_app_error(tmp_path, capsy
         evidence.pop("app_outcome")
         write_json(directory / "designer-evidence.json", evidence)
 
-    assert main(["demo", "compare", "--case", str(case)]) == (0 if capture in {"complete", "legacy"} else 1)
+    # Matched files from a failed run are still useful, but the run did not succeed.
+    assert main(["demo", "compare", "--case", str(case)]) == 1
     report = json.loads((case / "compare" / "acceptance.json").read_bytes())
+    assert report["business_pass"] is False
     evidence = json.loads((directory / "designer-evidence.json").read_bytes())
     if capture == "unverified_answers":
         assert report["native_status"] == "incomplete"

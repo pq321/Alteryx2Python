@@ -225,6 +225,12 @@ def render_audit_utils_py() -> str:
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }
                 lvl = logging.DEBUG if self.scope else logging.INFO
+                if kind == "output" and path and isinstance(df, pd.DataFrame):
+                    widths = {field["name"]: field["size"] for field in df.attrs.get("alteryx_schema", ())
+                              if field.get("type") in {"String", "WString", "V_String", "V_WString"}
+                              and field.get("size") and field.get("name") in df.columns}
+                    if widths:
+                        payload["string_widths"] = widths
                 self._emit(
                     lvl,
                     f"[Step {self._step_counter}] {kind.upper()} {key}{tool_part} | {shape['rows']} rows x {shape['cols']} cols {col_str} {direction} {artifact_name} ({duration_ms:.2f} ms)",

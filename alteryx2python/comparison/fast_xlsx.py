@@ -35,6 +35,7 @@ _DATE_FMT_TOKEN = re.compile(r"[ymdhs]")
 _EXCEL_EPOCH_1900 = datetime(1899, 12, 30)
 _EXCEL_EPOCH_1904 = datetime(1904, 1, 1)
 _NUMERIC_DIFFS = {"numeric_roundoff", "numeric_string_roundoff"}
+_WIDTH_REASON = "Python preserved text beyond the declared Alteryx field width"
 _COARSE_DIFFS = _NUMERIC_DIFFS | {"date_cell_representation", "cell_type_representation"}
 # Preserve the ordered null/empty verdict, but allow the representation difference after reordering.
 _ROW_ORDER_COARSE_DIFFS = _COARSE_DIFFS | {"null_vs_empty_string"}
@@ -502,11 +503,26 @@ def _row_order_reason(categories: set[str]) -> str:
     return "row order differs and formatting/precision representation differences"
 
 
+def _widths_by_column(headers, widths):
+    if not widths:
+        return {}
+    counts = Counter(headers)
+    return {i: widths[name] for i, name in enumerate(headers) if name in widths and counts[name] == 1}
+
+
+def _preserved_text(expected, actual, width):
+    """Require the exact legacy boundary. A shared prefix alone proves nothing."""
+    return (isinstance(expected, str) and isinstance(actual, str)
+            and bool(expected) and str(len(expected)) == str(width)
+            and len(actual) > len(expected) and actual.startswith(expected))
+
+
 def diff_workbooks(
     expected_path: Path,
     actual_path: Path,
     *,
     max_samples: int = 15,
+    legacy_widths: dict | None = None,
 ) -> dict[str, Any]:
     """Stream-compare two ``.xlsx``/``.xlsm`` workbooks and produce an actionable diagnostic summary."""
     with ZipFile(expected_path, "r") as z_exp, ZipFile(actual_path, "r") as z_act:
@@ -549,6 +565,7 @@ def diff_workbooks(
             headers_exp: list[Any] = []
             headers_act: list[Any] = []
             headers_match = True
+            widths = {}
             col_diffs: dict[str, Counter[str]] = {}
             col_first_row: dict[str, int] = {}
             sheet_diff_cells = 0
@@ -566,6 +583,8 @@ def diff_workbooks(
                 if idx == 1:
                     headers_exp = [c[1] if c is not None else None for c in row_e]
                     headers_act = [c[1] if c is not None else None for c in row_a]
+                    if len(s_exp) == 1:
+                        widths = _widths_by_column(headers_exp, legacy_widths)
                     headers_match = len(row_e) == len(row_a) and all(
                         _same_cell(ce, ca) for ce, ca in zip(row_e, row_a)
                     )
@@ -595,6 +614,9 @@ def diff_workbooks(
                         else f"Col{c_idx + 1}"
                     )
                     cat = _classify_cell_diff(ce, ca)
+                    if (c_idx in widths and ce and ca and ce[0] == ca[0] == "s"
+                            and _preserved_text(ce[1], ca[1], widths[c_idx])):
+                        cat = "preserved_text"
                     sheet_categories[cat] += 1
                     col_diffs.setdefault(col_name, Counter())[cat] += 1
                     col_first_row.setdefault(col_name, idx)
@@ -642,7 +664,7 @@ def diff_workbooks(
                 sheet_categories = Counter(row_order["categories"])
                 sheet.update(row_order)
             else:
-                all_coarse &= sheet_categories.keys() <= _COARSE_DIFFS
+                all_coarse &= sheet_categories.keys() <= _COARSE_DIFFS | {"preserved_text"}
             summary["sheets"].append(sheet)
             summary["total_diff_cells"] += sheet["diff_cells"]
             total_categories.update(sheet_categories)
@@ -656,7 +678,9 @@ def diff_workbooks(
                 and all(sheet["headers_match"] for sheet in summary["sheets"])
                 and cats and all_coarse):
             summary["coarse_match_eligible"] = True
-            if "row_order" in cats:
+            if "preserved_text" in cats:
+                summary["coarse_match_reason"] = _WIDTH_REASON
+            elif "row_order" in cats:
                 summary["coarse_match_reason"] = _row_order_reason(cats - {"row_order"})
             else:
                 summary["coarse_match_reason"] = _NUMERIC_REASON if cats <= _NUMERIC_DIFFS else _COARSE_REASON
@@ -702,7 +726,8 @@ def _delimited_data_rows(rows: list[list[str | None]]) -> Iterator[_IndexedRow]:
         yield _IndexedRow(tuple(("s", cell) if cell is not None else None for cell in row), number)
 
 
-def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples: int = 15) -> dict[str, Any]:
+def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples: int = 15,
+                         legacy_widths: dict | None = None) -> dict[str, Any]:
     """Compare parsed delimited records, retaining line breaks inside quoted fields."""
     expected_bytes, actual_bytes = expected_path.read_bytes(), actual_path.read_bytes()
     expected_text = _decode_delimited_file(expected_bytes, expected_path)
@@ -717,6 +742,7 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
     act_rows = _delimited_rows(actual_text, delimiter)
     headers_e = exp_rows[0] if exp_rows else []
     headers_a = act_rows[0] if act_rows else []
+    widths = _widths_by_column(headers_e, legacy_widths)
     samples: list[dict[str, Any]] = []
     categories: Counter[str] = Counter()
     col_counts: dict[str, Counter[str]] = {}
@@ -747,6 +773,8 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
                 "value_mismatch" if missing_field else
                 _classify_cell_diff(("s", ve) if ve is not None else None, ("s", va) if va is not None else None)
             )
+            if c_idx in widths and _preserved_text(ve, va, widths[c_idx]):
+                category = "preserved_text"
             categories[category] += 1
             col_counts.setdefault(col, Counter())[category] += 1
             col_first_row.setdefault(col, r_idx)
@@ -779,6 +807,8 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
     elif diff_cells == 0:
         coarse_reason = "parsed rows match; line endings, BOM, or quoting differ"
         reason = "identical" if expected_bytes == actual_bytes else coarse_reason
+    elif headers_e == headers_a and "preserved_text" in categories and set(categories) <= _NUMERIC_DIFFS | {"preserved_text"}:
+        reason = coarse_reason = _WIDTH_REASON
     elif headers_e == headers_a and set(categories) == {"numeric_string_roundoff"}:
         reason = coarse_reason = _NUMERIC_REASON
     else:
@@ -802,13 +832,14 @@ def diff_delimited_files(expected_path: Path, actual_path: Path, *, max_samples:
     }
 
 
-def describe_file_difference(expected_path: Path, actual_path: Path, *, max_samples: int = 15) -> dict[str, Any]:
+def describe_file_difference(expected_path: Path, actual_path: Path, *, max_samples: int = 15,
+                             legacy_widths: dict | None = None) -> dict[str, Any]:
     """Return a structured, user-readable diff summary when two output artifacts mismatch."""
     suffix = expected_path.suffix.lower()
     if suffix in {".xlsx", ".xlsm"}:
-        return {"kind": "workbook", **diff_workbooks(expected_path, actual_path, max_samples=max_samples)}
+        return {"kind": "workbook", **diff_workbooks(expected_path, actual_path, max_samples=max_samples, legacy_widths=legacy_widths)}
     if suffix in {".csv", ".tsv", ".txt"}:
-        return diff_delimited_files(expected_path, actual_path, max_samples=max_samples)
+        return diff_delimited_files(expected_path, actual_path, max_samples=max_samples, legacy_widths=legacy_widths)
     return {
         "kind": "binary",
         "size_alteryx": expected_path.stat().st_size if expected_path.is_file() else None,

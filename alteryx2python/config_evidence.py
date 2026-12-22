@@ -31,29 +31,68 @@ def _fixture_keys(receipt, ledger):
                 yield from _keys(check["workflow"], set(map(str, check["case_nodes"].values())), checks["tool_type"])
 
 
+def _probe_keys(source, cases, matched):
+    """Recover target nodes only from reproducible, independently observed synthetic branches."""
+    from .parity.config_fixtures import canvas
+
+    nodes = {node["id"]: node for node in extract_patterns(ET.parse(source).getroot())}
+    patterns = []
+    for case in cases:
+        node = nodes[case["node"]]
+        pattern = node["pattern"]
+        if node["unknown_paths"] or pattern_id(pattern) != case["id"]:
+            raise ValueError("Synthetic probe configuration changed")
+        patterns.append({**pattern, "id": case["id"]})
+    if not patterns:
+        return
+    xml, expected = canvas(patterns, patterns[0]["engine"])
+    if xml != source.read_bytes():
+        for p, case in zip(patterns, cases):
+            p["_context"] = nodes[case["node"]]["topology"]
+        xml, expected = canvas(patterns, patterns[0]["engine"])
+    if xml != source.read_bytes() or len(expected) != len(cases):
+        raise ValueError("Saved probe differs from its synthetic recipe")
+    for item in expected:
+        if item["exact"] and set(item["sinks"]) <= matched:
+            yield item["id"], item["topology"]
+
+
 def _output_keys(receipt):
     from .parity.runner import file_hash, verify_manifest
     from .parity.target_delivery import verify_target_receipt
 
     report = _read(receipt)
     status = report.get("status")
-    if (report.get("verification") != "designer-target" or status not in {"match", "mismatch"}
+    probes = receipt.parent.parent / "cases.json"
+    if (report.get("verification") != "designer-target" or status not in {"match", "mismatch", "coarse_match"}
             or report.get("native_status") != "success" or report.get("comparison_scope")
             or report["targets"]["o2"]["status"] != "success"):
+        return
+    if status == "coarse_match" and not probes.is_file():
         return
     case = receipt.parent.parent
     if not (case / "native/manifest.json").is_file():
         case = case / "case"  # check-outputs keeps the comparison next to the case.
+    cases = _read(probes) if probes.is_file() and probes.with_name("probe.yxmd").is_file() else []
+    if cases and not (case / "native/manifest.json").is_file():
+        case = Path(cases[0]["capture"])
     manifest = verify_manifest(case / "native")
     if manifest.get("answers"):
         return  # Saved configuration may differ from the effective App configuration.
-    if status == "match":
+    if status in {"match", "coarse_match"}:
         verify_target_receipt(case, report)
     elif file_hash(case / "native/manifest.json") != report["native_manifest_sha256"]:
         raise ValueError("Comparison manifest changed")
     source = Path(manifest["original_source"])
     if file_hash(source) != manifest["original_source_sha256"]:
         raise ValueError("Original workflow changed")
+    if cases and source.name == "probe.yxmd" and status in {"match", "coarse_match"}:
+        matched = {sink["node_id"] for sink in report["sinks"] if sink["targets"]["o2"]["status"] == "match"}
+        for key in _probe_keys(source, cases, matched):
+            yield key, "match"
+        return
+    if status == "coarse_match":
+        return
     ids = set()
     for sink in report["sinks"]:
         target = sink["targets"]["o2"]

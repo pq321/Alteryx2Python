@@ -1,12 +1,20 @@
 # Alteryx Migration Python
 
-This repository is being structured as a constitution-driven Alteryx-to-Python migration pipeline and support runtime.
+Convert an Alteryx workflow into an editable, standalone Python package without launching Designer.
+
+```powershell
+python -m alteryx2python readable .\workflow.yxwz --output .\converted
+```
+
+Open the printed folder and review `config.toml`. When the export says **NEEDS EDIT**, complete the named functions in `manual_steps.py`. Install the package requirements and run `python cli.py` from that folder. Email defaults to drafts. Add `--json` to `readable` for automation.
+
+The default optimized package preserves full Unicode text. Use `--semantics strict` to investigate legacy conversions. Optional Designer comparison accepts complete final outputs with explained differences such as reordered rows and retains the detailed comparison in the receipt.
 
 - **Start here (Operational Guide)**: [Operations Runbook](docs/operations_runbook.md) — command-by-command guide for direct single-workflow conversion, batch conversion, portfolio scanning (`scan-portfolio`), 4-step Designer parity verification (`demo`), standalone execution, Microsoft Fabric / Databricks onboarding, and Git operations.
 
 Current priorities:
 
-1. preserve Alteryx semantics before optimization
+1. preserve business logic and output conditions through optimization
 2. enforce a canonical IR between parsing and generation
 3. keep tool semantics modular and metadata-driven
 4. validate equivalence through tests, trace, and comparison layers
