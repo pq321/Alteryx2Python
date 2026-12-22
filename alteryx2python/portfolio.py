@@ -80,6 +80,7 @@ PUBLIC_FINDINGS = {
 class PackageBudget:
     entries: int = 0
     bytes: int = 0
+    include_zip: bool = True
 
 
 def _error(source, code, error, members=(), *, stage):
@@ -201,7 +202,8 @@ def _extract_definitions(source, root, budget):
                 raise ValueError(f"Duplicate or linked archive member: {entry.filename!r}")
             seen.add(key)
             suffix = member.suffix.lower()
-            if entry.is_dir() or entry.filename.endswith("\\") or suffix not in DEFINITIONS:
+            if (entry.is_dir() or entry.filename.endswith("\\") or suffix not in DEFINITIONS
+                    or (suffix == ".zip" and not budget.include_zip)):
                 continue
             budget.bytes += entry.file_size
             if suffix in PACKAGES:
@@ -712,12 +714,10 @@ def _discover(inputs, *, completed=(), macro_dirs=None, macro_roots=(), cached_p
     return sorted(jobs.items()), errors
 
 
-def _scan(job, macro_roots, delivery_profile, *, inspect_definition=None):
+def _scan(job, macro_roots, delivery_profile):
     path, root = job
     archive = path.suffix.lower() in PACKAGES
     if not archive and not any(_remote(candidate) for candidate in (path, root, *macro_roots)):
-        if inspect_definition is not None:
-            return [inspect_definition(path, path, (), (root, *macro_roots), ())]
         return [_scan_workflow(path, path, (), (root, *macro_roots), delivery_profile)]
     with TemporaryDirectory(prefix="a2p-portfolio-") as work:
         work_dir = Path(work).resolve()
@@ -728,10 +728,7 @@ def _scan(job, macro_roots, delivery_profile, *, inspect_definition=None):
                            stage="archive_extract" if archive else "parse")]
         with local_macro_sources(work_dir / "macros", stage_remote_source):
             if archive:
-                return _scan_package(staged, path, (), work_dir / "package", PackageBudget(), macro_roots,
-                                     delivery_profile, inspect_definition=inspect_definition)
-            if inspect_definition is not None:
-                return [inspect_definition(staged, path, (), (root, *macro_roots), ())]
+                return _scan_package(staged, path, (), work_dir / "package", PackageBudget(), macro_roots, delivery_profile)
             return [_scan_workflow(staged, path, (), (root, *macro_roots), delivery_profile)]
 
 

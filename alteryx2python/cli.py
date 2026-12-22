@@ -143,12 +143,21 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     discovery = subparsers.add_parser("discover-configs", help="Inventory saved tool settings and local topology")
     discovery.add_argument("sources", type=Path, nargs="*", help="Directories, workflows, apps, macros or packages")
     discovery.add_argument("--profile", type=Path, help="Recheck aggregate/configuration-patterns.json without source XML")
-    discovery.add_argument("--output-dir", type=Path, required=True, help="New directory for internal and aggregate reports")
+    discovery.add_argument("--output-dir", type=Path, required=True, help="Directory for internal and aggregate reports")
+    mode = discovery.add_mutually_exclusive_group()
+    mode.add_argument("--fast", "--skip-compile", action="store_false", dest="audit",
+                      help="Read saved XML only, without following references (default)")
+    mode.add_argument("--with-audit", action="store_true", dest="audit",
+                      help="Also resolve macro dependencies and try compiling packages")
+    discovery.add_argument("--include-zip", action="store_true", help="Also search ordinary ZIP archives")
+    discovery.add_argument("--resume", action="store_true", help="Continue an interrupted scan in the same directory")
+    discovery.add_argument("--cache-dir", type=Path, help="Reuse per-source discovery results across scans")
+    discovery.add_argument("-v", "--verbose", action="store_true", help="Show local source paths on stderr")
     discovery.add_argument("--macro-root", type=Path, action="append", default=[], help="Also scan shared macro definitions")
     discovery.add_argument("--evidence-dir", type=Path, action="append", default=[], help="Trusted local parity reports")
     discovery.add_argument("--jobs", type=int, default=4, help="Concurrent source scans")
     discovery.add_argument("--max-xml-mb", type=_positive_xml_mb, default=128)
-    discovery.set_defaults(func=_discover_configs_command)
+    discovery.set_defaults(func=_discover_configs_command, audit=False)
 
     portfolio = subparsers.add_parser("scan-portfolio", help="Audit a directory of workflows and YXZP packages")
     portfolio.add_argument("sources", type=Path, nargs="+", help="Workflow, archive or directory to scan recursively")

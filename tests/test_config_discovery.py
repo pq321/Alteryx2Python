@@ -1,9 +1,13 @@
 from io import BytesIO
 import json
+import os
+from pathlib import Path
+from threading import Event
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from alteryx2python.cli import main
+from alteryx2python._source_checkpoint import SourceCheckpoint
 from alteryx2python.config_patterns import extract_patterns
 from alteryx2python.workflow_generator import WorkflowBuilder
 
@@ -42,7 +46,7 @@ def test_nested_discovery_deduplicates_and_redacts(tmp_path, capsys, monkeypatch
 
     monkeypatch.setattr(ZipFile, "open", definitions_only)
     out = tmp_path / "discovery"
-    assert main(["discover-configs", str(root), "--output-dir", str(out)]) == 0
+    assert main(["discover-configs", str(root), "--include-zip", "--with-audit", "--output-dir", str(out)]) == 0
     aggregate = out / "aggregate"
     assert "PRIVATE" not in capsys.readouterr().out
     for path in aggregate.iterdir():
@@ -80,7 +84,7 @@ def test_unknown_tools_and_keys_survive_parser_failure(tmp_path, capsys, monkeyp
     ET.ElementTree(root).write(source, encoding="utf-8")
     (tmp_path / "bad.yxmd").write_text("<bad", encoding="utf-8")
     output = tmp_path / "result"
-    assert main(["discover-configs", str(tmp_path), "--output-dir", str(output)]) == 1
+    assert main(["discover-configs", str(tmp_path), "--with-audit", "--output-dir", str(output)]) == 1
     totals = json.loads(capsys.readouterr().out)
     assert totals["parser_failures"] == totals["scan_errors"] == 1
     assert totals["tools"] == totals["nodes"] == 3
@@ -136,3 +140,107 @@ def test_review_aggregate_without_original_sources(tmp_path, monkeypatch):
     modified["patterns"][0]["engine"] = "modified"
     profile.write_text(json.dumps(modified), encoding="utf-8")
     assert main(["discover-configs", "--profile", str(profile), "--output-dir", str(tmp_path / "bad")]) == 2
+
+
+def test_default_inventory_never_follows_embedded_paths(tmp_path, monkeypatch, capsys):
+    unc = r"\\PRIVATE_SERVER\share"
+    root = ET.fromstring(_source())
+    root.find(".//File").text = unc + r"\PRIVATE_OUTPUT.csv"
+    root.find(".//Node/EngineSettings").set("Macro", unc + r"\PRIVATE_MACRO.yxmc")
+    workflow = tmp_path / "PRIVATE.yxmd"
+    ET.ElementTree(root).write(workflow, encoding="utf-8")
+    touched = []
+
+    def guard(original):
+        def checked(path, *args, **kwargs):
+            if "PRIVATE_SERVER" in str(path):
+                touched.append(str(path))
+                raise AssertionError("Unexpected external lookup")
+            return original(path, *args, **kwargs)
+        return checked
+
+    def forbidden(*args, **kwargs):
+        touched.append("audit")
+        raise AssertionError("Full audit started during XML discovery")
+
+    for owner, name in ((os, "stat"), (os, "scandir"), (Path, "open"), (Path, "resolve")):
+        monkeypatch.setattr(owner, name, guard(getattr(owner, name)))
+    for name in ("XmlWorkflowParser.parse_xml", "fingerprint_macro_sources", "audit_workflow"):
+        monkeypatch.setattr("alteryx2python.config_discovery." + name, forbidden)
+    output = tmp_path / "reports"
+    assert main(["discover-configs", str(workflow), "--output-dir", str(output)]) == 0
+    result = capsys.readouterr()
+    assert not touched
+    assert "1/1 sources" in result.err and "PRIVATE" not in result.err
+    assert json.loads(result.out)["scan_mode"] == "xml"
+    profile = _load(output / "aggregate/configuration-patterns.json")
+    assert all(group["compilation"] == {"not_attempted": group["nodes"]} for group in profile["patterns"])
+    assert "PRIVATE" not in json.dumps(profile)
+
+
+def test_checkpoint_is_durable_before_slow_first_source_finishes(tmp_path, monkeypatch):
+    from alteryx2python import config_discovery
+
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    for name in ("a", "b"):
+        (inputs / f"{name}.yxmd").write_text(_source(name), encoding="utf-8")
+    output = tmp_path / "result"
+    args = ["discover-configs", str(inputs), "--output-dir", str(output), "--jobs", "2"]
+    inspect = config_discovery._inspect
+    saved = Event()
+
+    def delay(path, *args, **kwargs):
+        if path.name == "a.yxmd":
+            assert saved.wait(5), "Second file was blocked behind the first"
+        return inspect(path, *args, **kwargs)
+
+    append = SourceCheckpoint.append
+
+    def interrupt(self, source, **kwargs):
+        append(self, source, **kwargs)
+        saved.set()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_discovery, "_inspect", delay)
+        patch.setattr(SourceCheckpoint, "append", interrupt)
+        assert main(args) == 130
+    assert _load(output / "progress.json")["status"] == "interrupted"
+    assert Path(_load(output / "internal/checkpoint.jsonl")["source"]).name == "b.yxmd"
+    assert main([*args, "--resume"]) == 0
+    assert _load(output / "progress.json")["reused_sources"] == 1
+    original = (output / "aggregate/configuration-patterns.json").read_bytes()
+    assert main([*args, "--resume", "--with-audit"]) == 2
+    (inputs / "b.yxmd").write_text(_source("b", header="False"), encoding="utf-8")
+    assert main([*args, "--resume"]) == 0
+    assert _load(output / "progress.json")["reused_sources"] == 1
+    assert (output / "aggregate/configuration-patterns.json").read_bytes() != original
+
+
+def test_zip_opt_in_and_package_cache(tmp_path, monkeypatch):
+    root = tmp_path / "sources"
+    root.mkdir()
+    with ZipFile(root / "tools.yxzp", "w") as archive:
+        archive.writestr("flow.yxmd", _source())
+        archive.writestr("internal.yxmc", _source())
+        archive.writestr("_externals/data.zip", b"not a workflow archive")
+    with ZipFile(root / "extra.zip", "w") as archive:
+        archive.writestr("extra.yxwz", _source("second"))
+    args = ["discover-configs", str(root), "--cache-dir", str(tmp_path / "cache"), "--output-dir"]
+    assert main([*args, str(tmp_path / "one")]) == 0
+    assert _load(tmp_path / "one/progress.json")["definitions"] == 2
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Cached package was extracted again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ZipFile, "open", unexpected)
+        assert main([*args, str(tmp_path / "two"), "--fast"]) == 0
+    assert _load(tmp_path / "two/progress.json")["reused_sources"] == 1
+    with ZipFile(root / "tools.yxzp", "w") as archive:
+        archive.writestr("changed.yxmd", _source(header="False"))
+    assert main([*args, str(tmp_path / "three"), "--skip-compile"]) == 0
+    assert _load(tmp_path / "three/progress.json")["reused_sources"] == 0
+    assert main([*args, str(tmp_path / "four"), "--include-zip"]) == 0
+    assert _load(tmp_path / "four/progress.json")["total_sources"] == 2

@@ -1,28 +1,26 @@
 """Discover configuration combinations in saved definitions without running workflows."""
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 import hashlib
 import json
 import re
 from xml.etree import ElementTree as ET
 
 from . import portfolio
-from ._source_checkpoint import atomic_json, atomic_text
+from ._source_checkpoint import CheckpointCompatibilityError, atomic_json, atomic_text
+from .config_scan import ScanProgress, scan_definitions
 from .config_evidence import Evidence
 from .config_patterns import KNOWN_TOOLS, extract_patterns, pattern_id
-from .generator.macro_sources import (
-    MACRO_SUFFIXES, explicit_macro_roots, fingerprint_macro_sources, package_macro_roots, portfolio_macro_roots,
-)
+from .generator.macro_sources import MACRO_SUFFIXES, fingerprint_macro_sources, package_macro_roots, portfolio_macro_roots
 from .parser.xml_parser import TOOL_PARSERS, XmlWorkflowParser
 from .workflow_audit import audit_workflow
 
 
-def _inspect(path, source, members, roots, owners):
+def _inspect(path, source, members, roots, owners, *, audit_enabled, data=None):
     row = {"source": str(source), "members": list(members),
            "kind": "macro" if path.suffix.lower() in MACRO_SUFFIXES else "workflow"}
     try:
-        data = portfolio._read_definition(path, members[-1] if members else None)
+        if data is None:
+            data = portfolio._read_definition(path, members[-1] if members else None)
         root = ET.fromstring(data)
         if root.tag != "AlteryxDocument":
             raise ValueError("Unexpected workflow root")
@@ -31,6 +29,11 @@ def _inspect(path, source, members, roots, owners):
             raise ValueError("No saved nodes")
     except (ET.ParseError, OSError, ValueError, RecursionError, LookupError) as error:
         return {**row, "kind": "scan_error", "error": type(error).__name__}
+
+    digest = hashlib.sha256(data).hexdigest()
+    if not audit_enabled:
+        return {**row, "nodes": nodes, "parser": "not_attempted", "compilation": "not_attempted",
+                "_identity": [row["kind"], digest]}
 
     # Preserve raw inventory even when the current parser or compiler stops early.
     row.update(nodes=nodes, parser="failed", compilation="not_attempted")
@@ -54,25 +57,8 @@ def _inspect(path, source, members, roots, owners):
     if dependencies is None:
         # Identical XML in different packages may bind to different missing macros.
         dependencies = (str(source), *members)
-    row["_identity"] = (row["kind"], hashlib.sha256(data).digest(), dependencies, row["compilation"])
+    row["_identity"] = [row["kind"], digest, dependencies, row["compilation"]]
     return row
-
-
-def _scan_one(job, *, roots):
-    with explicit_macro_roots(roots):
-        return portfolio._scan(job, roots, None, inspect_definition=_inspect)
-
-
-def _definitions(args):
-    roots = tuple(path.resolve(strict=True) for path in args.macro_root)
-    jobs, errors = portfolio._discover(args.sources, suffixes=portfolio.DEFINITIONS)
-    shared, missing = portfolio._discover(roots, suffixes=MACRO_SUFFIXES)
-    yield from errors
-    yield from missing
-    jobs = sorted(dict(shared + jobs).items())
-    with portfolio.batch_xml_limit(args.max_xml_mb * 1024**2), ThreadPoolExecutor(args.jobs) as pool:
-        for records in pool.map(partial(_scan_one, roots=roots), jobs):
-            yield from records
 
 
 def _rank(items):
@@ -104,7 +90,7 @@ class Inventory:
             self.errors.append({"source": row["source"], "members": row["members"],
                                 "error": row.get("error") or finding.get("code", "scan_error")})
             return
-        identity = row.pop("_identity")
+        identity = json.dumps(row.pop("_identity"))
         if identity in self.definitions:
             self.definitions[identity]["duplicates"].append({"source": row["source"], "members": row["members"]})
             return
@@ -155,10 +141,9 @@ class Inventory:
         if row["kind"] == "workflow":
             self.combinations[tuple(sorted(contexts))] += 1
 
-    def write(self, directory):
+    def write(self, directory, mode):
         internal, public = directory / "internal", directory / "aggregate"
-        internal.mkdir()
-        public.mkdir()
+        public.mkdir(exist_ok=True)
         for key, group in self.patterns.items():
             group["parser_registered"] = group["tool"] in TOOL_PARSERS
             group["ledger_axes"] = self.evidence.ledger_matches(group)
@@ -189,7 +174,7 @@ class Inventory:
         atomic_json(public / "tool-frequency.json", _rank(self.tools.values()))
         atomic_json(public / "option-frequency.json", _rank(self.options.values()))
         atomic_json(public / "topology-patterns.json", _rank(self.topologies.values()))
-        profile = {"schema_version": 1, "totals": totals, "patterns": _rank(self.patterns.values()),
+        profile = {"schema_version": 1, "scan_mode": mode, "totals": totals, "patterns": _rank(self.patterns.values()),
                    "workflow_groups": [{"contexts": keys, "count": count} for keys, count in self.combinations.items()]}
         atomic_json(public / "configuration-patterns.json", profile)
         return summarize(profile, self.evidence, public)
@@ -237,7 +222,8 @@ def summarize(profile, evidence, directory):
     totals["ledger_available"] = evidence.ledger_available
     backlog.sort(key=lambda p: (-p["workflows"], not p["differences"], -p["compiler_findings"], p["parser_registered"],
                                 not p["unknown_keys"], -p["nodes"], p["id"]))
-    atomic_json(directory / "coverage.json", {"totals": totals, "by_tool": stats, "backlog": backlog,
+    mode = profile.get("scan_mode", "audit")
+    atomic_json(directory / "coverage.json", {"scan_mode": mode, "totals": totals, "by_tool": stats, "backlog": backlog,
                 "matched_contexts": sorted(known.intersection(evidence.receipts))})
 
     def rate(key):
@@ -245,7 +231,9 @@ def summarize(profile, evidence, directory):
         matched = totals["matched_" + key]
         return f"{matched}/{total} ({matched / total:.1%})" if total else "no observations"
 
-    lines = ["# Configuration discovery", "", f"- Patterns with evidence for every observed context — {rate('patterns')}",
+    lines = ["# Configuration discovery", "",
+             "Saved XML only. Parser and compiler checks were skipped." if mode == "xml" else "Static audit requested.",
+             "", f"- Patterns with evidence for every observed context — {rate('patterns')}",
              f"- Nodes with evidence in the same context — {rate('nodes')}",
              f"- Workflows with evidence for all saved nodes — {rate('workflows')}", "",
              "A match links a normalized pattern and its local topology to an exact historical comparison. "
@@ -272,7 +260,7 @@ def summarize(profile, evidence, directory):
 
 def _read_profile(path):
     profile = json.loads(path.read_text(encoding="utf-8"))
-    if profile["schema_version"] != 1:
+    if profile["schema_version"] != 1 or profile.get("scan_mode", "audit") not in {"audit", "xml"}:
         raise ValueError("Unknown configuration profile version")
     contexts = set()
     for pattern in profile["patterns"]:
@@ -294,26 +282,47 @@ def discover(args):
     if not 1 <= args.jobs <= 64 or bool(args.sources) == bool(args.profile) or (args.profile and args.macro_root):
         return {"command": "discover-configs", "status": "invalid_arguments",
                 "hint": "Provide sources or --profile, use --macro-root only with sources and set --jobs from 1 to 64."}, 2
-    if args.output_dir.exists():
-        return {"command": "discover-configs", "status": "output_exists", "hint": "Choose a new --output-dir."}, 2
-    if any(not root.is_dir() for root in (*args.macro_root, *args.evidence_dir)):
-        return {"command": "discover-configs", "status": "invalid_directory",
-                "hint": "Check each --macro-root and --evidence-dir directory."}, 2
-    evidence = Evidence(args.evidence_dir)
     directory = args.output_dir
+    if args.profile and (args.resume or args.cache_dir or args.audit or args.include_zip):
+        return {"command": "discover-configs", "status": "invalid_arguments",
+                "hint": "Use source scan options only when scanning workflow files."}, 2
+    if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
+        if not args.resume or not (directory / "internal/checkpoint-metadata.json").is_file():
+            return {"command": "discover-configs", "status": "output_exists",
+                    "hint": "Use --resume with an existing discovery checkpoint or choose a new --output-dir."}, 2
+    directory.mkdir(parents=True, exist_ok=True)
     try:
         profile = _read_profile(args.profile) if args.profile else None
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {"command": "discover-configs", "status": "invalid_profile",
                 "hint": "Use an unchanged aggregate/configuration-patterns.json from this scanner version."}, 2
-    directory.mkdir(parents=True, exist_ok=False)
-    if profile:
-        totals = summarize(profile, evidence, directory)
-        atomic_json(directory / "evidence-errors.json", evidence.errors)
-    else:
-        inventory = Inventory(evidence)
-        for row in _definitions(args):
-            inventory.add(row)
-        totals = inventory.write(directory)
-    incomplete = not totals["nodes"] or any(totals[k] for k in ("scan_errors", "parser_failures", "compiler_errors", "invalid_evidence"))
-    return {"command": "discover-configs", "status": "incomplete" if incomplete else "completed", **totals}, int(incomplete)
+    try:
+        with ScanProgress(args) as progress:
+            if any(not root.is_dir() for root in (*args.macro_root, *args.evidence_dir)):
+                progress.update(status="invalid_directory")
+                return {"command": "discover-configs", "status": "invalid_directory",
+                        "hint": "Check each --macro-root and --evidence-dir directory."}, 2
+            if args.evidence_dir:
+                progress.update(stage="checking evidence")
+            evidence = Evidence(args.evidence_dir)
+            if profile:
+                totals = summarize(profile, evidence, directory)
+                atomic_json(directory / "evidence-errors.json", evidence.errors)
+            else:
+                inventory = Inventory(evidence)
+                for row in scan_definitions(args, progress, _inspect):
+                    inventory.add(row)
+                progress.update(stage="writing reports")
+                totals = inventory.write(directory, progress.mode)
+            incomplete = not totals["nodes"] or any(totals[k] for k in (
+                "scan_errors", "parser_failures", "compiler_errors", "invalid_evidence"))
+            status = "incomplete" if incomplete else "completed"
+            progress.update(status=status, stage="finished")
+    except CheckpointCompatibilityError:
+        return {"command": "discover-configs", "status": "incompatible_checkpoint",
+                "hint": "Use the original sources and scan options with --resume or select a new directory."}, 2
+    mode = profile.get("scan_mode", "audit") if profile else progress.mode
+    if mode == "xml":
+        for field in ("blocked_workflows", "compiler_errors", "parser_failures"):
+            totals.pop(field)
+    return {"command": "discover-configs", "status": status, "scan_mode": mode, **totals}, int(incomplete)

@@ -355,27 +355,41 @@ python -m alteryx2python audit "C:\path\to\MyWorkflow.yxmd" --parameter-mode dyn
 
 ### 5.5 Discover the configuration combinations used by your workflows
 
-Use `discover-configs` to decide which settings need verification first. Read the saved XML of every tool, including unknown plugins, tools in containers and disabled branches. The command also parses the definitions and attempts a static package compilation for each workflow or app. It does not run Designer, execute embedded Python, send mail or open the input tables. Normal conversion and the four-step verification process remain independent.
+Use `discover-configs` to decide which settings need verification first. **The default is XML only** (`--fast` or `--skip-compile`). It reads the saved settings and topology, including unknown plugins, containers and disabled branches. It skips macro resolution, the full parser, auditing and compilation. It never follows UNC paths found in the workflow XML. A network directory supplied as a scan root still requires access to that directory.
 
-**On the company machine**, select the workflow roots. The optional `--macro-root` also inventories standalone macro definitions in the selected library. Repeat it for additional libraries. Use a fresh output folder for each run.
+**On the company machine**, select the workflow roots. Keep the output on a local disk. Omit `--macro-root` unless you want to scan a separate macro library.
 
 ```powershell
 $report = Join-Path $env:USERPROFILE ("Downloads\configuration-scan-" + (Get-Date -Format yyyyMMdd-HHmmss))
-python -m alteryx2python discover-configs "D:\Workflows" "D:\Packages" `
-  --macro-root "D:\SharedMacros" --jobs 4 --output-dir $report
+python -m alteryx2python discover-configs "D:\CompanyWorkflows" --jobs 4 --output-dir $report
 $LASTEXITCODE
 Get-Content (Join-Path $report "aggregate\coverage-summary.md")
 ```
 
-Directories are scanned recursively for `.yxmd`, `.yxwz`, `.yxmc`, `.yxmcbatch`, `.yxzp` and `.zip`, including nested packages. Remove any sample paths you do not have. The XML size limit defaults to 128 MiB per definition and can be adjusted with `--max-xml-mb`.
+The scanner searches recursively for `.yxmd`, `.yxwz`, `.yxmc`, `.yxmcbatch` and `.yxzp` definitions, including nested Alteryx packages. Ordinary ZIP files are skipped by default. Supply a specific ZIP file as a source or use `--include-zip` to search ordinary ZIP files throughout directories and packages. The XML size limit defaults to 128 MiB per definition and can be adjusted with `--max-xml-mb`.
+
+**Monitor and resume.** The console and `progress.json` show the stage, elapsed time and completed sources. A package counts as one source and can contain many definitions. A heartbeat continues during slow directory listings and reads. Check `seconds_since_completion` to distinguish recent completions from heartbeat updates. Use `--verbose` to print source paths locally. Keep these logs private.
+
+```powershell
+# In another shell, use the actual report path.
+Get-Content "D:\Discovery-01\progress.json"
+
+# After an interruption, repeat the original command with the same output directory.
+python -m alteryx2python discover-configs "D:\CompanyWorkflows" --jobs 4 --output-dir $report --resume
+```
+
+Each completed source is saved in `internal/checkpoint.jsonl`. Restart with the same inputs, XML limit, ZIP and audit options. Changed or failed sources are retried. Reports are rebuilt after all sources finish. An older scan with no checkpoint must start over. Use `--cache-dir "D:\ConfigCache"` to reuse results across separate output directories. The cache checks XML content or package metadata and member checksums. It still reads selected source files or package directories to detect changes. Treat the cache and checkpoints as internal data.
+
+**Optional full audit.** Use `--with-audit` in a separate output directory when you need parser and package compilation diagnostics. This mode can look up referenced macro files, including network locations. Neither mode launches Designer or executes the workflow.
 
 | Exit | Action |
 |---|---|
 | 0 | Inventory completed. Compilation blockers and missing evidence are findings and do not prevent export. |
 | 1 | Some definitions, parser calls, audits or evidence checks were incomplete, or there were no nodes. Review the available reports and resolve scan errors before drawing portfolio-wide conclusions. |
 | 2 | Check the arguments, profile version, directory access and whether the output directory already exists. |
+| 130 | Interrupted. Resume from the saved checkpoint. |
 
-**Review the reports locally.** The primary counts use distinct definitions. Copies with the same XML bytes and resolved macro dependencies count once. Macro definitions have separate counts and do not multiply by their number of calls. A saved setting can be inactive or changed by an App at runtime.
+**Review the reports locally.** XML mode groups identical definition bytes within each kind and reports parser and compilation status as `not_attempted`. A zero blocker count in this mode gives no compilation assurance. Full audit also considers macro dependencies and compilation status when grouping copies. Macro definitions have separate counts and do not multiply by their number of calls. A saved setting can be inactive or changed by an App at runtime.
 
 | File | What to check |
 |---|---|

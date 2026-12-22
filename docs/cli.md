@@ -94,7 +94,11 @@ that binding require their own native evidence.
 
 To rank observed configuration combinations, use
 `python -m alteryx2python discover-configs "D:\Workflows" --output-dir "D:\Reports\configs-01"`.
-Use a fresh directory and keep the `internal` reports local. See the
+By default this reads saved XML without following embedded file or macro paths.
+Use `--with-audit` for static compilation, `--include-zip` for ordinary ZIP
+files, and `--resume` with the original output directory after an interruption.
+Watch `progress.json` and keep the `internal` directory and optional
+`--cache-dir` local. See the
 [Operations Runbook](operations_runbook.md#55-discover-the-configuration-combinations-used-by-your-workflows)
 for aggregate review and offline evidence matching.
 
