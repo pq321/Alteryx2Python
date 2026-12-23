@@ -124,16 +124,80 @@ def multi_file_partitions(frame, template, field, mode, keep_field, expected_suf
         yield name, selector, rows
 
 
-def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, touched=None, **settings):
+def _alternate_workbook(path, save, reserved=()):
+    """Reserve a new name without clobbering another run's fallback."""
+    for number in range(2, 10002):
+        other = path.with_name(f"{path.stem} ({number}){path.suffix}")
+        if str(other.resolve()).casefold() in reserved:
+            continue
+        try:
+            other.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            return other, save(other)
+        except Exception:
+            other.unlink(missing_ok=True)
+            raise
+    raise FileExistsError(f"No unused output name beside {path}")
+
+
+def _excel_notice(label, path, sheet, actual, title, reason=None):
+    import warnings
+
+    if path != actual or sheet.casefold() != title.casefold():
+        reason = reason or ("destination locked" if path != actual else "sheet already exists")
+        warnings.warn(f"{label} Excel {reason}: {path}|||{sheet}. Saved as {actual}|||{title}",
+                      RuntimeWarning, stacklevel=2)
+
+
+def publish_workbook(path, frame, sheet, *, recover=False, label="", **settings):
+    from zipfile import BadZipFile
+
+    reason = None
+    try:
+        title = write_xlsx(path, frame, sheet, recover=recover, **settings)
+        actual = path
+    except (PermissionError, BadZipFile, ValueError, KeyError, FileNotFoundError) as error:
+        if not recover:
+            raise
+        # First try to retain the entire workbook if only publication was denied.
+        if isinstance(error, PermissionError):
+            if not settings.get("start_from_seed") and path.is_file():
+                settings["initial_workbook"] = path
+            settings["start_from_seed"] = True
+            try:
+                actual, title = _alternate_workbook(
+                    path, lambda other: write_xlsx(other, frame, sheet, recover=True, **settings)
+                )
+            except PermissionError:
+                pass
+            else:
+                _excel_notice(label, path, sheet, actual, title)
+                return actual, title
+        reason = f"data only ({error}). Original workbook unchanged"
+        actual, title = _alternate_workbook(path, lambda other: write_xlsx(
+            other, frame, sheet, header=settings.get("header", True), mode="replace_file"
+        ))
+    _excel_notice(label, path, sheet, actual, title, reason)
+    return actual, title
+
+
+def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, touched=None,
+                           recover=False, label="", **settings):
     """Build and verify each workbook before publishing this node's destinations."""
     from shutil import copyfile
     from tempfile import TemporaryDirectory
+    from zipfile import BadZipFile
 
     planned = {}
     original_paths = {}
     seen_sheets = set()
     needed_directories = set()
     written_sheets = []
+    destinations = {}
+    data_only = {}
+    locations = []
     with TemporaryDirectory(prefix="alteryx-excel-") as temporary:
         for path, (reference, selector, rows) in zip(paths, partitions, strict=True):
             target_path = path.resolve()
@@ -145,9 +209,11 @@ def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, to
             sheet, bounds = excel_output_selection(selector)
             validate_excel_output_sheet(sheet)
             sheet_key = (identity, sheet.casefold())
-            if sheet_key in seen_sheets or (identity in original_paths and original_paths[identity] != reference):
+            if not recover and (sheet_key in seen_sheets or (identity in original_paths and original_paths[identity] != reference)):
                 raise ValueError(f"MultiFile destinations collide at {path} ({sheet})")
+            collision = sheet_key in seen_sheets
             seen_sheets.add(sheet_key)
+            locations.append((identity, sheet))
             if identity not in planned:
                 if path.exists() and not path.is_file():
                     raise ValueError(f"Excel destination is not a file: {path}")
@@ -163,24 +229,43 @@ def write_excel_partitions(paths, partitions, *, mode, initial_workbook=None, to
             else:
                 _, scratch = planned[identity]
                 initial = None
-                write_mode = "overwrite_sheet" if mode == "replace_file" else mode
+                write_mode = "create" if collision else ("overwrite_sheet" if mode == "replace_file" else mode)
             try:
                 written_sheets.append(write_xlsx(scratch, rows, sheet, mode=write_mode, cell_range=bounds,
-                                                 initial_workbook=initial, **settings))
+                                                 initial_workbook=initial, recover=recover, **settings))
             except Exception as exc:
-                raise ValueError(f"Excel preflight failed for {path} ({sheet}): {exc}") from exc
+                if not recover or not isinstance(exc, (PermissionError, BadZipFile, ValueError, KeyError, FileNotFoundError)):
+                    raise ValueError(f"Excel preflight failed for {path} ({sheet}): {exc}") from exc
+                # Keep earlier partitions in scratch, never replace the problematic original.
+                data_only[identity] = f"data only ({exc}). Original workbook unchanged"
+                written_sheets.append(write_xlsx(scratch, rows, sheet, mode="create", recover=True,
+                                                 header=settings.get("header", True)))
 
         committed = []
-        for path, scratch in planned.values():
+        for identity, (path, scratch) in planned.items():
             try:
                 ensure_output_directory(path.parent)
-                _stage_excel_write(path, lambda target: copyfile(scratch, target))
+                try:
+                    if identity in data_only:
+                        path, _ = _alternate_workbook(path, lambda other: copyfile(scratch, other), planned)
+                    else:
+                        _stage_excel_write(path, lambda target: copyfile(scratch, target))
+                except PermissionError:
+                    if not recover:
+                        raise
+                    path, _ = _alternate_workbook(path, lambda other: copyfile(scratch, other), planned)
             except OSError as exc:
                 completed = ", ".join(map(str, committed)) or "none"
                 raise OSError(f"Excel commit failed for {path}; committed destinations: {completed}. {exc}") from exc
             committed.append(path)
+            destinations[identity] = path
             if touched is not None:
                 touched.add(path.resolve())
+        if recover:
+            for index, (identity, sheet) in enumerate(locations):
+                actual = destinations[identity]
+                _excel_notice(label, paths[index], sheet, actual, written_sheets[index], data_only.get(identity))
+                paths[index] = actual
     return written_sheets
 
 
@@ -859,7 +944,7 @@ def _excel_append_region(page, frame, header, mode, start_col, start_row, end_co
 def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False, sheet_index=None,
                mode=None, cell_range=None, initial_workbook=None, preserve_format=True,
                native_integer_style=False, append_map=None, append_fields=(), expected_suffix=None,
-               start_from_seed=False):
+               start_from_seed=False, recover=False):
     from copy import copy
     from zipfile import ZipFile
 
@@ -955,7 +1040,16 @@ def write_xlsx(path, frame, sheet="Sheet1", *, header=True, replace_sheet=False,
             if existing:
                 sheet = existing_title
             if mode == "create" and existing:
-                raise ValueError(f"Worksheet already exists: {sheet}")
+                if not recover:
+                    raise ValueError(f"Worksheet already exists: {sheet} in {path}")
+                titles = {name.casefold() for name in book.sheetnames}
+                for index in range(2, len(titles) + 3):
+                    suffix = f" ({index})"
+                    candidate = sheet[:31 - len(suffix)] + suffix
+                    if candidate.casefold() not in titles:
+                        sheet = candidate
+                        existing = False
+                        break
             if existing and mode == "overwrite_sheet" and not cell_range:
                 position = book.sheetnames.index(sheet)
                 code_name = book[sheet].sheet_properties.codeName

@@ -573,6 +573,7 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
         audit = audit_workflow(workflow, answers=answers, parameter_mode="dynamic",
                                staged_input_preflight=True, delivery_scan=True)
     projection = project_workflow_audit(workflow, audit, saved_xml)
+    inspection["output_configuration_warnings"].extend(audit["phase_two"].get("excel_warnings", []))
     blockers = [issue for issue in projection["blockers"] if issue["category"] != "delivery_policy"]
     policies = deduplicate_blockers([issue for issue in projection["findings"]
                                     if issue.get("category") == "delivery_policy"])

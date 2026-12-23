@@ -404,6 +404,10 @@ def _run_target(workflow, destination, manifest, runtime, *, level, as_of, timeo
            if absence else {}),
         "status": "success" if process.returncode == 0 else "failed",
         "returncode": process.returncode,
+        "excel_notices": [
+            line.partition("RuntimeWarning: ")[2] for line in process.stderr.decode("utf-8", "replace").splitlines()
+            if "RuntimeWarning: " in line and "Excel " in line
+        ],
         "package": str(package_dir),
         "config": str(config),
         "config_sha256": file_hash(config),
@@ -478,9 +482,14 @@ def _sink_pairs(manifest, sink_hashes, targets, rendered):
 
 
 def business_pass(report):
-    """Accept comparable final files only after a complete successful run."""
+    """A failed App can still supply a complete set of attested business outputs."""
+    scope = report.get("comparison_scope")
+    native_ok = (report.get("native_status") == "success" and not scope) or (
+        scope == "outputs_from_failed_app" and report.get("native_status") == "failed"
+        and bool(report.get("sinks") or report.get("empty_outputs"))
+    )
     return (report.get("status") in {"match", "coarse_match"}
-            and report.get("native_status") == "success" and not report.get("comparison_scope")
+            and native_ok
             and not report.get("unverified_native_sinks")
             and report.get("targets", {}).get("o2", {}).get("status") == "success"
             and not any(t.get("unexpected_files") for t in report["targets"].values()))
@@ -523,6 +532,8 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
     }
     if app_failed:
         report.update(comparison_scope="outputs_from_failed_app", native_error=evidence.get("detail"))
+        if evidence.get("debug_retry"):
+            report["debug_retry"] = evidence["debug_retry"]
     blockers = {}
     if partial:
         report.update(comparison_scope="available_outputs", native_error=evidence.get("detail"))
@@ -532,7 +543,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
             f"Designer outcome is {native_status}." + (f" {detail}" if detail else "")
         ]
     gaps = _native_evidence_gaps(native, active, manifest, sink_hashes, rendered, empty)
-    if gaps and not ((app_failed or partial) and (empty or any(sink_hashes.values()) or any(rendered.values()))):
+    if gaps and not (app_failed or partial):
         blockers["native_sink_evidence_incomplete"] = gaps
     elif gaps:
         report["unverified_native_sinks"] = gaps
@@ -562,7 +573,7 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
         runtime = _case_runtime(manifest)
         runtime["blob_output_names"] = {node: tuple(sink_hashes[node]) for node in comparison_manifest["blob_output_folders"]}
         runtime["render_names"] = {node: {name.casefold(): name for name in files}
-                                   for node, files in rendered.items() if files or node in empty}
+                                   for node, files in rendered.items() if files or node in empty or app_failed or partial}
         runtime["empty_outputs"] = empty
         runtime["output_node_seeds"] = {
             node: native / name for node, name in manifest.get("sink_seeds", {}).items()

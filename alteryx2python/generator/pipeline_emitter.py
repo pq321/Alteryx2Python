@@ -204,6 +204,10 @@ class _SubgraphEmitter:
         stop_on_error = cancels_on_error(self.workflow.source_xml)
         self.deferred_outputs = []
         handoffs = {entry.get("generated_from_output") for entry in self.config_spec.inputs.values()}
+        shared = {entry["path"].casefold() for key, entry in self.config_spec.outputs.items()
+                  if key in handoffs and entry.get("path")}
+        handoffs.update(key for key, entry in self.config_spec.outputs.items()
+                        if entry.get("path", "").casefold() in shared)
 
         # Determine which output anchors of each node are actually consumed downstream
         consumed_by_node: dict[str, set[str]] = {n.node_id: set() for n in self.workflow.nodes}
@@ -416,7 +420,11 @@ class _SubgraphEmitter:
                             f"    write_result({src_var}, {out_key!r}, {tool_lbl!r})",
                         ]
                     )
-                if (node.tool_type == "DbFileOutput" and not stop_on_error
+                terminal_excel = (out_fmt == "excel" and self.semantics == "modern"
+                                  and out_key not in handoffs and not self.is_macro)
+                if terminal_excel:
+                    self.config_spec.outputs[out_key]["recover_excel_conflicts"] = True
+                if (node.tool_type == "DbFileOutput" and (not stop_on_error or terminal_excel)
                         and out_key not in handoffs and "False" not in guards):
                     self.deferred_outputs.append(out_key)
                     if not self.business:

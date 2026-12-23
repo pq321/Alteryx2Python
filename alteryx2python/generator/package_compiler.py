@@ -40,7 +40,7 @@ from alteryx2python.generator.pipeline_emitter import SCOPE_SOURCE, _SubgraphEmi
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import WorkflowIR
 
-PACKAGE_TEMPLATE_VERSION = "native-package/4.1.0"
+PACKAGE_TEMPLATE_VERSION = "native-package/4.2.0"
 
 
 def _isolate_untranslated_expressions(workflow, bound):
@@ -282,6 +282,9 @@ class ModularPackageGenerator:
             for key, spec in macro_specs.items()
         }
         macro_labels = _append_macro_bindings(opt, config_spec, macro_configs)
+        for entry in config_spec.inputs.values():
+            if entry.get("format") == "excel" and not entry.get("generated_from_output"):
+                entry["allow_single_sheet_fallback"] = semantics == "modern"
 
         from alteryx2python.runtime.executor import workflow_uses_amp
 

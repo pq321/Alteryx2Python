@@ -1252,6 +1252,9 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
             if delivery_scan:
                 package, probe_profile = _compile_with_delivery_preflight(generate, delivery_profile, issues)
                 compilation['file_outputs'] = len(package.config_spec.outputs)
+                from .excel_diagnostics import configuration_warnings
+                if warnings := configuration_warnings(prepared or workflow, package.config_spec):
+                    compilation['excel_warnings'] = warnings
                 if probe_profile != delivery_profile:
                     compilation['preflight_delivery_profile'] = probe_profile
             else:

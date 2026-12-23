@@ -18,7 +18,7 @@ from .runner import (
 
 def verified_empty_outputs(directory, manifest, receipt):
     """An absent file is evidence only with a fresh, successful zero-count branch."""
-    if receipt.get("status") not in {"outputs_ready", "partial_outputs"} or receipt.get("app_outcome") == "failed":
+    if receipt.get("status") not in {"outputs_ready", "partial_outputs", "app_failed"}:
         return {}
     captured = {Path(path).resolve() for path in receipt.get("output_files", ())}
     empty = {}
@@ -75,7 +75,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
     capture_manifest = manifest
     app_failed = status == "failed" and instrumented.suffix.lower() == ".yxwz"
     output_paths = None
-    empty = verified_empty_outputs(directory, manifest, receipt) if status in {"success", "partial"} else {}
+    empty = verified_empty_outputs(directory, manifest, receipt) if app_failed or status in {"success", "partial"} else {}
     if app_failed or status == "partial" or empty:
         output_paths = {Path(path).resolve() for path in receipt.get("output_files", ())}
         # Older receipts listed files by existence, including unchanged workbook seeds.
@@ -152,6 +152,7 @@ def record_designer_evidence(directory, manifest, receipt, *, receipt_path=None,
         **({"empty_outputs": empty} if empty else {}),
         **({"detail": receipt.get("detail"), "missing_outputs": receipt.get("missing_outputs")} if status == "partial" else {}),
         **({"app_outcome": "failed", "detail": receipt.get("detail")} if app_failed else {}),
+        **({"debug_retry": receipt["debug_retry"]} if app_failed and receipt.get("debug_retry") else {}),
         **({"designer_receipt_sha256": receipt_hash} if receipt_hash else {}),
         **({"sink_artifacts": sinks} if manifest.get("sink_files") else {}),
         **({"sink_content_artifacts": sink_contents} if sink_contents else {}),

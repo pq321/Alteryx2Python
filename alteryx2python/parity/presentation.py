@@ -218,12 +218,18 @@ def format_result(args, report, exit_code):
         body = f"{stage}: {message}" if stage else message
     else:
         body = report["display"]
-        if status == "coarse_match" and "business_pass" in report:
+        if report.get("business_pass") and report.get("comparison_scope") == "outputs_from_failed_app":
+            verdict = "PASSED WITH APP WARNING"
+        elif exit_code and status == "match" and report.get("comparison_scope") == "outputs_from_failed_app":
+            verdict = "FILES MATCHED WITH RUN ERROR"
+        elif status == "coarse_match" and "business_pass" in report:
             verdict = "PASSED WITH DIFFERENCES" if report["business_pass"] else "FAILED"
         elif status in {"cancelled", "needs_review", "blocked", "incomplete", "mismatch", "coarse_match"}:
             verdict = status.replace("_", " ").upper()
         elif step == "designer":
-            if report.get("designer", {}).get("status") == "blocked":
+            if not exit_code and report.get("designer", {}).get("app_outcome") == "failed":
+                verdict = "OUTPUTS WITH APP WARNING"
+            elif report.get("designer", {}).get("status") == "blocked":
                 verdict = "BLOCKED"
             elif report.get("designer", {}).get("status") == "partial_outputs":
                 verdict = "PARTIAL"
@@ -499,6 +505,10 @@ def _designer(args, state_file, state):
             if failure.is_file():
                 failure.replace(failure.with_name("previous-designer-failure.json"))
     lines = [f"Case: {case}"] if verbose else []
+    warnings = manifest.get("excel_input_warnings", [])
+    lines.extend(f"Warning: {warning}" for warning in (warnings if verbose else warnings[:3]))
+    if not verbose and len(warnings) > 3:
+        lines.append(f"All {len(warnings)} Excel warnings: {case / 'native' / 'manifest.json'}")
     if manifest.get("excluded_email"):
         lines.append("Email excluded from Designer capture. The Python package defaults to local drafts.")
     path_report = _show_path_warnings(case)
@@ -530,7 +540,7 @@ def _designer(args, state_file, state):
     outcome = designer_outcome(Path(result["native_workflow"]), manifest, receipt)
     counts = {spec.get("count_file") for spec in manifest.get("sink_specs", {}).values()}
     has_files = any(Path(file).name not in counts for file in receipt.get("output_files") or ())
-    captured_after_error = outcome == "failed" and has_files
+    captured_after_error = outcome == "failed" and (has_files or bool(receipt.get("empty_outputs")))
     ready = captured_after_error or (receipt["status"] == "outputs_ready" and outcome == "success")
     if outcome == "partial":
         lines.insert(0, "Designer finished with incomplete outputs.")
@@ -539,9 +549,12 @@ def _designer(args, state_file, state):
         if has_files or receipt.get("empty_outputs"):
             lines.append("Next: demo compare (available outputs only)")
         else:
-            lines.append("No output files to compare. Check the Designer messages and rerun Step 2.")
+            lines.append("Next: demo compare to run Python only. No Designer outputs to verify.")
     elif captured_after_error:
-        lines.insert(0, "Designer reported an App error. Captured files are available for comparison.")
+        lines.insert(0, "Designer reported an App error. Captured files are available for comparison."
+                     if has_files else "Designer reported an App error. Only zero-row counts were captured.")
+        if receipt.get("missing_outputs"):
+            lines.append("Missing output from Tool " + ", ".join(map(str, receipt["missing_outputs"])))
     elif ready:
         lines.insert(0, "Designer outputs ready. Comparison pending.")
     else:
@@ -562,14 +575,18 @@ def _designer(args, state_file, state):
                 lines.append("Missing output from Tool " + ", ".join(missing))
             else:
                 lines.append("Designer did not finish writing all required output files in time.")
-    if outcome in {"success", "partial"} and receipt.get("empty_outputs"):
+    if retry := receipt.get("debug_retry"):
+        if retry.get("status") != "not_needed":
+            lines.append(f"Open Debug: {retry['status']}. " + ("Using Debug results." if retry.get("selected")
+                         else retry.get("detail", "Using the original capture.")))
+    if (captured_after_error or outcome in {"success", "partial"}) and receipt.get("empty_outputs"):
         lines.append("Zero input rows, no file expected for Tool " + ", ".join(map(str, receipt["empty_outputs"])))
     if verbose or not ready or captured_after_error:
         if (case / "designer-run.json").is_file():
             lines.append(f'Results: {case / "designer-run.json"}')
         if receipt.get("screenshot"):
             lines.append(f'Results screenshot: {receipt["screenshot"]}')
-    if receipt.get("detail") and (verbose or captured_after_error or not ready and receipt.get("app_outcome") != "success"):
+    if receipt.get("detail") and (verbose or outcome == "failed" or not ready and receipt.get("app_outcome") != "success"):
         lines.append(receipt["detail"])
         if outcome == "failed" or receipt.get("status") == "app_failed":
             detail = receipt["detail"].replace("\\", "/").casefold()
@@ -583,6 +600,8 @@ def _designer(args, state_file, state):
                 lines.append(f"Path diagnostics: {path_report}")
     if ready:
         lines.append("Next: demo compare")
+    elif outcome == "failed":
+        lines.append("Next: demo compare to run Python. Missing Designer outputs remain unverified.")
     elif receipt["status"] == "blocked":
         if "timed out" in str(receipt.get("detail", "")).lower():
             suggested = min(3600, max(900, timeout + 300))
@@ -1315,6 +1334,8 @@ def _write_target_summary(args, case, destination, result, *, verbose):
     app_error_note = ""
     if result.get("comparison_scope") == "outputs_from_failed_app":
         app_error_note = "Designer reported an App error. Verification covers the files produced by this run."
+        if result.get("debug_retry", {}).get("selected"):
+            app_error_note += " Compared the isolated Debug rerun."
         display.append(app_error_note)
         if result.get("native_error"):
             display.append(result["native_error"])
@@ -1336,6 +1357,9 @@ def _write_target_summary(args, case, destination, result, *, verbose):
         display.append(f"Designer and Python (-O2) matched on {count} output{'s' if count != 1 else ''}.")
     for key, target in result["targets"].items():
         line = f"-O{key[1:]} execution: {target['status']}"
+        display.extend(f"Warning: {notice}" for notice in target.get("excel_notices", ()))
+        if (unverified or not passed) and target.get("package") and (destination / key / "outputs").is_dir():
+            display.append(f"Python outputs: {destination / key / 'outputs'}")
         if failure := target.get("failure"):
             line += f" ({failure.get('type', 'Error')}: {failure.get('message', '')})"
         elif target["status"] != "success":
@@ -1346,6 +1370,9 @@ def _write_target_summary(args, case, destination, result, *, verbose):
                 message = _stderr_tail(stderr_log, 1)
                 if message.startswith("Writing output "):
                     message = _stderr_tail(stderr_log, 2)
+                for path, origin in _read(case / "native" / "manifest.json").get("input_origins", {}).items():
+                    if path.replace("\\", "/").casefold() in message.replace("\\", "/").casefold():
+                        message += f" (source: {origin['source']})"
                 line += f" - {message} (see {stderr_log})"
         if verbose or target["status"] != "success":
             display.append(line)
@@ -1366,15 +1393,23 @@ def _write_target_summary(args, case, destination, result, *, verbose):
             markdown.extend([f"Designer error: {_table_text(result['native_error'])}", ""])
     if unverified:
         markdown.extend(["## Unverified native outputs", "", *(f"- {item}" for item in unverified), ""])
+    for target in result["targets"].values():
+        if notices := target.get("excel_notices"):
+            markdown.extend(["## Excel warnings", "", *(f"- {item}" for item in notices), ""])
     if result.get("notes", {}).get("excluded_email"):
         note = "Comparison covers file outputs only. Email delivery was excluded."
         display.append(note)
         markdown.extend([note, ""])
     if blocker_notes := _target_blocker_notes(result):
         markdown.extend(["## Verification issues", "", *blocker_notes, ""])
-    for node, verdict in result.get("empty_outputs", {}).items():
+    empty = result.get("empty_outputs", {})
+    if empty:
+        display.append(f"{len(empty)} zero-row output(s) in Designer, no file expected. "
+                       f"Python confirmed {sum(v == 'match' for v in empty.values())}/{len(empty)}.")
+    for node, verdict in empty.items():
         note = f"Tool {node}: {verdict} (Designer received zero rows and produced no file)."
-        display.append(note)
+        if verdict == "mismatch":
+            display.append(note)
         markdown.extend([note, ""])
     if result["sinks"]:
         markdown.extend(["| Tool ID | Python -O2 | Summary |", "| --- | --- | --- |"])
@@ -1646,7 +1681,9 @@ def _deliver_target(args, result, directory, case):
 
     verbose = bool(getattr(args, "verbose", False))
     verified = business_pass(result)
-    if result["status"] == "match" and result.get("comparison_scope") == "outputs_from_failed_app":
+    if verified and result.get("comparison_scope") == "outputs_from_failed_app":
+        lines = ["Final files passed with an App warning. Review the original Designer error in the comparison report."]
+    elif result["status"] == "match" and result.get("comparison_scope") == "outputs_from_failed_app":
         lines = ["The produced files matched. See the run errors in the comparison report."]
     elif verified and result["status"] == "coarse_match":
         lines = ["Final outputs passed with tolerated differences. The Python package is available."]
@@ -1662,6 +1699,7 @@ def _deliver_target(args, result, directory, case):
     previews = []
     replay_commands = {}
     for level, target in result["targets"].items():
+        lines.extend(f"Warning: {notice}" for notice in target.get("excel_notices", ()))
         if package := target.get("package"):
             if verbose or args.paths_only or level == "o2":
                 lines.append(f"-O{level[1:]} package: {package}")

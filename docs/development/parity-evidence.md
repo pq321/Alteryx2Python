@@ -1,5 +1,7 @@
 # Differential parity evidence contract
 
+Designer App recovery keeps the original App outcome and records one selected attempt in `designer-run.json`. Keep the first run and Debug artifacts separate, including count files. Step 3 may accept the final files with an App warning only when Python succeeds, every expected sink has a matching file or verified zero-row outcome, and there are no unexpected files. A missing native result remains unverified even if Python produces a usable workbook. This business verdict grants no additional exact engine or configuration coverage.
+
 ## 1. Scope / trigger
 Applies to native Alteryx/Python comparisons, tool coverage and certification claims.
 

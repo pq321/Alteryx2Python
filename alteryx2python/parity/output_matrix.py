@@ -156,7 +156,8 @@ def check_outputs(work_dir, *, designer_pid=None, native_runs=None, timeout=90):
                     row["disabled"] = [node for node, spec in specs.items() if spec["disabled"]]
                     if not collision and len(row["disabled"]) != 1:
                         raise ValueError("Expected one disabled output")
-                    result = verify_target_delivery(case, folder / "comparison", timeout=timeout)
+                    result = verify_target_delivery(case, folder / "comparison", timeout=timeout,
+                                                    semantics="strict" if collision else "modern")
                     row["native"] = result["native_status"]
                     row["comparison"] = result["status"]
                     row["outputs"] = {sink["node_id"]: sink["targets"]["o2"]["status"] for sink in result["sinks"]}

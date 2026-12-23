@@ -519,13 +519,15 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
         for node in document.iter("Node") if node.get("ToolID") in input_ids
     }
     write_json(directory / "inputs.json", list(entries.values()))
+    effective_inputs = staged_input_nodes.copy()
     if answers is not None:
         write_json(directory / "answers.json", answers)
         configured, _ = configure_workflow(document, answers)
         frozen = {Path(item["snapshot"]) for item in entries.values()}
         for node in configured.iter("Node"):
             if node.get("ToolID") in input_ids:
-                target = node.findtext("Properties/Configuration/File", "").partition("|||")[0]
+                effective_inputs[node.get("ToolID")] = node.findtext("Properties/Configuration/File", "")
+                target = effective_inputs[node.get("ToolID")].partition("|||")[0]
                 original = staged_input_nodes[node.get("ToolID")].partition("|||")[0]
                 if target != original and (directory / target).resolve() not in frozen:
                     raise ValueError(f"App Action resolves Input Data {node.get('ToolID')} outside the staged inputs: {directory / target}")
@@ -604,6 +606,9 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
     manifest["original_source"] = str(source)
     manifest["original_source_sha256"] = workflow.source_hash
     manifest["staged_input_nodes"] = staged_input_nodes
+    from ..excel_diagnostics import snapshot_warnings
+    if warnings := snapshot_warnings(directory, entries, effective_inputs):
+        manifest["excel_input_warnings"] = warnings
     write_json(native / "manifest.json", manifest)
     plan = directory / "designer-plan.json"
     write_json(plan, [{"status": "ready", "workflow": str(staged), "run_dir": str(native)}])

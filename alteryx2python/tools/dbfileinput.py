@@ -396,7 +396,27 @@ def _iter_ooxml_cells(archive, member, *, first_row=1, last_row=None, start=0, s
                 break
 
 
-def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
+def resolve_worksheet(path, requested, names, allow_single=False):
+    """Resolve Excel's case-insensitive names without guessing between worksheets."""
+    import warnings
+
+    if isinstance(requested, int):
+        if 0 <= requested < len(names):
+            return names[requested]
+    elif requested in names:
+        return requested
+    else:
+        matches = [name for name in names if name.casefold() == requested.casefold()]
+        if len(matches) == 1 or (allow_single and len(names) == 1):
+            actual = (matches or names)[0]
+            reason = "case difference" if matches else "only worksheet, allow_single_sheet_fallback enabled"
+            warnings.warn(f"Excel input {path}: requested {requested!r}, using {actual!r} ({reason})",
+                          RuntimeWarning, stacklevel=2)
+            return actual
+    raise ValueError(f"Worksheet named {requested!r} not found in {path}. Available sheets: {list(names)!r}")
+
+
+def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit, allow_single=False):
     from datetime import datetime, time
     from warnings import warn
 
@@ -415,10 +435,7 @@ def _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, limit):
                 sheet.name: rel.target for sheet, rel in reader.parser.find_sheets()
                 if rel.target in members and "chartsheet" not in rel.Type
             }
-            try:
-                member = list(worksheets.values())[sheet_name] if isinstance(sheet_name, int) else worksheets[sheet_name]
-            except (KeyError, IndexError) as exc:
-                raise ValueError(f"Worksheet named {sheet_name!r} not found") from exc
+            member = worksheets[resolve_worksheet(path, sheet_name, list(worksheets), allow_single)]
             workbook = reader.wb
             apply_stylesheet(archive, workbook)
             epoch = workbook.epoch
@@ -542,7 +559,7 @@ def excel_input_payload(path):
 
 
 def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, defined_name=None,
-                    sheet_list=False, allow_legacy_xls=False, **options):
+                    sheet_list=False, allow_legacy_xls=False, allow_single_sheet_fallback=False, **options):
     payload = excel_input_payload(path)
     excel_engine = "openpyxl"
     if payload == "biff":
@@ -565,7 +582,8 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
                 raise NotImplementedError("BIFF97 .xls named range input is not supported")
             definition = workbook.book.defined_names.get(defined_name)
             if definition is None:
-                raise ValueError(f"Excel named range does not exist: {defined_name}")
+                raise ValueError(f"Excel named range does not exist: {defined_name!r} in {path}. "
+                                 f"Available names: {list(workbook.book.defined_names)!r}. Sheets: {workbook.sheet_names!r}")
             destinations = list(definition.destinations)
             if len(destinations) != 1:
                 raise NotImplementedError("Excel named range must identify one cell range")
@@ -589,7 +607,8 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
         if (payload == "ooxml" and header in {0, None}
                 and isinstance(sheet_name, (int, str)) and isinstance(skiprows, int)
                 and options.keys() <= {"nrows", "dtype"} and options.get("dtype", object) is object):
-            frame, error_columns = _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop, options.get("nrows"))
+            frame, error_columns = _read_ooxml_rows(path, sheet_name, header, skiprows, start, stop,
+                                                     options.get("nrows"), allow_single_sheet_fallback)
             frame = _normalize_excel_mixed_columns(frame)
             if "dtype" in options:
                 return frame
@@ -605,6 +624,7 @@ def read_excel_data(path, *, sheet_name=0, header=0, skiprows=0, usecols=None, d
             except ImportError:
                 excel_engine = "openpyxl"
         with pd.ExcelFile(path, engine=excel_engine) as workbook:
+            sheet_name = resolve_worksheet(path, sheet_name, workbook.sheet_names, allow_single_sheet_fallback)
             # Keep text cells as text even if their values look numeric or like pandas NA tokens.
             parse_options = {"dtype": object, "keep_default_na": False, "na_values": [""], **options}
             if header == 0:

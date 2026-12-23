@@ -392,7 +392,7 @@ def render_io_utils_py(
     if has_excel_in or has_excel_out:
         split_reference = io_linker.function(split_table_reference)
     if has_excel_out:
-        from alteryx2python.tools.dbfileoutput import excel_append_map, excel_output_mode, write_xlsx
+        from alteryx2python.tools.dbfileoutput import excel_append_map, excel_output_mode, publish_workbook
 
         mode_action = ""
         if excel_actions:
@@ -410,7 +410,7 @@ def render_io_utils_py(
                 '    saved_map = json.loads(entry["saved_append_map"])\n'
                 f'    mapping, fields = {append_settings}({{"format_specific_options": {{"AppendMap": saved_map}}}}, mode=mode)'
             )
-        excel_writer = io_linker.function(write_xlsx)
+        excel_writer = io_linker.function(publish_workbook)
         output_selection = io_linker.function(excel_output_selection)
     if dynamic_in or dynamic_out:
         table_binding = io_linker.function(effective_table_binding)
@@ -523,6 +523,7 @@ def render_io_utils_py(
                 '        sheet_name=entry.get("sheet_name", 0), usecols=entry.get("usecols"),\n'
                 '        defined_name=entry.get("defined_name"), sheet_list=entry.get("sheet_list", False),\n'
                 '        allow_legacy_xls=entry.get("allow_legacy_xls", False),\n'
+                '        allow_single_sheet_fallback=entry.get("allow_single_sheet_fallback", False),\n'
                 "    )"
             )
         if has_csv_in:
@@ -626,6 +627,10 @@ def render_io_utils_py(
                                 f"or update the path for {key!r} in config.toml."
                             ) from exc
                         raise
+                    except (ValueError, OSError) as exc:
+                        if entry.get("format") != "excel":
+                            raise
+                        raise ValueError(f"{tool_label or 'Input Data'} [inputs.{key}] {path}: {exc}") from exc
                     if aliases := entry.get("column_aliases"):
                         df = _apply_column_aliases(df, aliases, key)
                     for file in matched_files:
@@ -745,7 +750,7 @@ def render_io_utils_py(
         output_type = "Path | dict[Path, str | None] | None" if render else "Path | None"
         writer_code = textwrap.dedent(
             f"""
-            def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict, *, logical_reference=None) -> {output_type}:
+            def _write_output_impl(out_df: pd.DataFrame, config: dict, entry: dict, *, logical_reference=None, label="") -> {output_type}:
                 fmt = entry.get("format", "csv")
                 runtime = config.get("runtime", {{}})
                 logical_base = entry.get("logical_base")
@@ -806,8 +811,9 @@ def render_io_utils_py(
                         if mode not in ("append", "delete_and_append"):
                             mapping, fields = None, ()
                         __RESTORE_MAP__
-                        sheet_name = {excel_writer}(
+                        path, sheet_name = {excel_writer}(
                             path, out_df, sheet_name, header=has_header,
+                            recover=entry.get("recover_excel_conflicts", False), label=label,
                             replace_sheet=bool(entry.get("replace_sheet")), sheet_index=entry.get("sheet_index"),
                             mode=mode, cell_range=cell_range, initial_workbook=seed,
                             preserve_format=bool(entry.get("preserve_format", True)),
@@ -917,6 +923,7 @@ def render_io_utils_py(
                     if excel:
                         sheets = {excel_partitions}(
                             paths, groups, mode=entry["excel_mode"], header=bool(entry.get("has_header", True)),
+                            recover=entry.get("recover_excel_conflicts", False), label=tool_label or key,
                             preserve_format=bool(entry.get("preserve_format", True)),
                             native_integer_style=entry.get("native_integer_style", False),
                             append_map=entry.get("append_map"), append_fields=entry.get("append_fields", ()),
@@ -974,7 +981,7 @@ def render_io_utils_py(
                                         (time.perf_counter() - t0) * 1000.0, matched=0, skipped=1)
                     return None
             __MULTI_FILE_DISPATCH__
-                written_path = _write_output_impl(out_df, config, entry)
+                written_path = _write_output_impl(out_df, config, entry, label=tool_label or key)
                 if audit is not None:
                     audit.record_io("output", key, tool_label, out_df, written_path, (time.perf_counter() - t0) * 1000.0)
             __RENDER_RESULT__

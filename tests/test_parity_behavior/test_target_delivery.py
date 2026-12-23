@@ -387,18 +387,20 @@ def test_target_demo_compares_and_delivers_without_phase_one(tmp_path, monkeypat
     assert json.loads(report_path.read_bytes()) == report
 
 
-@pytest.mark.parametrize("capture", ["complete", "partial", "legacy", "unverified_answers", "missing"])
+@pytest.mark.parametrize("capture", ["complete", "partial", "legacy", "unverified_answers", "missing", "debug"])
 def test_target_compares_only_outputs_captured_from_an_app_error(tmp_path, capsys, capture):
     builder = WorkflowBuilder()
     source = builder.add_text_input(["Code"], [["sample"]])
-    message = builder._node("Message", '<When>All</When><Type>Error</Type>'
-                            '<MessageExpression>"error after output"</MessageExpression>', (200, 100))
+    if capture != "debug":
+        message = builder._node("Message", '<When>All</When><Type>Error</Type>'
+                                '<MessageExpression>"error after output"</MessageExpression>', (200, 100))
+        builder.connect(source, message)
+        source = message
     sink = builder.add_csv_output("result.csv")
-    builder.connect(source, message)
-    builder.connect(message, sink)
+    builder.connect(source, sink)
     if capture == "partial":
         second = builder.add_csv_output("second.csv")
-        builder.connect(message, second)
+        builder.connect(source, second)
     workflow = ET.fromstring(builder.render())
     runtime = workflow.find("./Properties/RuntimeProperties")
     ET.SubElement(runtime, "ModuleType").text = "Wizard"
@@ -431,7 +433,13 @@ def test_target_compares_only_outputs_captured_from_an_app_error(tmp_path, capsy
         evidence.pop("app_outcome")
         write_json(directory / "designer-evidence.json", evidence)
 
-    # Matched files from a failed run are still useful, but the run did not succeed.
+    if capture == "debug":
+        receipt.update(status="outputs_ready", debug_retry={"selected": True, "status": "outputs_ready"})
+        write_json(receipt_path, [receipt])
+        assert main(["demo", "compare", "--case", str(case)]) == 0
+        assert "PASSED WITH APP WARNING" in capsys.readouterr().out
+        return
+    # A Python error still matters even if the files matched.
     assert main(["demo", "compare", "--case", str(case)]) == 1
     report = json.loads((case / "compare" / "acceptance.json").read_bytes())
     assert report["business_pass"] is False
@@ -445,7 +453,8 @@ def test_target_compares_only_outputs_captured_from_an_app_error(tmp_path, capsy
     assert report["comparison_scope"] == "outputs_from_failed_app"
     if capture == "missing":
         assert report["status"] == "incomplete"
-        assert not report["targets"] and not evidence["sink_artifacts"]
+        assert report["targets"]["o2"]["status"] == "failed" and not evidence["sink_artifacts"]
+        assert report["unverified_native_sinks"]
         return
     assert report["targets"]["o2"]["status"] == "failed"
     result, = report["sinks"]
@@ -792,6 +801,7 @@ def test_partial_designer_run_compares_surviving_branch(tmp_path):
     result = target_delivery.verify_target_delivery(case, case / "compare")
     assert result["status"] == "incomplete"
     assert result["comparison_scope"] == "available_outputs"
-    assert result["targets"]["o2"]["status"] == "failed"
+    assert result["targets"]["o2"]["status"] == "success"
+    assert "sheet already exists" in result["targets"]["o2"]["excel_notices"][0]
     assert result["sinks"][0]["targets"]["o2"]["status"] == "match"
     assert result["unverified_native_sinks"]

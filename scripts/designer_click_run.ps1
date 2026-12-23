@@ -408,6 +408,19 @@ public static class DesignerMouse {
         return true;
     }
 
+    [DllImport("oleacc.dll")]
+    private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out object accessible);
+
+    public static object OptionsMenu(IntPtr popup, uint expectedProcess) {
+        uint pid;
+        GetWindowThreadProcessId(popup, out pid);
+        if (pid != expectedProcess || !IsWindowVisible(popup)) return null;
+        var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); // IAccessible
+        object menu;
+        return AccessibleObjectFromWindow(popup, 0xfffffffc, ref iid, out menu) == 0 ? menu : null;
+    }
+
     public static void ClickMenuItem(IntPtr popup, uint expectedProcess, int x, int y) {
         Box window;
         if (!GetWindowRect(popup, out window) || x <= 0 || x >= window.Right - window.Left ||
@@ -601,6 +614,12 @@ public static class DesignerMouse {
                                     "WindowsForms10.Window.", "WindowsForms10.BUTTON.");
     }
 
+    public static IntPtr FindOpenDebug(IntPtr dialog, uint expectedProcess) {
+        RequireVisibleWindow(dialog, expectedProcess);
+        return FindCaptionedControl(dialog, expectedProcess, new[] { "Open Debug", "&Open Debug", "Open &Debug" },
+                                    "WindowsForms10.Window.", "WindowsForms10.BUTTON.");
+    }
+
     public static string ReadAppErrorText(IntPtr dialog, uint expectedProcess) {
         RequireVisibleWindow(dialog, expectedProcess);
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(1500);
@@ -620,7 +639,8 @@ public static class DesignerMouse {
             IntPtr length;
             if (SendMessageTimeout(child, 0x000D, new IntPtr(message.Capacity), message, 2, 150, out length) != IntPtr.Zero) {
                 string text = message.ToString().Trim();
-                if (text.Length > 0 && text != "&OK" && text != "OK" && text != "Close" && text != "&Close")
+                if (text.Length > 0 && text != "&OK" && text != "OK" && text != "Close" && text != "&Close" &&
+                    text.Replace("&", "") != "Open Debug")
                     details.AppendLine(text);
             }
             return true;
@@ -934,6 +954,7 @@ function Get-PreparedCase($Entry) {
         $artifacts = @($artifacts | Sort-Object -Unique)
     }
     $seeds = @{}
+    $seedFiles = @{}
     if ($manifest.sink_seeds) {
         foreach ($entry in $manifest.sink_seeds.GetEnumerator()) {
             $seed = Join-Path $folder $entry.Value
@@ -943,6 +964,7 @@ function Get-PreparedCase($Entry) {
                 throw "Initial workbook snapshot changed: $seed"
             }
             $seeds[$target] = $expected
+            $seedFiles[$target] = $seed
         }
     }
     $renderFolders = @()
@@ -1030,6 +1052,12 @@ function Get-PreparedCase($Entry) {
         counts = $counts; optional = $optional; sinkIds = $sinkIds
         numeric = $numeric; answers = $answers; questionCount = $questionCount; folder = $folder
         remainingDefaults = $remainingDefaults
+        seedFiles = $seedFiles
+        retryDebug = $app -and -not $manifest.tool_commands -and -not $manifest.event_commands_sha256.Count -and
+            -not @($manifest.nodes | Where-Object {
+                $_.tool_type -in @('JupyterCode', 'RunCommand', 'Download', 'R') -or
+                ($_.tool_type -eq 'Email' -and $_.node_id -notin $manifest.excluded_email.tools)
+            }).Count
         useDefaults = [bool]($app -and $UseAppDefaults -and -not $manifest.answers)
     }
 }
@@ -1391,7 +1419,16 @@ function Open-AppFromOptions($Case) {
         if ($menus.Count -eq 1) { $menus[0] }
     } ([Math]::Min(20, $TimeoutSeconds))
     if (-not $options) { throw 'Designer did not open its Options menu.' }
-    [DesignerMouse]::ClickMenuItem($options, $script:sessionId, 81, 107)
+    # WinForms exposes these items through MSAA. Pixel offsets can hit Schedule Workflow.
+    $item = Wait-For {
+        $menu = [DesignerMouse]::OptionsMenu($options, $script:sessionId)
+        for ($i = 1; $i -le $menu.accChildCount; $i++) {
+            $child = $menu.accChild($i)
+            if ($null -ne $child -and $child.accName(0) -eq 'Run Analytic Apps') { return @{ control = $child } }
+        }
+    } 5
+    if (-not $item) { throw 'Designer did not expose Options > Run Analytic Apps.' }
+    [void]$item.control.accDoDefaultAction(0)
     $choose = [System.Windows.Automation.AutomationElement]::FromHandle((Wait-ForNamedDialog 'Choose Analytic App'))
     Invoke-DialogButton $choose @('External File')
     $browseEnabled = Wait-For { Find-EnabledDialogControls $choose @('Browse') } 6
@@ -1532,6 +1569,100 @@ function Set-AppDate([IntPtr]$AppHandle, [IntPtr]$Calendar, [datetime]$Expected)
     if (-not $selected) { throw "Designer did not select date $targetDate." }
 }
 
+function Save-AppAttempt($Case, [string]$Name) {
+    # Debug runs the instrumented document with the same absolute sink paths.
+    # Only move files owned by this prepared case. Never move inputs or source workbooks.
+    $root = [IO.Path]::GetFullPath($Case.folder) + [IO.Path]::DirectorySeparatorChar
+    $archive = Join-Path $Case.folder $Name
+    if (Test-Path -LiteralPath $archive) { throw "Attempt directory exists: $archive" }
+    $paths = @($Case.artifacts) + @(foreach ($folder in $Case.renderFolders) {
+        Get-ChildItem -LiteralPath $folder -Filter '*.xlsx' -File | ForEach-Object FullName
+    })
+    $moved = @{}
+    try {
+        foreach ($file in ($paths | Sort-Object -Unique)) {
+            $full = [IO.Path]::GetFullPath($file)
+            if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Output path outside the prepared case: $full"
+            }
+            if (-not [IO.File]::Exists($full)) { continue }
+            $copy = Join-Path $archive ([IO.Path]::GetRelativePath($root, $full))
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
+            [IO.File]::Move($full, $copy)
+            $moved[$full] = $copy
+        }
+    } catch {
+        foreach ($item in $moved.GetEnumerator()) { [IO.File]::Move($item.Value, $item.Key) }
+        throw
+    }
+    return $moved
+}
+
+function Invoke-AppDebug($Case, $First, $Button, $Dialog, $Retry) {
+    Set-DesignerStage 'open Debug for the failed Analytic App' 40
+    $beforeTitle = (Get-SessionWindow).MainWindowTitle
+    if (-not $beforeTitle.EndsWith([IO.Path]::GetFileName($Case.path), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The prepared App is not the active document. Debug was skipped to protect other open workflows.'
+    }
+    try { [DesignerMouse]::ClickFocusedButton($Dialog, $Button, $script:sessionId) }
+    catch { [DesignerMouse]::ClickControl($Button, $script:sessionId) }
+    # Designer can return focus to the launching document as its wizard closes.
+    # Observe the new tab even while disabled, then reselect only that exact tab.
+    $name = Wait-For {
+        $title = (Get-SessionWindow).MainWindowTitle
+        if ($title -match ' - \*?(Debug Workflow\s*\d*)$' -and
+            -not $beforeTitle.EndsWith($Matches[1])) {
+            return $Matches[1]
+        }
+    } 15
+    if (-not $name) { throw "Could not identify the new Debug tab. Active title: $((Get-SessionWindow).MainWindowTitle)" }
+    if (-not (Wait-For { [DesignerMouse]::IsWindowEnabled($script:sessionHandle) } 10)) {
+        throw 'The App dialog did not release the Debug tab.'
+    }
+    Start-Sleep -Milliseconds 900
+    if ((Get-SessionWindow).MainWindowTitle -eq $beforeTitle) {
+        [void][DesignerMouse]::TryShortcut($script:sessionHandle, $script:sessionId, 0x09)
+    }
+    if (-not (Wait-For {
+        (Get-SessionWindow).MainWindowTitle.EndsWith($name) -and
+            ([DesignerMouse]::IsRunReady($script:sessionHandle) -or (Find-DesignerRunButton))
+    } 7)) { throw "Could not activate $name. No workflow was run." }
+    # The caption changes before the document canvas has finished switching.
+    Start-Sleep -Milliseconds 1500
+    if (-not (Get-SessionWindow).MainWindowTitle.EndsWith($name)) {
+        throw "Designer switched away from $name. No workflow was run."
+    }
+    $Retry.tab = $name
+    $saved = Save-AppAttempt $Case 'app-attempt'
+    $Retry.original_files = @($saved.Values)
+    try {
+        foreach ($seed in $Case.seedFiles.GetEnumerator()) {
+            [IO.File]::Copy($seed.Value, $seed.Key)
+            [IO.File]::SetLastWriteTimeUtc($seed.Key, [DateTime]::UtcNow.AddMinutes(-1))
+        }
+        $Retry.status = 'running'
+        $run = Invoke-WorkflowRun $Case $name
+        if (-not $run.idle) { throw 'Debug did not finish before timeout. Check the Debug tab.' }
+        $Retry.screenshot = Join-Path $Case.folder 'designer-debug.png'
+        try { [DesignerMouse]::Save($script:sessionHandle, $Retry.screenshot) } catch { $Retry.screenshot = $null }
+        $Retry.run_started_utc = $run.started.ToString('o')
+        $Retry.status = if ($run.capture.complete) { 'outputs_ready' } else { 'partial_outputs' }
+        $Retry.missing_outputs = $run.capture.missing
+        if ($run.capture.complete -or (-not $First.complete -and
+            @($run.capture.missing).Count -lt @($First.missing).Count)) {
+            $Retry.selected = $true
+            return $run.capture
+        }
+        $Retry.detail = 'Debug produced no more complete capture. Retained the initial attempt.'
+    } finally {
+        if (-not $Retry.selected) {
+            $Retry.debug_files = @((Save-AppAttempt $Case 'debug-attempt').Values)
+            foreach ($item in $saved.GetEnumerator()) { [IO.File]::Move($item.Value, $item.Key) }
+        }
+    }
+    return $First
+}
+
 function Run-AnalyticApp($Case) {
     $started = [DateTime]::UtcNow
     $usedWand = $false
@@ -1562,6 +1693,8 @@ function Run-AnalyticApp($Case) {
     $finish = $false
     if ($Case.numeric) {
         Set-DesignerStage 'enter and verify the numeric App answer' 35
+        # The numeric control is recreated when Designer finishes loading the question page.
+        Start-Sleep -Milliseconds 500
         $editHandle = Wait-For {
             $candidate = [DesignerMouse]::FindNumericEdit($appHandle, $script:sessionId)
             if ($candidate -ne [IntPtr]::Zero) { $candidate }
@@ -1580,7 +1713,7 @@ function Run-AnalyticApp($Case) {
         }
         $finish = $true
         $answerReview = 'numeric_readback'
-    } elseif ($Case.useDefaults) {
+    } elseif ($Case.useDefaults -or -not $Case.questionCount) {
         $finish = $true
         $answerReview = 'designer_defaults'
     } elseif ($Case.answers.Count) {
@@ -1643,7 +1776,29 @@ function Run-AnalyticApp($Case) {
         try { [DesignerMouse]::ReadAppErrorText($result.handle, $script:sessionId) }
         catch { "Could not read the Designer error dialog. See screenshot: $capture" }
     }
-    [DesignerMouse]::CloseModal($result.handle, $script:sessionId)
+    $retry = @{ status = 'not_needed'; selected = $false }
+    $captureResult = $null
+    if (-not $ok) {
+        $captureResult = Wait-SettledCapture $Case $started
+        $retry.status = 'skipped'
+        $retry.detail = 'Debug retry skipped for non-isolated effects or unconfirmed App answers.'
+        if ($Case.retryDebug -and $finish) {
+            try {
+                $button = [DesignerMouse]::FindOpenDebug($result.handle, $script:sessionId)
+                if ($button -eq [IntPtr]::Zero) { throw 'Open Debug was not available.' }
+                $retry.Remove('detail')
+                $debugCapture = Invoke-AppDebug $Case $captureResult $button $result.handle $retry
+                $captureResult = $debugCapture
+                if ($retry.selected) { $started = [datetime]::Parse($retry.run_started_utc).ToUniversalTime() }
+            } catch {
+                $retry.status = 'failed'
+                $retry.detail = $_.Exception.Message
+            }
+        }
+    }
+    if ([DesignerMouse]::FindDialog($script:sessionId, $result.name) -eq $result.handle) {
+        [DesignerMouse]::CloseModal($result.handle, $script:sessionId)
+    }
     Set-DesignerStage 'close the completed Analytic App' 20
     $remainingApp = Wait-For {
         $dialog = [DesignerMouse]::FindDialog($script:sessionId, $appName)
@@ -1656,11 +1811,17 @@ function Run-AnalyticApp($Case) {
     if (-not (Wait-For { [DesignerMouse]::IsWindowEnabled($script:sessionHandle) } ([Math]::Min(20, $TimeoutSeconds)))) {
         throw 'The managed Analytic App remained open.'
     }
-    if ($usedWand) { Close-ManagedWorkflow ([IO.Path]::GetFileName($Case.path)) }
-    $captureResult = Wait-SettledCapture $Case $started
+    if ($retry.tab -and $retry.status -ne 'failed') {
+        try { Close-ManagedWorkflow $retry.tab } catch { $retry.close_warning = $_.Exception.Message }
+    }
+    if ($usedWand -and ($ok -or (Get-SessionWindow).MainWindowTitle.EndsWith([IO.Path]::GetFileName($Case.path)))) {
+        Close-ManagedWorkflow ([IO.Path]::GetFileName($Case.path))
+    }
+    if (-not $captureResult) { $captureResult = Wait-SettledCapture $Case $started }
     return @{
         status = if ($captureResult.complete) { 'outputs_ready' } elseif (-not $ok) { 'app_failed' } else { 'partial_outputs' }
         app_outcome = if ($ok) { 'success' } else { 'failed' }
+        debug_retry = $retry
         detail = $detail
         workflow = $Case.path
         designer_pid = $script:sessionId
@@ -1839,6 +2000,10 @@ function Run-Case($Case) {
     if ($Case.app) { return Run-AnalyticApp $Case }
     $name = [IO.Path]::GetFileName($Case.path)
     Open-WorkflowInSession $Case.path
+    return Invoke-WorkflowRun $Case $name -CloseTab
+}
+
+function Invoke-WorkflowRun($Case, [string]$Name, [switch]$CloseTab) {
     $handle = $script:sessionHandle
     $workflowHash = if ($CaptureBrowseCache) {
         (Get-FileHash -LiteralPath $Case.path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1873,6 +2038,7 @@ function Run-Case($Case) {
         if (@(Get-RenderWorkbooks $Case).Count) { return $true }
     } $TimeoutSeconds
     $result = if ($idle) { Wait-SettledCapture $Case $freshSince }
+    if (-not $CloseTab) { return @{ idle = $idle; started = $before; capture = $result } }
     $complete = $idle -and $result.complete
     Set-DesignerStage "capture the $name result"
     $capture = Join-Path $Case.folder 'designer-result.png'

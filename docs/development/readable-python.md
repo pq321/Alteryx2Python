@@ -51,7 +51,7 @@ changed without recompilation; typed overflow/truncation; source overwrite gates
 
 Both export modes bind inputs in `parameters.py` and use `scalar.py` for scalar expressions. Package generation starts in `package_compiler.py`. The pipeline emitter orders nodes and records source locations. The lowering modules convert individual tools to operations, and `stage_emitter.py` groups compatible operations. Keep layout changes in `expression_layout.py` so line wrapping cannot change evaluation order or audit boundaries.
 
-The package template is `native-package/4.0.0` with manifest format 3. Regenerate into a fresh directory. Import `transform` and `run_pipeline` from the package root. The generated settings file is `config.toml`. Platform deployment settings have their own lifecycle.
+The package template is `native-package/4.2.0` with manifest format 3. Regenerate into a fresh directory. Import `transform` and `run_pipeline` from the package root. The generated settings file is `config.toml`. Platform deployment settings have their own lifecycle.
 
 At the default `-O2`, `business_layout.py` names data sources, sinks, operations and parameters using annotations, workbook sheets, files, fields and question labels. Resolve collisions deterministically within each namespace. Preserve business numbers, file names and external contracts. A path override must leave business identifiers stable. Keep Alteryx identifiers in `manifest.json` and `audit.json` for diagnostics.
 
@@ -62,6 +62,8 @@ Links in `README.md` and `reports/maintainability.json` come from the final sour
 `-O0` retains trace hooks and individual calls for inspection. It can expose extra unused output anchors. Both modes omit isolated statically disabled branches. Dynamic guards and boundary connections stay explicit. The `strict` and `modern` choices govern field semantics independently of the layout.
 
 User-facing package exports default to modern `-O2`. This keeps complete strings and Unicode and retains explicit string operations. The modern numeric cast policy also applies. The generator API retains strict, fully translated defaults. Only editable exports may isolate unsupported intermediate operations in `manual_steps.py`. Mark these packages `needs_edit`, record functions and anchors in the manifest, and raise at the incomplete operation. Keep comparison runs fully translated.
+
+Modern Excel exports resolve unique case-insensitive worksheet names and allow a warned sole-sheet fallback on external inputs. Terminal Excel writers may number conflicting Create sheets or save a separate file when a workbook cannot be updated. Preserve the original, warn with the actual destination and record that destination in the audit. Strict writers and workbooks consumed as intermediate inputs retain fixed destinations. A genuine write failure still surfaces after independent terminal branches run.
 
 ### How workflow simplification works
 
