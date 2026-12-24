@@ -4,11 +4,12 @@ from typing import Any
 
 import pandas as pd
 
-from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
+from alteryx2python.comparison.schema_diff import resolve_required_fields, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.field_contracts import coerce_field
 from alteryx2python.tools.join import normalize_join_key
+from alteryx2python.tools.select import resolve_select_fields
 from alteryx2python.tools.union import _expected_output_columns
 
 
@@ -52,7 +53,7 @@ def _join_by_fields(frames, keys_by_connection, output_join_only):
         fields = keys_by_connection[connection]
         if not fields or len(fields) != key_count:
             raise ValueError(f"JoinMultiple requires the same number of join fields for {connection}")
-        ensure_fields_exist(frame, fields)
+        fields = resolve_required_fields(frame, fields)
         prefixed = _prefix_frame(frame.reset_index(drop=True), connection)
         if not output_join_only:
             prefixed = prefixed.astype(object)
@@ -76,7 +77,8 @@ def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], sav
                   native_names=False, order_changed=False) -> pd.DataFrame:
     if not select_fields and not native_names:
         return joined
-    fields = {str(field["source"]): field for field in select_fields}
+    fields = {field["source"]: field for field in resolve_select_fields(joined.columns, select_fields)}
+    saved = {name.casefold() for name in saved_columns}
     keep_unknown = fields.get("*Unknown", {}).get("selected", True)
     ordered = [
         source for field in fields
@@ -90,9 +92,9 @@ def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], sav
     for source in selected:
         field = fields.get(source, {})
         rename = str(field.get("rename", source))
-        if rename == source and source.startswith("Input_#"):
+        if rename == source and not field.get("explicit_rename") and source.startswith("Input_#"):
             original = source.split("_", 2)[-1]
-            if original.casefold() not in assigned and source not in saved_columns and (native_names or original in saved_columns):
+            if original.casefold() not in assigned and source.casefold() not in saved and (native_names or original.casefold() in saved):
                 rename = original
         assigned.add(rename.casefold())
         if rename != source:

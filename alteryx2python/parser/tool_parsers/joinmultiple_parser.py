@@ -27,6 +27,7 @@ def parse_joinmultiple_config(raw_config: dict[str, Any]) -> ToolParserResult:
                     "source": str(attrs.get("field", "")),
                     "selected": str(attrs.get("selected", "True")).lower() == "true",
                     "rename": str(attrs.get("rename", attrs.get("field", ""))),
+                    **({"explicit_rename": True} if attrs.get("rename") == attrs["field"] else {}),
                 }
             )
 

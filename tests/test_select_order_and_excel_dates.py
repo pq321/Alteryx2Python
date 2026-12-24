@@ -60,6 +60,23 @@ def _add_select(builder, fields, order):
     return builder._node("Select", f"{flag}<SelectFields>{fields}</SelectFields>", (100, 100))
 
 
+@pytest.mark.parametrize("wildcard", [False, True])
+def test_select_resolves_casing_before_cast_rename_and_exclusion(tmp_path, monkeypatch, level, wildcard):
+    builder = WorkflowBuilder()
+    source = builder.add_text_input(["Trade Date", "BicCode", "Drop", "Desk"], [["Mon", "12", "x", "EQ"]])
+    select = _add_select(builder, f"""
+        <SelectField field="BICCODE" rename="BICCODE" type="Int32" selected="True"/>
+        <SelectField field="TRADE DATE" selected="True"/>
+        <SelectField field="drop" selected="False"/>
+        <SelectField field="*Unknown" selected="{wildcard}"/>
+    """, True)
+    builder.connect(source, select)
+    result = _select_output(builder, select, tmp_path, level, monkeypatch)
+    assert list(result) == ["BICCODE", "Trade Date"] + (["Desk"] if wildcard else [])
+    assert result["BICCODE"].tolist() == [12]
+    assert result.attrs["alteryx_schema"][0]["name"] == "BICCODE"
+
+
 @pytest.mark.parametrize("forced", [False, True])
 def test_select_casts_keep_colt_input_order(tmp_path, monkeypatch, level, forced):
     builder = WorkflowBuilder()

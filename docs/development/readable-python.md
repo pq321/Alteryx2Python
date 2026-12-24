@@ -51,7 +51,9 @@ changed without recompilation; typed overflow/truncation; source overwrite gates
 
 Both export modes bind inputs in `parameters.py` and use `scalar.py` for scalar expressions. Package generation starts in `package_compiler.py`. The pipeline emitter orders nodes and records source locations. The lowering modules convert individual tools to operations, and `stage_emitter.py` groups compatible operations. Keep layout changes in `expression_layout.py` so line wrapping cannot change evaluation order or audit boundaries.
 
-The package template is `native-package/4.2.0` with manifest format 3. Regenerate into a fresh directory. Import `transform` and `run_pipeline` from the package root. The generated settings file is `config.toml`. Platform deployment settings have their own lifecycle.
+The package template is `native-package/4.2.1` with manifest format 3. Regenerate into a fresh directory. Import `transform` and `run_pipeline` from the package root. The generated settings file is `config.toml`. Platform deployment settings have their own lifecycle.
+
+Select skips a missing selection with a warning only when a nonempty saved output schema contains neither its source nor its output name. Keep this evidence even if the tool preserves input order. Select, Join Multiple and Unique prefer exact field names and accept a single case-insensitive match. Preserve actual spelling unless explicitly renamed. Unique keeps the first incoming record for equal keys.
 
 At the default `-O2`, `business_layout.py` names data sources, sinks, operations and parameters using annotations, workbook sheets, files, fields and question labels. Resolve collisions deterministically within each namespace. Preserve business numbers, file names and external contracts. A path override must leave business identifiers stable. Keep Alteryx identifiers in `manifest.json` and `audit.json` for diagnostics.
 

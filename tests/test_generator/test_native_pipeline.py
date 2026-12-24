@@ -1,6 +1,7 @@
 """Synthetic, end-to-end differential coverage for native lowering stages."""
 import ast
 from copy import deepcopy
+from importlib import import_module
 import sys
 
 import pandas as pd
@@ -84,6 +85,94 @@ def _unary(tmp_path, kind, fields, rows, config, schema=None, upstream=None):
     nodes.append(_node("result", kind, config, schema))
     edges.append((source, anchor, "result", "Input"))
     return _compare(_workflow(tmp_path, nodes, edges), tmp_path)[1]
+
+
+def _compile_with_references(workflow, tmp_path, monkeypatch, level):
+    package = tmp_path / f"schema_{tmp_path.name}"
+    artifact = ModularPackageGenerator().generate(workflow, optimization_level=level, semantics="modern")
+    artifact.write(package)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    transform = import_module(package.name).transform
+    keys = artifact.config_spec.reference_key_by_node
+    return lambda **tables: transform({}, references={keys[k]: frame for k, frame in tables.items()})
+
+
+@pytest.mark.parametrize("level", [0, 2])
+@pytest.mark.parametrize("order", [False, True])
+def test_stale_select_uses_saved_output_and_current_headers(tmp_path, monkeypatch, level, order):
+    fields = [{"source": "TRADE DATE"}, {"source": "BICCODE", "rename": "BIC"}]
+    fields.extend({"source": f"F{n}", "dtype": "Int32"} for n in range(18, 30))
+    schema = {"Output": {"fields": [{"name": "BIC"}, {"name": "TRADE DATE"}]}}
+    workflow = _workflow(tmp_path, [
+        _text("seed", ["Trade Date", "BicCode"], [["Monday", "ABC"]]),
+        _node("result", "Select", {"order_changed": order, "select_fields": fields}, schema),
+    ], [("seed", "Output", "result", "Input")])
+    with pytest.warns(RuntimeWarning, match="stale Select fields.*F18.*F29"):
+        _, frames = _compare(workflow, tmp_path)
+    source = frames["seed"]["Output"]
+    transform = _compile_with_references(workflow, tmp_path, monkeypatch, level)
+    with pytest.warns(RuntimeWarning, match="stale Select fields.*F18.*F29"):
+        result = transform(seed=source)
+    assert list(result) == (["BIC", "Trade Date"] if order else ["Trade Date", "BIC"])
+    assert result.to_dict("records") == [{"Trade Date": "Monday", "BIC": "ABC"}]
+    pd.testing.assert_frame_equal(result, frames["result"]["Output"])
+    with pytest.warns(RuntimeWarning, match="stale Select fields.*F19"):
+        restored = transform(seed=source.assign(F18="42"))
+    assert restored["F18"].tolist() == [42]
+    assert str(restored["F18"].dtype) == "Int64"  # Modern storage preserves wide values.
+    assert next(field for field in restored.attrs["alteryx_schema"] if field["name"] == "F18")["type"] == "Int32"
+    with pytest.warns(RuntimeWarning), pytest.raises(KeyError, match="BICCODE"):
+        transform(seed=source.drop(columns="BicCode"))
+
+
+def test_select_chain_keeps_evidence_for_missing_fields(tmp_path, monkeypatch):
+    workflow = _workflow(tmp_path, [
+        _text("seed", ["Trade"], [["A"]]),
+        _node("first", "Select", {"order_changed": False, "select_fields": [
+            {"source": "Trade"}, {"source": "F18", "dtype": "Int32"},
+        ]}, {"fields": [{"name": "Trade"}]}),
+        _node("second", "Select", {"order_changed": False, "select_fields": [
+            {"source": "Trade", "rename": "Trade ID"}, {"source": "*Unknown"},
+        ]}),
+    ], [("seed", "Output", "first", "Input"), ("first", "Output", "second", "Input")])
+    transform = _compile_with_references(workflow, tmp_path, monkeypatch, 2)
+    with pytest.warns(RuntimeWarning, match="stale Select fields.*F18"):
+        assert transform(seed=pd.DataFrame({"Trade": ["A"]})).to_dict("records") == [{"Trade ID": "A"}]
+
+
+@pytest.mark.parametrize("level", [0, 2])
+def test_join_multiple_and_unique_preserve_actual_spelling_and_first_contract(tmp_path, monkeypatch, level):
+    join = _node("merged", "JoinMultiple", {
+        "joins": [{"connection": "#1", "fields": ["TRADE DATE"]},
+                  {"connection": "#2", "fields": ["trade date"]}],
+        "output_join_only": True,
+        "select_fields": [
+            {"source": "Input_#1_TRADE DATE"},
+            {"source": "Input_#1_CONTRACT", "rename": "Contract Number"},
+            {"source": "Input_#2_trade date", "selected": False},
+            {"source": "*Unknown"},
+        ],
+    })
+    workflow = _workflow(tmp_path, [
+        _text("trades", ["Trade Date", "Contract"], [["Jan", "Z"], ["Jan", "A"]]),
+        _text("dates", ["Trade Date", "Market"], [["Jan", "CH"]]),
+        join, _node("dedup", "Unique", {"unique_fields": ["TRADE DATE"]}),
+        _node("result", "Select", {"select_fields": [
+            {"source": "trade date"}, {"source": "contract number", "rename": "Contract ID"},
+            {"source": "MARKET"},
+        ]}),
+    ], [("trades", "Output", "merged", "Input"), ("dates", "Output", "merged", "Input"),
+        ("merged", "Output", "dedup", "Input"), ("dedup", "Unique", "result", "Input")])
+    _, frames = _compare(workflow, tmp_path)
+    assert list(frames["merged"]["Output"]) == ["Trade Date", "Contract Number", "Market"]
+    assert frames["dedup"]["Duplicates"]["Contract Number"].tolist() == ["A"]
+    transform = _compile_with_references(workflow, tmp_path, monkeypatch, level)
+    trades = frames["trades"]["Output"]
+    for data, contract in [(trades, "Z"), (trades.iloc[::-1], "A")]:
+        result = transform(trades=data, dates=frames["dates"]["Output"])
+        if level == 0:
+            result = next(table for table in result.values() if "Contract ID" in table)
+        assert result.to_dict("records") == [{"Trade Date": "Jan", "Contract ID": contract, "Market": "CH"}]
 
 
 @pytest.mark.parametrize(

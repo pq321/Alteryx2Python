@@ -231,9 +231,11 @@ def _assert_select_contract(
 
 
 def _select_expected_columns(input_frame: pd.DataFrame, config: dict[str, Any]) -> list[str]:
-    from alteryx2python.tools.select import _preserves_cast_order, _projection_order
+    from alteryx2python.tools.select import _projection_order, active_select_fields, saved_column_order
 
     fields = [field for field in config.get("select_fields", []) if isinstance(field, dict)]
+    saved = _expected_output_columns(config.get("expected_output_schema"))
+    fields, _ = active_select_fields(input_frame.columns, fields, saved)
     explicit_sources = {str(field.get("source")) for field in fields if field.get("source") != "*Unknown"}
     columns: list[str] = []
     for field in fields:
@@ -245,14 +247,9 @@ def _select_expected_columns(input_frame: pd.DataFrame, config: dict[str, Any]) 
         elif source:
             columns.append(str(field.get("rename", source)))
     explicit = [field for field in fields if field.get("selected", True) and field.get("source") != "*Unknown"]
-    if _preserves_cast_order(config.get("order_changed"), explicit):
-        columns = _projection_order(input_frame.columns, explicit, columns)
-    expected_output_columns = _expected_output_columns(config.get("expected_output_schema"))
-    if expected_output_columns:
-        ordered = [column for column in expected_output_columns if column in columns]
-        extras = [column for column in columns if column not in ordered]
-        return [*ordered, *extras]
-    return columns
+    if config.get("order_changed") is False:
+        return _projection_order(input_frame.columns, explicit, columns)
+    return saved_column_order(columns, saved) if saved else columns
 
 
 def _assert_formula_contract(

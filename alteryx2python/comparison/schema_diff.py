@@ -18,6 +18,29 @@ def ensure_fields_exist(frame: pd.DataFrame, field_names: Iterable[str]) -> None
         raise KeyError(f"Missing input fields: {missing_text}")
 
 
+def resolve_field_names(columns, names):
+    """Prefer exact spelling, accept a unique case match and leave missing names for the caller."""
+    exact = set(columns)
+    folded = {}
+    for column in columns:
+        if isinstance(column, str):
+            folded.setdefault(column.casefold(), []).append(column)
+    resolved = {}
+    for name in names:
+        matches = [] if name in exact else folded.get(name.casefold(), [])
+        if len(matches) > 1:
+            raise KeyError(f"Ambiguous input field {name!r}: {matches}")
+        resolved[name] = matches[0] if matches else name
+    return resolved
+
+
+def resolve_required_fields(frame, names):
+    actual = resolve_field_names(frame.columns, names)
+    fields = [actual[name] for name in names]
+    ensure_fields_exist(frame, fields)
+    return fields
+
+
 def snapshot_schema(frame: pd.DataFrame) -> SchemaSnapshot:
     return {
         "columns": list(frame.columns),

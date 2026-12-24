@@ -21,6 +21,7 @@ def parse_select_config(raw_config: dict[str, Any], *, default_rename: bool = Tr
             {
                 "source": source,
                 "rename": rename,
+                **({"explicit_rename": True} if field_attrs.get("rename") == source else {}),
                 "selected": str(field_attrs.get("selected", "True")).lower() == "true",
                 "dtype": dtype,
                 "forced": str(field_attrs.get("forced", "False")).lower() == "true",

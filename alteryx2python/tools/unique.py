@@ -4,9 +4,15 @@ from typing import Any
 
 import pandas as pd
 
-from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
+from alteryx2python.comparison.schema_diff import resolve_required_fields, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
+
+
+def unique_groups(frame, fields):
+    keys = resolve_required_fields(frame, fields) if fields else list(frame.columns)
+    ordered = frame.sort_values(keys, kind="stable", na_position="first")
+    return ordered, ordered.duplicated(subset=keys, keep="first")
 
 
 def unique_tool(
@@ -20,12 +26,7 @@ def unique_tool(
     if not isinstance(input_frame, pd.DataFrame):
         raise TypeError("Input anchor must contain a pandas DataFrame")
     unique_fields = [str(field) for field in config.get("unique_fields", [])]
-    if not unique_fields:
-        unique_fields = list(input_frame.columns)
-    ensure_fields_exist(input_frame, unique_fields)
-
-    ordered = input_frame.sort_values(unique_fields, kind="stable", na_position="first")
-    duplicate_mask = ordered.duplicated(subset=unique_fields, keep="first")
+    ordered, duplicate_mask = unique_groups(input_frame, unique_fields)
     unique_output = ordered.loc[~duplicate_mask].copy()
     duplicate_output = ordered.loc[duplicate_mask].copy()
     outputs = {"Unique": unique_output, "Duplicates": duplicate_output}
@@ -37,7 +38,7 @@ def unique_tool(
         outputs=outputs,
         status="success",
         config={
-            "unique_fields": unique_fields,
+            "unique_fields": unique_fields or list(input_frame.columns),
             "input_schema": snapshot_schema(input_frame),
             "unique_schema": snapshot_schema(unique_output),
             "duplicate_schema": snapshot_schema(duplicate_output),

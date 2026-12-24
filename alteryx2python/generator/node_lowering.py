@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import inspect
-from itertools import groupby
 import textwrap
 from pprint import pformat
 from typing import Any
@@ -23,7 +22,7 @@ from alteryx2python.generator.binding_lowering import (
     lower_action_sqlite,
     lower_action_tabular,
 )
-from alteryx2python.generator.expression_layout import column_list, row_helper, series_assignment
+from alteryx2python.generator.expression_layout import row_helper, series_assignment
 from alteryx2python.generator.field_lowering import (
     _binding_params,
     _collect_expr_params,
@@ -51,51 +50,6 @@ def _normalized_control_anchor(node, spec, arguments):
     return config.get("control_anchor") or (
         "Control" if "Control" in arguments else spec.control_param or "Control"
     )
-
-
-def _compact_select_field(field: dict[str, Any]) -> str | dict[str, Any]:
-    source = field["source"]
-    rename = field.get("rename", source)
-    dtype = field.get("dtype")
-    selected = bool(field.get("selected", True))
-    size = field.get("size")
-    if not selected:
-        return {"source": source, "selected": False}
-    if rename == source and dtype is None and size is None:
-        return source
-    compact: dict[str, Any] = {"source": source}
-    if rename != source:
-        compact["rename"] = rename
-    if dtype is not None:
-        compact["dtype"] = dtype
-    if size is not None:
-        compact["size"] = size
-    return compact
-
-
-def _select_assignment(fields):
-    """Factor repeated declarations without moving the wildcard or any explicit field."""
-    items = [_compact_select_field(field) for field in fields]
-    if all(isinstance(field, str) for field in items):
-        return column_list("select_fields = ", items)
-
-    def options(field):
-        if isinstance(field, dict):
-            return {key: value for key, value in field.items() if key != "source"}
-        return None
-
-    lines = ["select_fields = ["]
-    for settings, group in groupby(items, options):
-        block = list(group)
-        if len(block) < 4:
-            lines.extend(f"    {field!r}," for field in block)
-        elif settings is None:
-            lines.extend(column_list("    *", block, ","))
-        else:
-            attributes = ", ".join(f"{key!r}: {value!r}" for key, value in settings.items())
-            lines.append("    *({'source': column, " + attributes + "}")
-            lines.extend(column_list("      for column in ", [item["source"] for item in block], "),"))
-    return [*lines, "]"]
 
 
 def _compact_summarize_field(field: dict[str, Any]) -> dict[str, Any]:
@@ -235,23 +189,10 @@ def _lower_pure_node(
         return lines, imps, params_used, [], False, {}
 
     if kind == "Unique":
-        u_fields = cfg.get("unique_fields")
-        subset = repr(u_fields) if u_fields else f"list({frame}.columns)"
-        lines = [
-            f"keys = {subset}",
-            f'ordered = {frame}.sort_values(keys, kind="stable", na_position="first")',
-        ]
-        lines.append('duplicate = ordered.duplicated(subset=keys, keep="first")')
-        want_u = "Unique" in consumed_anchors or not consumed_anchors
-        want_d = "Duplicates" in consumed_anchors
-        if want_u and not want_d:
-            lines.append("return ordered.loc[~duplicate].copy()")
-            return lines, imps, params_used, [], True, dict(in_kinds)
-        if want_d and not want_u:
-            lines.append("return ordered.loc[duplicate].copy()")
-            return lines, imps, params_used, [], True, dict(in_kinds)
-        lines.append("return ordered.loc[~duplicate].copy(), ordered.loc[duplicate].copy()")
-        return lines, imps, params_used, [], False, dict(in_kinds)
+        from alteryx2python.generator.native_tabular import lower_unique
+
+        lines = lower_unique(emitter, frame, repr(cfg.get("unique_fields", [])), outputs)
+        return lines, imps, params_used, [], len(outputs) == 1, dict(in_kinds)
 
     if kind == "RecordID":
         from alteryx2python.generator.native_tabular import lower_tabular
@@ -579,11 +520,8 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
                 False,
                 {},
             )
-        from alteryx2python.tools.select import (
-            _expected_output_columns,
-            _normalize_select_fields,
-            project_select,
-        )
+        from alteryx2python.generator.native_tabular import lower_select
+        from alteryx2python.tools.select import _normalize_select_fields
 
         fields = _normalize_select_fields(cfg)
         lines = []
@@ -593,17 +531,17 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
             control, choices = selection
             param = param_names[control]
             params_used.add(param)
+            from alteryx2python.comparison.schema_diff import resolve_field_names
+
             parse_states = emitter.linker.function(select_field_states)
+            resolve = emitter.linker.function(resolve_field_names)
             lines = [
                 f"states = {parse_states}({param}, {choices!r})",
                 *_format_list_assignment("base_fields", fields),
-                f"fields = [{{**field, 'selected': (field['source'] == '*Unknown' or field['source'] in {frame}.columns)"
+                f"available = {resolve}({frame}.columns, [f['source'] for f in base_fields])",
+                f"fields = [{{**field, 'selected': (field['source'] == '*Unknown' or available[field['source']] in {frame}.columns)"
                 " and states.get(field['source'], field['selected'])} for field in base_fields]",
             ]
-            fields_arg = "fields"
-        else:
-            lines.extend(_select_assignment(fields))
-            fields_arg = "select_fields"
         explicit = {field["source"] for field in fields}
         unknown = any(field["source"] == "*Unknown" and field["selected"] for field in fields)
         out_kinds = {name: value for name, value in in_kinds.items() if unknown and name not in explicit}
@@ -614,23 +552,7 @@ def _lower_projection(emitter, node, cfg, frame, consumed_anchors, param_names, 
                 out_kinds[field["rename"]] = (
                     _declared_field_kind(dtype) if dtype else in_kinds.get(source, "any")
                 )
-        order_changed = cfg.get("order_changed")
-        if not selection:
-            from alteryx2python.generator.native_tabular import simple_projection
-
-            projection = simple_projection(emitter, frame, cfg, fields, preserve_order=order_changed is False)
-            if projection:
-                return projection, imps, params_used, [], True, out_kinds
-        kernel = emitter.linker.function(project_select)
-        expected = [] if order_changed is False else _expected_output_columns(cfg.get("expected_output_schema"))
-        saved = repr(expected)
-        if len(saved) > 40:
-            lines.extend(column_list("saved_columns = ", expected))
-            saved = "saved_columns"
-        lines.append(
-            f"return {kernel}({frame}, {fields_arg}, order_changed={order_changed!r}, "
-            f"saved_columns={saved}, semantics={emitter.semantics!r})"
-        )
+        lines.extend(lower_select(emitter, frame, cfg, fields, dynamic=bool(selection)))
         return lines, imps, params_used, [], not selection, out_kinds
 
     if kind == "Formula":

@@ -1,10 +1,9 @@
 """Configuration-specific pandas templates shared by every compiled workflow."""
 from itertools import groupby
+from typing import Any
 
 from alteryx2python.generator.expression_layout import column_list
-from alteryx2python.generator.native_fields import coerce
 from alteryx2python.generator.source_linker import UnsupportedLowering
-from alteryx2python.tools.field_contracts import field_contract
 
 
 def lower_bound_tabular(compiler, kind, config, frame, roots, bound, outputs=None):
@@ -59,41 +58,89 @@ def lower_bound_tabular(compiler, kind, config, frame, roots, bound, outputs=Non
             f"return {infer}(pd.DataFrame(rows, columns=fields, dtype=object))",
         ]
     if kind == "Unique" and "unique_fields" in roots:
-        selections = {"Unique": "~duplicate", "Duplicates": "duplicate"}
-        return [
-            f"keys = {bound('unique_fields')} or list({frame}.columns)",
-            f'ordered = {frame}.sort_values(keys, kind="stable", na_position="first")',
-            'duplicate = ordered.duplicated(subset=keys, keep="first")',
-            "return " + ", ".join(
-                f"ordered.loc[{selections[anchor]}].copy()" for anchor in (outputs or ("Unique", "Duplicates"))
-            ),
-        ]
+        return lower_unique(compiler, frame, bound("unique_fields"), outputs)
     return None
 
 
-def simple_projection(compiler, frame, config, fields, *, preserve_order):
+def lower_unique(compiler, frame, keys, outputs=None):
+    from alteryx2python.tools.unique import unique_groups
+
+    group = compiler.linker.function(unique_groups)
+    masks = {"Unique": "~duplicate", "Duplicates": "duplicate"}
+    return [
+        f"ordered, duplicate = {group}({frame}, {keys})",
+        "return " + ", ".join(
+            f"ordered.loc[{masks[anchor]}].copy()" for anchor in (outputs or ("Unique", "Duplicates"))
+        ),
+    ]
+
+
+def _compact_select_field(field: dict[str, Any]) -> str | dict[str, Any]:
+    source = field["source"]
+    rename = field.get("rename", source)
+    dtype = field.get("dtype")
+    selected = bool(field.get("selected", True))
+    size = field.get("size")
+    if not selected:
+        return {"source": source, "selected": False}
+    if rename == source and not field.get("explicit_rename") and dtype is None and size is None:
+        return source
+    compact: dict[str, Any] = {"source": source}
+    if rename != source:
+        compact["rename"] = rename
+    if field.get("explicit_rename"):
+        compact["explicit_rename"] = True
+    if dtype is not None:
+        compact["dtype"] = dtype
+    if size is not None:
+        compact["size"] = size
+    return compact
+
+
+def _select_assignment(fields):
+    """Factor repeated declarations without moving the wildcard or any explicit field."""
+    items = [_compact_select_field(field) for field in fields]
+    if all(isinstance(field, str) for field in items):
+        return column_list("select_fields = ", items)
+
+    def options(field):
+        if isinstance(field, dict):
+            return {key: value for key, value in field.items() if key != "source"}
+        return None
+
+    lines = ["select_fields = ["]
+    for settings, group in groupby(items, options):
+        block = list(group)
+        if len(block) < 4:
+            lines.extend(f"    {field!r}," for field in block)
+        elif settings is None:
+            lines.extend(column_list("    *", block, ","))
+        else:
+            attributes = ", ".join(f"{key!r}: {value!r}" for key, value in settings.items())
+            lines.append("    *({'source': column, " + attributes + "}")
+            lines.extend(column_list("      for column in ", [item["source"] for item in block], "),"))
+    return [*lines, "]"]
+
+
+def simple_projection(compiler, frame, fields, *, preserve_order):
     """Emit native pandas for a fixed column list with optional renames."""
     from alteryx2python.tools.formula import convert_formula_field
-    from alteryx2python.tools.select import SUPPORTED_TYPE_MAP, _expected_output_columns, inherit_projection
+    from alteryx2python.comparison.schema_diff import resolve_field_names
+    from alteryx2python.tools.select import SUPPORTED_TYPE_MAP, inherit_projection
 
     selected = [field for field in fields if field["selected"]]
     if not selected or any(f["source"] == "*Unknown" or (f["dtype"] and f["dtype"] not in SUPPORTED_TYPE_MAP)
                            for f in selected):
         return None
     sources = [f["source"] for f in selected]
-    if len(set(sources)) != len(sources) or len({f["rename"] for f in selected}) != len(selected):
+    if (len({name.casefold() for name in sources}) != len(sources)
+            or len({f["rename"].casefold() for f in selected}) != len(selected)):
         return None
-    if not preserve_order:
-        saved = _expected_output_columns(config.get("expected_output_schema"))
-        if saved and saved != [field["rename"] for field in selected]:
-            return None
-    rename = {f["source"]: f["rename"] for f in selected if f["source"] != f["rename"]}
-    columns = repr(sources)
-    lines = []
-    if len(columns) > 60 or (len(sources) >= 3 and all(field["dtype"] for field in selected)):
-        lines = column_list("_columns = ", sources)
-        columns = "_columns"
-    ordered = f"sorted({columns}, key={frame}.columns.get_loc)" if preserve_order and len(sources) > 1 else columns
+    rename = {f["source"]: f["rename"] for f in selected if f["source"] != f["rename"] or f.get("explicit_rename")}
+    resolve = compiler.linker.function(resolve_field_names)
+    lines = column_list(f"_sources = {resolve}({frame}.columns, ", sources, ")")
+    lines.append("_columns = list(_sources.values())")
+    ordered = f"sorted(_columns, key={frame}.columns.get_loc)" if preserve_order and len(sources) > 1 else "_columns"
     lines.append(f"selected = {frame}.loc[:, {ordered}].copy()")
     # Keep adjacent casts in saved order, including their failure order.
     for (dtype, size), group in groupby(selected, lambda field: (field["dtype"], field["size"])):
@@ -103,18 +150,48 @@ def simple_projection(compiler, frame, config, fields, *, preserve_order):
         cast = compiler.linker.function(convert_formula_field)
         options = f"{dtype!r}, {size!r}, semantics={compiler.semantics!r}"
         if len(names) < 3:
-            lines.extend(f"{cast}(selected, {name!r}, {options})" for name in names)
-        else:
-            if names == sources:
-                lines.append(f"for _column in {columns}:")
-            else:
-                lines.extend(column_list("for _column in ", names, ":"))
+            lines.extend(f"{cast}(selected, _sources[{name!r}], {options})" for name in names)
+        elif names == sources:
+            lines.append("for _column in _columns:")
             lines.append(f"    {cast}(selected, _column, {options})")
+        else:
+            lines.extend(column_list("for _column in ", names, ":"))
+            lines.append(f"    {cast}(selected, _sources[_column], {options})")
     if rename:
-        lines.extend([f"rename = {rename!r}", "selected.rename(columns=rename, inplace=True)"])
+        lines.extend([f"rename = {{_sources[k]: v for k, v in {rename!r}.items()}}",
+                      "selected.rename(columns=rename, inplace=True)"])
     inherit = compiler.linker.function(inherit_projection)
     names = ", rename" if rename else ""
     lines.append(f"return {inherit}(selected{names})")
+    return lines
+
+
+def lower_select(compiler, frame, config, fields, *, dynamic=False):
+    """Share the runtime schema rules across standalone and package exports."""
+    from alteryx2python.tools.select import _expected_output_columns, project_select
+
+    order = config.get("order_changed")
+    saved = _expected_output_columns(config.get("expected_output_schema"))
+    outputs = [f["rename"] for f in fields if f["source"] != "*Unknown" and f["selected"]]
+    # Even when order is unchanged, a partial saved schema can identify obsolete selections.
+    if order is False and not dynamic and set(outputs).issubset(saved):
+        saved = []
+    if not dynamic and (not saved or saved == outputs):
+        projection = simple_projection(compiler, frame, fields, preserve_order=order is False)
+        if projection:
+            return projection
+
+    lines = [] if dynamic else _select_assignment(fields)
+    argument = "fields" if dynamic else "select_fields"
+    expected = repr(saved)
+    if len(expected) > 40:
+        lines.extend(column_list("saved_columns = ", saved))
+        expected = "saved_columns"
+    kernel = compiler.linker.function(project_select)
+    lines.append(
+        f"return {kernel}({frame}, {argument}, order_changed={order!r}, "
+        f"saved_columns={expected}, semantics={compiler.semantics!r})"
+    )
     return lines
 
 
@@ -168,55 +245,9 @@ def lower_tabular(compiler, kind, config, frame):
         function = compiler.linker.function(bin_selected_fields)
         return [f'return {function}({frame}, {config["fields"]!r}, {config["bins"]!r}, {config["binning_method"]!r})']
     if kind == 'Select':
-        from alteryx2python.tools.select import _normalize_select_fields, _expected_output_columns
-        fields = _normalize_select_fields(config)
-        if projection := simple_projection(compiler, frame, config, fields, preserve_order=config.get("order_changed") is False):
-            return projection
-        explicit = [field['source'] for field in fields if field['source'] != '*Unknown']
-        selected = [field for field in fields if field['selected'] and field['source'] != '*Unknown']
-        names = [field['rename'] for field in selected]
-        if len(set(names)) != len(names):
-            raise UnsupportedLowering('Duplicate selected output names')
-        unknown = any(field['source'] == '*Unknown' and field['selected'] for field in fields)
-        lines = ['columns = {}', 'names = []'] if unknown else []
-        fixed_columns = []
-        for field in fields:
-            if not field['selected']:
-                continue
-            source, target = field['source'], field['rename']
-            if source == '*Unknown':
-                lines += [f'for column in {frame}.columns:', f'    if column not in {explicit!r} and column not in columns:',
-                          '        names.append(column)', f'        columns[column] = {frame}[column].copy()']
-            else:
-                expression = coerce(compiler, f"{frame}[{source!r}]", field["dtype"], field.get('size'))
-                if unknown:
-                    lines += [f'names.append({target!r})', f'columns[{target!r}] = {expression}']
-                else:
-                    fixed_columns.append(f'{target!r}: {expression}')
-        if unknown:
-            lines += ['if len(set(names)) != len(names):', '    raise ValueError("Duplicate output field names")',
-                      f'output = pd.DataFrame(columns, index={frame}.index)']
-        else:
-            lines += [f'output = pd.DataFrame({{{", ".join(fixed_columns)}}}, index={frame}.index)']
-        order = _expected_output_columns(config.get('expected_output_schema'))
-        if order:
-            lines += [f'ordered = [name for name in {order!r} if name in output.columns]',
-                      'output = output.reindex(columns=ordered + [name for name in output.columns if name not in ordered])']
-        declarations = {field['rename']: field_contract(field['dtype'], field.get('size')) for field in selected if field['dtype']}
-        if len(declarations) == len(selected) and not any(field['source'] == '*Unknown' and field['selected'] for field in fields):
-            schema = [{'name': field['rename'], **declarations[field['rename']]} for field in selected]
-            lines += [f'output.attrs["alteryx_schema"] = {schema!r}']
-            if order:
-                lines += ['by_name = {field["name"]: field for field in output.attrs["alteryx_schema"]}',
-                          'output.attrs["alteryx_schema"] = [by_name[name] for name in output.columns]']
-        else:
-            renames = {field['rename']: field['source'] for field in selected}
-            lines += [f'inherited = {{field["name"]: field for field in {frame}.attrs.get("alteryx_schema", [])}}',
-                      'schema = []', 'for name in output.columns:', f'    source = {renames!r}.get(name, name)',
-                      f'    declaration = {declarations!r}.get(name, inherited.get(source))',
-                      '    if declaration:', '        schema.append({**declaration, "name": name})',
-                      'output.attrs["alteryx_schema"] = schema']
-        return lines + ['return output']
+        from alteryx2python.tools.select import _normalize_select_fields
+
+        return lower_select(compiler, frame, config, _normalize_select_fields(config))
     if kind == 'Sort':
         from alteryx2python.tools.sort import _is_ascending, sort_binary_frame, sort_frame, sort_locale_name
         fields = config.get('sort_fields', [])
@@ -234,11 +265,7 @@ def lower_tabular(compiler, kind, config, frame):
         sort = compiler.linker.function(sort_binary_frame)
         return [f'return {sort}({frame}, {keys}, {directions!r})']
     if kind == 'Unique':
-        fields = config.get('unique_fields')
-        subset = repr(fields) if fields else f'list({frame}.columns)'
-        return [f'keys = {subset}', f'ordered = {frame}.sort_values(keys, kind="stable", na_position="first")',
-                'duplicate = ordered.duplicated(subset=keys, keep="first")',
-                'return ordered.loc[~duplicate].copy(), ordered.loc[duplicate].copy()']
+        return lower_unique(compiler, frame, repr(config.get("unique_fields", [])))
     if kind == 'RecordID':
         from alteryx2python.tools.recordid import TYPE_MAP, recordid_frame
         field, start, position = config.get('field_name', 'RecordID'), int(config.get('start_value', 1)), int(config.get('position', 0))

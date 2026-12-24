@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import pandas as pd
 
-from alteryx2python.comparison.schema_diff import ensure_fields_exist, snapshot_schema
+from alteryx2python.comparison.schema_diff import ensure_fields_exist, resolve_field_names, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.field_contracts import DEFAULT_SIZES, OPAQUE_TYPES, TEMPORAL_TYPES, coerce_field, field_contract
@@ -65,7 +66,8 @@ def _normalize_select_fields(config: dict[str, Any]) -> list[dict[str, Any]]:
         dtype = entry.get("dtype")
         selected = bool(entry.get("selected", True))
         normalized.append({"source": source, "rename": rename, "dtype": dtype, "selected": selected,
-                           "size": entry.get("size"), "forced": entry.get("forced", False)})
+                           "size": entry.get("size"), "forced": entry.get("forced", False),
+                           **({"explicit_rename": True} if entry.get("explicit_rename") else {})})
     return normalized
 
 
@@ -81,11 +83,6 @@ def _convert_series(series: pd.Series, dtype: str | None, size=None, *, semantic
     if dtype not in SUPPORTED_TYPE_MAP and dtype not in TEMPORAL_TYPES | OPAQUE_TYPES:
         raise ValueError(f"Unsupported Select dtype conversion: {dtype}")
     return coerce_field(series, dtype, size, semantics=semantics)
-
-
-def _preserves_cast_order(order_changed, _selected):
-    """Keep the Phase 1 contract helper compatible with saved Select ordering."""
-    return order_changed is False
 
 
 def _projection_order(input_columns, selected_fields, output_columns):
@@ -105,26 +102,44 @@ def inherit_projection(selected, rename=None):
     return selected
 
 
+def resolve_select_fields(columns, fields):
+    names = resolve_field_names(columns, (f["source"] for f in fields if f["source"] != "*Unknown"))
+    for field in fields:
+        source = field["source"]
+        actual = names.get(source, source)
+        rename = field.get("rename", source)
+        if rename == source and not field.get("explicit_rename"):
+            rename = actual
+        yield {**field, "source": actual, "rename": rename}
+
+
+def active_select_fields(columns, fields, saved_columns):
+    """A missing field is stale only with independent evidence from the saved output."""
+    saved = {name.casefold() for name in saved_columns}
+    stale = []
+    active = []
+    for field in resolve_select_fields(columns, fields):
+        source = field["source"]
+        if (field.get("selected", True) and source != "*Unknown" and source not in columns
+                and saved and source.casefold() not in saved and field["rename"].casefold() not in saved):
+            stale.append(source)
+            continue
+        active.append(field)
+    return active, stale
+
+
 def project_select(input_frame, select_fields, order_changed=None, saved_columns=(), *, semantics="strict"):
     """Apply the saved Select projection and carry declarations with the output."""
-    select_fields = [
-        {"source": field, "rename": field, "dtype": None, "selected": True, "size": None, "forced": False}
-        if isinstance(field, str)
-        else {
-            "source": field["source"],
-            "rename": field.get("rename", field["source"]),
-            "dtype": normalize_select_type(field.get("dtype")),
-            "selected": field.get("selected", True),
-            "size": field.get("size"),
-            "forced": field.get("forced", False),
-        }
-        for field in select_fields
-    ]
+    fields = [{"source": f} if isinstance(f, str) else f for f in select_fields]
+    select_fields, stale = active_select_fields(input_frame.columns, fields, saved_columns)
+    if stale:
+        warnings.warn("Skipping stale Select fields absent from input and saved output: " + ", ".join(stale),
+                      RuntimeWarning, stacklevel=2)
     explicit_sources = {field["source"] for field in select_fields if field["source"] != "*Unknown"}
     selected_explicit_fields = [
         field
         for field in select_fields
-        if field["selected"] and field["source"] != "*Unknown"
+        if field.get("selected", True) and field["source"] != "*Unknown"
     ]
     ensure_fields_exist(input_frame, [field["source"] for field in selected_explicit_fields])
 
@@ -133,7 +148,7 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
     output_columns: dict[str, pd.Series] = {}
     output_names: list[str] = []
     for field in select_fields:
-        if not field["selected"]:
+        if not field.get("selected", True):
             continue
         if field["source"] == "*Unknown":
             for column in input_frame.columns:
@@ -143,6 +158,7 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
                     output_columns[column] = input_frame[column].copy()
             continue
         output_names.append(field["rename"])
+        field["dtype"] = normalize_select_type(field.get("dtype"))
         output_columns[field["rename"]] = _convert_series(
             input_frame[field["source"]],
             field["dtype"],
@@ -154,8 +170,8 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
     if preserve_input_order:
         output_names = _projection_order(input_frame.columns, selected_explicit_fields, output_names)
     output_frame = pd.DataFrame(output_columns, index=input_frame.index, columns=output_names)
-    if not preserve_input_order:
-        output_frame = _order_output_frame(output_frame, saved_columns)
+    if not preserve_input_order and saved_columns:
+        output_frame = output_frame.reindex(columns=saved_column_order(output_names, saved_columns))
     inherited = {item['name']: item for item in input_frame.attrs.get('alteryx_schema', [])}
     schemas = []
     for column in output_frame.columns:
@@ -201,12 +217,11 @@ def select_tool(
     return outputs
 
 
-def _order_output_frame(output_frame, expected_columns):
-    if not expected_columns:
-        return output_frame
-    ordered = [column for column in expected_columns if column in output_frame.columns]
-    extras = [column for column in output_frame.columns if column not in ordered]
-    return output_frame.reindex(columns=[*ordered, *extras])
+def saved_column_order(columns, expected_columns):
+    actual = resolve_field_names(columns, expected_columns)
+    present = set(columns)
+    ordered = dict.fromkeys(name for name in actual.values() if name in present)
+    return [*ordered, *(column for column in columns if column not in ordered)]
 
 
 def _expected_output_columns(schema: Any) -> list[str]:

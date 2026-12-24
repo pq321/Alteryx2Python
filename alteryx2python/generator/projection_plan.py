@@ -52,7 +52,8 @@ def _plain_projection(node, upstream):
         len(fields) == len(upstream)
         and bool(fields)
         and all(
-            not f.get("dtype") and not f.get("forced") and f.get("rename", f["source"]) == f["source"]
+            not f.get("dtype") and not f.get("forced") and not f.get("explicit_rename")
+            and f.get("rename", f["source"]) == f["source"]
             for f in fields
         )
         and {f["source"] for f in fields} == upstream.keys()
@@ -266,6 +267,18 @@ def _merge(first, second, workflow, expressions):
     cfg1, cfg2 = first.normalized_config, second.normalized_config
     kind = first.tool_type
     if kind == "Select":
+        # Composing projections discards the first saved schema. A field missing
+        # from either saved output needs its own runtime presence check.
+        from alteryx2python.tools.select import _expected_output_columns
+
+        for node in (first, second):
+            saved = set(_expected_output_columns(node.expected_output_schema))
+            if saved and any(
+                f.get("selected", True) and f["source"] != "*Unknown"
+                and f.get("rename", f["source"]) not in saved
+                for f in node.normalized_config.get("select_fields", [])
+            ):
+                return None
         composed = _compose_select_configs(
             {**cfg1, "expected_output_schema": first.expected_output_schema},
             cfg2,
@@ -482,6 +495,8 @@ def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[
 
     fields1 = _normalize_select_fields(cfg1)
     fields2 = _normalize_select_fields(cfg2)
+    if any(field.get("explicit_rename") for field in (*fields1, *fields2)):
+        return None
     input_fields1 = [f for f in fields1 if f["source"] != "*Unknown"]
     sources1 = {f["source"] for f in input_fields1}
     if len(sources1) != len(input_fields1):

@@ -44,6 +44,23 @@ def test_select_rejects_missing_input_field(sample_frame, workflow_context):
         )
 
 
+@pytest.mark.parametrize("saved", [[], ["SOURCE"], ["ALIAS"]])
+def test_missing_required_selection_is_not_stale(sample_frame, workflow_context, saved):
+    config = {"select_fields": [{"source": "source", "rename": "alias"}],
+              "expected_output_schema": {"fields": [{"name": name} for name in saved]}}
+    with pytest.raises(KeyError, match="Missing input fields: source"):
+        select_tool({"Input": sample_frame}, config, workflow_context)
+
+
+def test_select_prefers_exact_match_and_refuses_ambiguous_case(workflow_context):
+    frame = pd.DataFrame({"Id": [1], "ID": [2]})
+    config = {"select_fields": [{"source": "Id"}], "expected_output_schema": {"fields": [{"name": "X"}]}}
+    assert select_tool({"Input": frame}, config, workflow_context)["Output"]["Id"].tolist() == [1]
+    config["select_fields"] = [{"source": "id"}]
+    with pytest.raises(KeyError, match="Ambiguous input field"):
+        select_tool({"Input": frame}, config, workflow_context)
+
+
 def test_select_rejects_duplicate_output_names(sample_frame, workflow_context):
     with pytest.raises(ValueError, match="Duplicate output field names"):
         select_tool(
