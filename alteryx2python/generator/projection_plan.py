@@ -227,7 +227,8 @@ def _input_demand(node, needed, before, expressions, repeated):
     if kind == "Select":
         fields = cfg.get("select_fields", [])
         selected = [f for f in fields if f.get("selected", True)]
-        if not selected or any(f["source"] == "*Unknown" for f in selected):
+        if not selected or any(f["source"] == "*Unknown" or f["source"].casefold().startswith("input_#")
+                               for f in selected):
             return None, False
         names = {(f.get("rename") or f["source"]).casefold() for f in selected}
         if len(names) != len(selected):
@@ -495,7 +496,8 @@ def _compose_select_configs(cfg1: dict[str, Any], cfg2: dict[str, Any]) -> dict[
 
     fields1 = _normalize_select_fields(cfg1)
     fields2 = _normalize_select_fields(cfg2)
-    if any(field.get("explicit_rename") for field in (*fields1, *fields2)):
+    if any(field.get("explicit_rename") or field["source"].casefold().startswith("input_#")
+           for field in (*fields1, *fields2)):
         return None
     input_fields1 = [f for f in fields1 if f["source"] != "*Unknown"]
     sources1 = {f["source"] for f in input_fields1}

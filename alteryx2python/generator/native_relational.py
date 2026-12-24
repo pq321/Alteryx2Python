@@ -141,9 +141,8 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
             lines.append(f'joined = {join}(streams, {keys!r}, {config.get("output_join_only", True)!r})')
         select = compiler.linker.function(_apply_select)
         saved_columns = _expected_output_columns(config.get('expected_output_schema'))
-        native_names = 'output_join_only' in config
         return lines + [f'return {select}(joined, {config.get("select_fields", [])!r}, '
-                        f'{saved_columns!r}, native_names={native_names!r}, '
+                        f'{saved_columns!r}, '
                         f'order_changed={config.get("order_changed", False)!r}).reset_index(drop=True)']
     if kind == 'Union':
         from alteryx2python.tools.union import (

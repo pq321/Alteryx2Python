@@ -39,6 +39,8 @@ def parse_joinmultiple_config(raw_config: dict[str, Any]) -> ToolParserResult:
             "cartesian_mode": child(raw_config, "CartesianMode").get("text", "Error"),
             "output_join_only": str(attributes(raw_config.get("OutputJoinOnly")).get("value", "False")).lower()
             == "true",
+            "order_changed": str(attributes(select_config.get("OrderChanged")).get("value", "False")).lower()
+            == "true",
             "select_fields": select_fields,
         }
     )

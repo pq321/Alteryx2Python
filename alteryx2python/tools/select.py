@@ -91,14 +91,24 @@ def _projection_order(input_columns, selected_fields, output_columns):
     return sorted(dict.fromkeys(output_columns), key=lambda name: positions[sources.get(name, name)])
 
 
+def _keep_join_sources(aliases, output, origins):
+    if aliases:
+        output.attrs["join_multiple_sources"] = {
+            source: name for source, name in aliases.items()
+            if name in output.columns and origins.get(name, name) == name
+        }
+
+
 def inherit_projection(selected, rename=None):
     """Carry only declarations belonging to the selected and renamed fields."""
     origins = {new: old for old, new in (rename or {}).items()}
     inherited = {f["name"]: f for f in selected.attrs.get("alteryx_schema", [])}
+    aliases = selected.attrs.get("join_multiple_sources")
     selected.attrs = {"alteryx_schema": [
         {**inherited[source], "name": name}
         for name in selected.columns if (source := origins.get(name, name)) in inherited
     ]}
+    _keep_join_sources(aliases, selected, origins)
     return selected
 
 
@@ -113,13 +123,26 @@ def resolve_select_fields(columns, fields):
         yield {**field, "source": actual, "rename": rename}
 
 
-def active_select_fields(columns, fields, saved_columns):
+def active_select_fields(frame, fields, saved_columns):
     """A missing field is stale only with independent evidence from the saved output."""
+    columns = frame.columns
+    aliases = frame.attrs.get("join_multiple_sources", {})
     saved = {name.casefold() for name in saved_columns}
     stale = []
     active = []
-    for field in resolve_select_fields(columns, fields):
+    resolved = list(resolve_select_fields(columns, fields))
+    sources = {field["source"] for field in resolved}
+    for field in resolved:
         source = field["source"]
+        # A lone Join Multiple column can still have a qualified reference in
+        # a later Select. Never infer its input number just from the suffix.
+        actual = aliases.get(source.casefold())
+        if actual is not None and source not in columns and actual in columns:
+            if actual in sources or not field.get("selected", True):
+                continue
+            if field["rename"] == source and not field.get("explicit_rename"):
+                field["rename"] = actual
+            field["source"] = source = actual
         if (field.get("selected", True) and source != "*Unknown" and source not in columns
                 and saved and source.casefold() not in saved and field["rename"].casefold() not in saved):
             stale.append(source)
@@ -131,7 +154,7 @@ def active_select_fields(columns, fields, saved_columns):
 def project_select(input_frame, select_fields, order_changed=None, saved_columns=(), *, semantics="strict"):
     """Apply the saved Select projection and carry declarations with the output."""
     fields = [{"source": f} if isinstance(f, str) else f for f in select_fields]
-    select_fields, stale = active_select_fields(input_frame.columns, fields, saved_columns)
+    select_fields, stale = active_select_fields(input_frame, fields, saved_columns)
     if stale:
         warnings.warn("Skipping stale Select fields absent from input and saved output: " + ", ".join(stale),
                       RuntimeWarning, stacklevel=2)
@@ -183,6 +206,8 @@ def project_select(input_frame, select_fields, order_changed=None, saved_columns
         elif source in inherited:
             schemas.append({**inherited[source], 'name': column})
     output_frame.attrs['alteryx_schema'] = schemas
+    if aliases := input_frame.attrs.get("join_multiple_sources"):
+        _keep_join_sources(aliases, output_frame, {name: field["source"] for name, field in declared.items()})
     return output_frame
 
 

@@ -1408,6 +1408,7 @@ def test_joinmultiple_parser_normalizes_connections_and_selects():
             "OutputJoinOnly": {"attributes": {"value": "True"}},
             "SelectConfiguration": {
                 "Configuration": {
+                    "OrderChanged": {"attributes": {"value": "True"}},
                     "SelectFields": {
                         "SelectField": {"attributes": {"field": "Input_#2_Name", "rename": "Right_Name"}}
                     }
@@ -1421,6 +1422,7 @@ def test_joinmultiple_parser_normalizes_connections_and_selects():
         {"connection": "#2", "fields": ["Name"]},
     ]
     assert result.normalized_config["output_join_only"] is True
+    assert result.normalized_config["order_changed"] is True
     assert result.normalized_config["select_fields"][0]["rename"] == "Right_Name"
 
 

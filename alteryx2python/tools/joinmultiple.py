@@ -74,9 +74,7 @@ def _join_by_fields(frames, keys_by_connection, output_join_only):
 
 
 def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], saved_columns=(), *,
-                  native_names=False, order_changed=False) -> pd.DataFrame:
-    if not select_fields and not native_names:
-        return joined
+                  order_changed=False) -> pd.DataFrame:
     fields = {field["source"]: field for field in resolve_select_fields(joined.columns, select_fields)}
     saved = {name.casefold() for name in saved_columns}
     keep_unknown = fields.get("*Unknown", {}).get("selected", True)
@@ -84,24 +82,48 @@ def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], sav
         source for field in fields
         for source in ([name for name in joined if name not in fields] if field == "*Unknown" else [field])
         if source in joined
-    ] if order_changed else list(joined)
-    selected = [name for name in ordered if fields.get(name, {}).get("selected", keep_unknown)]
+    ] if order_changed and fields else list(joined)
+    selected = [
+        name for name in ordered
+        if (fields[name].get("selected", True) if name in fields else keep_unknown)
+    ]
     output = joined.loc[:, selected].copy()
-    renames = {}
-    assigned = set()
+    # Designer can persist its automatic collision name as rename="Input_#N_field".
+    # Resolve collisions only after exclusions, wildcard expansion and business renames.
+    groups = {}
+    names = {}
+    automatic = set()
     for source in selected:
         field = fields.get(source, {})
-        rename = str(field.get("rename", source))
-        if rename == source and not field.get("explicit_rename") and source.startswith("Input_#"):
-            original = source.split("_", 2)[-1]
-            if original.casefold() not in assigned and source.casefold() not in saved and (native_names or original.casefold() in saved):
-                rename = original
-        assigned.add(rename.casefold())
-        if rename != source:
-            renames[source] = rename
+        target = field.get("rename") or source
+        if source.startswith("Input_#") and (target == source or field.get("explicit_rename")):
+            target = source.split("_", 2)[-1]
+            automatic.add(source)
+        names[source] = target
+        groups.setdefault(target.casefold(), []).append(source)
         if dtype := field.get("dtype"):
             output[source] = coerce_field(output[source], dtype, field.get("size"))
-    return output.rename(columns=renames)
+
+    aliases = {}
+    for sources in groups.values():
+        if len(sources) == 1:
+            source = sources[0]
+            if source in automatic:
+                aliases[source.casefold()] = names[source]
+            continue
+        # A real rename owns its target. Otherwise prefer the unqualified
+        # column from the saved projection, then the first selected input.
+        explicit = [s for s in sources if s not in automatic]
+        if len(explicit) > 1:
+            raise ValueError(f"Duplicate JoinMultiple output name: {names[explicit[0]]}")
+        preferred = [s for s in sources if s.casefold() not in saved and not fields.get(s, {}).get("explicit_rename")]
+        bare = (explicit or preferred or sources)[0]
+        for source in sources:
+            if source != bare:
+                names[source] = source
+    output.columns = [names[source] for source in selected]
+    output.attrs["join_multiple_sources"] = aliases
+    return output
 
 
 def joinmultiple_tool(
@@ -125,7 +147,7 @@ def joinmultiple_tool(
         keys_by_connection = {name: _join_fields(config, name) for name, _ in connections}
         joined = _join_by_fields(connections, keys_by_connection, config.get("output_join_only", True))
     output = _apply_select(joined, [field for field in config.get("select_fields", []) if isinstance(field, dict)],
-                           _expected_output_columns(config.get("expected_output_schema")), native_names="output_join_only" in config,
+                           _expected_output_columns(config.get("expected_output_schema")),
                            order_changed=config.get("order_changed", False))
 
     outputs = {"Output": output.reset_index(drop=True)}

@@ -125,6 +125,49 @@ def test_stale_select_uses_saved_output_and_current_headers(tmp_path, monkeypatc
         transform(seed=source.drop(columns="BicCode"))
 
 
+@pytest.mark.parametrize("level", [0, 2])
+@pytest.mark.parametrize("through_select, selection", [
+    (False, [{"source": "B/S"}, {"source": "Input_#1_B/S"}, {"source": "*Unknown"}]),
+    (False, [{"source": "Input_#1_B/S"}, {"source": "*Unknown"}]),
+    (True, [{"source": "Input_#1_B/S", "rename": "Side"}, {"source": "CP"}]),
+])
+def test_join_multiple_single_selected_side(tmp_path, monkeypatch, level, through_select, selection):
+    keys = ["TRADE NO", "VALUE DATE"]
+    inputs = [
+        _text("trades", [*keys, "B/S"], [["T1", "Jan", "Buy"]]),
+        _text("counterparties", [*keys, "B/S", "BICCODE"], [["T1", "Jan", "Sell", "ABC"]]),
+        _text("amounts", [*keys, "CONFIRMED AMT"], [["T1", "Jan", "100"]]),
+    ]
+    join = _node("merged", "JoinMultiple", {
+        "joins": [{"connection": f"#{i}", "fields": keys} for i in (1, 2, 3)],
+        "output_join_only": False, "order_changed": True,
+        "select_fields": [
+            {"source": "Input_#1_TRADE NO"}, {"source": "Input_#3_CONFIRMED AMT"},
+            {"source": "Input_#2_BICCODE", "rename": "CP"}, {"source": "Input_#1_B/S"},
+            {"source": "Input_#2_B/S", "selected": False}, {"source": "*Unknown", "selected": False},
+        ],
+    })
+    select = _node("result", "Select", {"order_changed": False, "select_fields": selection})
+    nodes = [*inputs, join]
+    edges = [(node.node_id, "Output", "merged", "Input") for node in inputs]
+    if through_select:
+        nodes.append(_node("intermediate", "Select", {"select_fields": [
+            {"source": name} for name in ("TRADE NO", "CP", "B/S")
+        ]}))
+        edges.append(("merged", "Output", "intermediate", "Input"))
+    edges.append((nodes[-1].node_id, "Output", "result", "Input"))
+    workflow = _workflow(tmp_path, [*nodes, select], edges)
+    _, frames = _compare(workflow, tmp_path)
+    expected = {"TRADE NO": "T1", "CONFIRMED AMT": 100, "CP": "ABC", "B/S": "Buy"}
+    assert list(frames["merged"]["Output"]) == list(expected)
+    if through_select:
+        expected = {"CP": "ABC", "Side": "Buy"}
+    transform = _compile_with_references(workflow, tmp_path, monkeypatch, level)
+    result = transform(**{node.node_id: frames[node.node_id]["Output"] for node in inputs})
+    assert list(result) == list(expected)
+    assert result.to_dict("records") == [expected]
+
+
 def test_select_chain_keeps_evidence_for_missing_fields(tmp_path, monkeypatch):
     workflow = _workflow(tmp_path, [
         _text("seed", ["Trade"], [["A"]]),

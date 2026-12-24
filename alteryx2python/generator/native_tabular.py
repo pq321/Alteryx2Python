@@ -129,7 +129,8 @@ def simple_projection(compiler, frame, fields, *, preserve_order):
     from alteryx2python.tools.select import SUPPORTED_TYPE_MAP, inherit_projection
 
     selected = [field for field in fields if field["selected"]]
-    if not selected or any(f["source"] == "*Unknown" or (f["dtype"] and f["dtype"] not in SUPPORTED_TYPE_MAP)
+    if not selected or any(f["source"] == "*Unknown" or f["source"].casefold().startswith("input_#")
+                           or (f["dtype"] and f["dtype"] not in SUPPORTED_TYPE_MAP)
                            for f in selected):
         return None
     sources = [f["source"] for f in selected]

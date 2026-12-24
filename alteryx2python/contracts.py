@@ -235,7 +235,7 @@ def _select_expected_columns(input_frame: pd.DataFrame, config: dict[str, Any]) 
 
     fields = [field for field in config.get("select_fields", []) if isinstance(field, dict)]
     saved = _expected_output_columns(config.get("expected_output_schema"))
-    fields, _ = active_select_fields(input_frame.columns, fields, saved)
+    fields, _ = active_select_fields(input_frame, fields, saved)
     explicit_sources = {str(field.get("source")) for field in fields if field.get("source") != "*Unknown"}
     columns: list[str] = []
     for field in fields:

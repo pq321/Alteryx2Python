@@ -40,7 +40,7 @@ from alteryx2python.generator.pipeline_emitter import SCOPE_SOURCE, _SubgraphEmi
 from alteryx2python.generator.source_linker import UnsupportedLowering
 from alteryx2python.ir.models import WorkflowIR
 
-PACKAGE_TEMPLATE_VERSION = "native-package/4.2.1"
+PACKAGE_TEMPLATE_VERSION = "native-package/4.2.2"
 
 
 def _isolate_untranslated_expressions(workflow, bound):

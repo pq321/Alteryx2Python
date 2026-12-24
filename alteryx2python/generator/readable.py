@@ -40,7 +40,7 @@ from alteryx2python.tools.crew_macros import (
 )
 from alteryx2python.tools.local_macros import FREQUENCY_OUTPUTS
 
-TEMPLATE_VERSION = 'readable-python/3.0.1'
+TEMPLATE_VERSION = 'readable-python/3.0.2'
 # Each entry uses the checked-in implementation as a versioned source template.
 # Metadata stubs, opaque model wrappers and graph interpreters are deliberately absent.
 SOURCE_TEMPLATES = frozenset({
