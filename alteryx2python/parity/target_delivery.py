@@ -429,7 +429,7 @@ def _run_logged_target(workflow, destination, manifest, runtime, *, level, as_of
             workflow, destination, manifest, runtime, level=level, as_of=as_of, timeout=timeout,
             package_target=package_target, semantics=semantics,
         )
-    except (ValueError, RuntimeError, OSError, KeyError, ExpressionError, subprocess.TimeoutExpired) as error:
+    except (ValueError, RuntimeError, OSError, KeyError, SyntaxError, ExpressionError, subprocess.TimeoutExpired) as error:
         _vprint(verbose, f"  -O{level} failed after {perf_counter() - started:.1f}s: {type(error).__name__}: {error}")
         return {"status": "blocked", "failure": {"type": type(error).__name__, "message": str(error)}}
 
@@ -753,6 +753,13 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
               and (report["targets"]["o2"]["status"] == "success" or app_failed)):
             report["status"] = "coarse_match" if "coarse_match" in statuses else "match"
     report["business_pass"] = business_pass(report)
+    if report["targets"] and (not report["business_pass"] or report["targets"]["o2"]["status"] != "success"):
+        from .branch_replay import diagnose_case
+
+        _vprint(verbose, "Checking independent branches and downstream schemas in isolation...")
+        replay = diagnose_case(case, report, evidence, timeout, workflow)
+        write_json(destination / "branch-diagnostics.json", replay)
+        report["diagnostics"] = replay["diagnostics"]
     write_json(destination / "acceptance.json", report)
     verify_manifest(native)
     _load_native_sinks(case, manifest, verbose=verbose)

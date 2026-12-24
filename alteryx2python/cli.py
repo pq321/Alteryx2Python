@@ -115,6 +115,7 @@ def _build_parser(*, include_demo: bool = False) -> argparse.ArgumentParser:
     inspect_mode = inspect_parser.add_mutually_exclusive_group()
     inspect_mode.add_argument("--compact", action="store_true")
     inspect_mode.add_argument("--summary", action="store_true", help="Print a preflight summary and save inspect.json and audit.json")
+    inspect_parser.add_argument("--run", action="store_true", help="Run independent branches in an isolated diagnostic pass")
     inspect_parser.add_argument("--output-dir", type=Path, help="New report directory for --summary (default: reports/demo-inspect/inspect-*)")
     inspect_parser.add_argument("--answers", type=Path, help="App answers JSON for the --summary preflight")
     inspect_parser.add_argument("--macro-root", type=Path, action="append", default=[],
@@ -428,6 +429,10 @@ def _demo_command(args):
 
 def _inspect_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     macro_roots = getattr(args, "macro_root", ())
+    if getattr(args, "run", False):
+        if args.compact:
+            raise ValueError("--run requires summary output")
+        args.summary = True
     if not args.summary and (args.output_dir is not None or args.answers is not None or macro_roots):
         raise ValueError("--output-dir, --answers, and --macro-root require --summary")
     if args.workflow is None and not args.summary:
@@ -441,11 +446,13 @@ def _inspect_command(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         saved_xml = path.read_bytes()
         workflow = parser.parse_xml(saved_xml, path)
         return _inspect_summary_report(workflow, _inspection_report(workflow), args.output_dir, args.answers,
-                                       macro_roots, saved_xml=saved_xml)
+                                       macro_roots, saved_xml=saved_xml, run=getattr(args, "run", False))
     workflow = parser.parse(path)
     if args.compact:
         return _compact_report(workflow), 0
-    return _inspection_report(workflow), 0
+    from alteryx2python.workflow_audit import audit_branches
+
+    return {**_inspection_report(workflow), **audit_branches(workflow, run=False)}, 0
 
 
 def _inspection_report(workflow: Any) -> dict[str, Any]:
@@ -547,11 +554,12 @@ def _pick_inspection_workflow() -> Path | None:
     return Path(selected) if selected else None
 
 
-def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macro_roots=(), *, saved_xml):
+def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macro_roots=(), *, saved_xml, run=False):
     from dataclasses import asdict
     from tempfile import mkdtemp
 
     from alteryx2python.diagnostics import blocker_details_markdown, blocker_summary, deduplicate_blockers
+    from alteryx2python.branch_diagnostics import markdown, summary
     from alteryx2python.generator.macro_sources import explicit_macro_roots, portfolio_macro_roots
     from alteryx2python.parity.runner import write_json
     from alteryx2python.portfolio import project_workflow_audit
@@ -571,7 +579,8 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
     perspective = "dynamic" if answers_file is None else "dynamic with supplied defaults"
     with explicit_macro_roots(roots), portfolio_macro_roots((Path(workflow.source_file).parent, *roots)):
         audit = audit_workflow(workflow, answers=answers, parameter_mode="dynamic",
-                               staged_input_preflight=True, delivery_scan=True)
+                               staged_input_preflight=True, delivery_scan=True, diagnose=True, run=run,
+                               runtime={"semantics": "modern"})
     projection = project_workflow_audit(workflow, audit, saved_xml)
     inspection["output_configuration_warnings"].extend(audit["phase_two"].get("excel_warnings", []))
     blockers = [issue for issue in projection["blockers"] if issue["category"] != "delivery_policy"]
@@ -580,7 +589,16 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
     notices = [issue for issue in [*projection["findings"], *projection["saved_findings"]]
                if not issue.get("category")]
     status = "needs_review" if blockers or "question_error" in inspection or audit["phase_two"]["status"] == "deferred" else "completed"
-    inspection.update(analysis_mode=perspective, macro_roots=[str(root) for root in roots])
+    diagnostics = audit["diagnostics"]
+    structural = {"missing_field", "ambiguous_field", "duplicate_output", "missing_join_keys",
+                  "join_key_count_mismatch", "invalid_declaration"}
+    if (diagnostics.get("failure") or diagnostics.get("blocked")
+            or diagnostics.get("by_evidence", {}).get("runtime")
+            or (run and audit["execution"]["status"] != "completed")
+            or (not run and structural.intersection(diagnostics.get("by_code", {})))):
+        status = "needs_review"
+    inspection.update(analysis_mode=perspective, macro_roots=[str(root) for root in roots],
+                      diagnostic_summary=summary(diagnostics))
     audit.update(status=status, analysis_mode=perspective, blockers=blockers, delivery_policy=policies,
                  runtime_checks=projection["runtime_checks"], notices=notices)
     if output_dir is None:
@@ -598,7 +616,8 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
     details = blocker_details_markdown(blocker_summary([
         {"source": workflow.source_file, "members": [], "blockers": blockers},
     ]))
-    details_path.write_text("\n".join(["# Conversion blockers", "", f"Analysis: {perspective}.", "", *details]) + "\n",
+    details_path.write_text("\n".join(["# Conversion blockers", "", f"Analysis: {perspective}.", "", *details,
+                                       "", *markdown(diagnostics)]) + "\n",
                             encoding="utf-8")
     return {
         "command": "inspect",
@@ -615,6 +634,7 @@ def _inspect_summary_report(workflow, inspection, output_dir, answers_file, macr
         "output_configuration_warnings": inspection["output_configuration_warnings"],
         "warnings": inspection["warnings"],
         "analysis_mode": perspective,
+        "diagnostic_summary": summary(diagnostics),
         "blockers": blockers,
         "delivery_policy": policies,
         "runtime_checks": projection["runtime_checks"],
@@ -647,6 +667,8 @@ def _format_inspect_summary(report: dict[str, Any]) -> str:
     if questions:
         lines.append(f'App questions ({len(questions)}): {", ".join(questions[:3])}'
                      + (" (more in inspect.json)" if len(questions) > 3 else ""))
+    if report.get("diagnostic_summary"):
+        lines.append(report["diagnostic_summary"])
     if report["question_error"]:
         lines.append(f'Question inventory issue: {report["question_error"]}')
     lines.append(f'External dependencies: {len(report["external_dependencies"])} | Parser warnings: {len(report["warnings"])}')

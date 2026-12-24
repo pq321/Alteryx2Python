@@ -34,8 +34,42 @@ uv run alteryx2python demo compare --verbose --timeout 600
 uv run alteryx2python demo deliver --paths-only
 ```
 
-Each command prints its step number and result. Inspect checks compilation
-and reports unsupported dynamic output settings. Designer runs separately.
+Each command prints its step number and result. Inspect checks compilation,
+propagates field names through supported tools and reports unsupported dynamic
+output settings. Designer runs separately.
+
+### Diagnose multiple problems in one run
+
+```powershell
+.\scripts\presentation.ps1 inspect "E:/workflows/reconcile.yxwz" --run --answers "E:/workflows/answers.json"
+```
+
+Omit `--answers` to use saved defaults. Without `--run`, inspection uses only
+workflow metadata. With it, the diagnostic executor reads real inputs, captures
+file outputs in a temporary directory and skips external actions such as
+commands, downloads and email. Independent branches continue after a tool
+failure. An explicit workflow stop can still end execution. See
+`blocker-details.md` for all findings by category and `audit.json` for the
+execution record. The equivalent direct command is `inspect --summary --run`.
+
+After a target failure or output mismatch, `demo compare` automatically runs
+an isolated diagnostic pass on the staged case with its answers, clock and
+semantics. It has its own `--timeout` budget. Read `comparison-summary.md`
+and `branch-diagnostics.json` in the comparison directory. The original
+package result and files remain the sole basis for acceptance.
+
+- Runtime findings describe observed errors in the diagnostic executor, which
+  can differ from optimized Python. Failed Select and Formula tools get
+  independent assignment checks. Counts can overlap with node failures.
+- Potential findings use column definitions. For blocked paths, verified
+  Designer probe schemas take priority over saved metadata and inferred
+  projections. Empty frames enable further field checks only. Dynamic columns
+  without evidence are listed as unresolved.
+- Repeated Join Multiple keys and differing non-key values within Unique
+  groups are order risks. Group counts describe candidate groups, not the
+  number of differences from Designer. Matching output column names on the
+  same path help prioritize investigation. Confirm row order with native
+  intermediate records before changing retention logic.
 `PREPARED` means the workflow has only been staged. A failed App or missing
 outputs return a nonzero exit code. A failed refresh keeps the earlier case
 and profile together, saves the current error in `last-designer-failure.json`

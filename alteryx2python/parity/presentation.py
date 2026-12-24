@@ -51,6 +51,7 @@ def add_parser(subparsers, handler):
     convert.add_argument("-v", "--verbose", action="store_true", help="List configuration items to review")
     inspect = steps.add_parser("inspect", help="Choose or inspect a workflow and start a presentation case")
     inspect.add_argument("workflow", nargs="?")
+    inspect.add_argument("--run", action="store_true", help="Also diagnose independent branches with current data")
     inspect.add_argument("-v", "--verbose", action="store_true", help="Include detailed checks and report paths")
     inspect.add_argument("--answers", type=Path, help="App answers JSON for preflight and default export parameters")
     inspect.add_argument("--macro-root", type=Path, action="append", default=[], help="Additional macro search directory")
@@ -248,6 +249,7 @@ def _inspect_display(report, verbose, format_inspect):
         f'Workflow: {Path(workflow["source_file"]).name}',
         f'Graph: {workflow["node_count"]} nodes, {workflow["edge_count"]} connections',
         f'Phase 2 compile: {report["phase_two"]["status"]} | Designer: not run',
+        report["diagnostic_summary"],
     ]
     if not verbose:
         if report.get("question_error"):
@@ -257,8 +259,7 @@ def _inspect_display(report, verbose, format_inspect):
             site = f'Tool {issue["node_id"]}' if issue.get("node_id") else "Conversion"
             site += python_call_location(issue)
             lines.append(f"{site}: {reason}")
-        if report["blockers"]:
-            lines.append(f'Blocker details: {report["blocker_details_report"]}')
+        lines.append(f'Blocker details: {report["blocker_details_report"]}')
     warnings = report.get("output_configuration_warnings", [])
     lines.extend(warnings if verbose else warnings[:3])
     outputs = report.get("dynamic_outputs", [])
@@ -314,7 +315,7 @@ def run(args, inspect_workflow, format_inspect):
         with TemporaryDirectory(prefix=".inspect-", dir=inspection_parent) as staging:
             staged = Path(staging) / "reports"
             report, status = inspect_workflow(argparse.Namespace(
-                workflow=workflow, summary=True, compact=False, output_dir=staged,
+                workflow=workflow, summary=True, compact=False, output_dir=staged, run=getattr(args, "run", False),
                 answers=getattr(args, "answers", None), macro_root=getattr(args, "macro_root", ()),
             ))
             if getattr(args, "archive", False):
@@ -1521,6 +1522,11 @@ def _write_target_summary(args, case, destination, result, *, verbose):
                     f"{_table_text(str(sample.get('alteryx', '')), code=True)} | {_table_text(str(sample.get('python', '')), code=True)} |"
                 )
     markdown.extend(details)
+    if diagnostics := result.get("diagnostics"):
+        from alteryx2python.branch_diagnostics import markdown as diagnostic_markdown, summary as diagnostic_summary
+
+        display.insert(0, diagnostic_summary(diagnostics))
+        markdown.extend(["", *diagnostic_markdown(diagnostics), "", "[Diagnostic execution](branch-diagnostics.json)"])
     markdown.extend([
         "",
         "[Acceptance report](acceptance.json)", "",
@@ -1867,8 +1873,10 @@ class WorkflowSession:
 
         return main(["demo", *argv])
 
-    def inspect(self, *, output_dir: str | Path | None = None, archive: bool = False) -> int:
+    def inspect(self, *, output_dir: str | Path | None = None, archive: bool = False, run: bool = False) -> int:
         argv = ["inspect", str(self.workflow)]
+        if run:
+            argv.append("--run")
         if output_dir is not None:
             argv.extend(["--output-dir", str(output_dir)])
         if archive:

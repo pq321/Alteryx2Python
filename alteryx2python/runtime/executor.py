@@ -408,6 +408,10 @@ def _run_workflow_graph(
                     config['_audit_messages_exposed'] = exposed or feeds_control_log(node, nodes_by_id, workflow.edges)
                 if diagnostic_message_only(node, config, nodes_by_id, workflow.edges, exposed=exposed):
                     metadata = review_message(metadata)
+                if node.tool_type == "JoinMultiple":
+                    from alteryx2python.branch_diagnostics import audit_input_groups
+
+                    audit_input_groups(inputs, config, context)
             node_results[node_id] = run_tool_node(
                 metadata,
                 inputs,
@@ -421,6 +425,9 @@ def _run_workflow_graph(
                 from alteryx2python.runtime.context import WorkflowMessageError
 
                 if not isinstance(exc, WorkflowMessageError):
+                    from alteryx2python.branch_diagnostics import audit_failed_fields
+
+                    audit_failed_fields(node.tool_type, inputs.get("Input"), config, context)
                     blocked.add(node_id)
                     continue
             command_failed = node.tool_type == 'RunCommand' and isinstance(exc, (CalledProcessError, TimeoutExpired, FileNotFoundError))

@@ -1216,10 +1216,48 @@ def _macro_compile_deferral(error, issues):
     return None
 
 
-def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,
-                   log_event_ids=(), staged_input_preflight=False, delivery_scan=False):
-    from alteryx2python.generator.package_compiler import ModularPackageGenerator
+def audit_branches(prepared, *, run, answers=None, runtime=None, delivery_profile=None, probe_schemas=None):
+    """Run independent branches in isolation and check inferred schemas separately."""
+    from alteryx2python.branch_diagnostics import analyze
     from alteryx2python.runtime.executor import run_workflow_graph
+
+    execution = {'status': 'not_requested'}
+    context = None
+    if run and prepared is None:
+        execution = {'status': 'blocked_by_app_configuration'}
+    elif run:
+        with TemporaryDirectory(prefix='alteryx-audit-') as directory:
+            context = WorkflowContext({**(runtime or {}), 'answers': answers, '_workflow_audit': True, 'execute_commands': False,
+                                       'capture_output_dir': directory,
+                                       'output_dir': directory, 'delivery_profile': delivery_profile})
+            failure = None
+            try:
+                run_workflow_graph(prepared, context)
+            except Exception as error:
+                failure = {'type': type(error).__name__, 'message': str(error)}
+            outcomes = {trace.node_id: {'node_id': trace.node_id, 'tool_type': trace.tool_type, 'status': trace.status,
+                                       **{key: trace.config[key] for key in ('reason', 'error_message', 'blocked_by') if key in trace.config},
+                                       'output_rows': {anchor: value.row_count for anchor, value in trace.outputs.items()}}
+                        for trace in context.traces}
+            execution = {'status': 'stopped' if failure else 'completed', 'failure': failure,
+                         'nodes': [outcomes.get(node.node_id, {'node_id': node.node_id, 'tool_type': node.tool_type,
+                                                             'status': 'not_run'}) for node in prepared.nodes],
+                         'warnings': list(context.warnings),
+                         'deferred_checks': [entry for entry in context.diagnostics if entry.get('kind') == 'audit_gap']}
+    try:
+        diagnostics = analyze(prepared, context, probe_schemas) if prepared is not None else {
+            "failure": {"type": "App configuration", "message": "Unable to prepare the active graph"}}
+    except Exception as error:
+        diagnostics = {"failure": {"type": type(error).__name__, "message": str(error)}}
+    diagnostics["mode"] = "audit" if run else "static"
+    if execution.get("failure"):
+        diagnostics["execution_failure"] = execution["failure"]
+    return redact_report_values({"execution": execution, "diagnostics": diagnostics})
+
+
+def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter_mode='dynamic', delivery_profile=None,
+                   log_event_ids=(), staged_input_preflight=False, delivery_scan=False, diagnose=False):
+    from alteryx2python.generator.package_compiler import ModularPackageGenerator
 
     issues, prepared = collect_workflow_inventory(
         workflow, answers=answers, delivery_scan=delivery_scan, delivery_profile=delivery_profile,
@@ -1282,31 +1320,12 @@ def audit_workflow(workflow, *, run=False, answers=None, runtime=None, parameter
         compilation['staged_input_nodes'] = list(simulated_inputs)
     file_paths = _file_path_evidence(workflow, prepared, input_bindings, simulated_inputs.keys() - explicit_inputs.keys())
 
-    execution = {'status': 'not_requested'}
-    if run and prepared is None:
-        execution = {'status': 'blocked_by_app_configuration'}
-    elif run:
-        with TemporaryDirectory(prefix='alteryx-audit-') as directory:
-            context = WorkflowContext({**(runtime or {}), 'answers': answers, '_workflow_audit': True,
-                                       'capture_output_dir': directory,
-                                       'output_dir': directory, 'delivery_profile': delivery_profile})
-            failure = None
-            try:
-                run_workflow_graph(prepared, context)
-            except Exception as error:
-                failure = {'type': type(error).__name__, 'message': str(error)}
-            outcomes = {trace.node_id: {'node_id': trace.node_id, 'tool_type': trace.tool_type, 'status': trace.status,
-                                       **{key: trace.config[key] for key in ('reason', 'error_message', 'blocked_by') if key in trace.config},
-                                       'output_rows': {anchor: value.row_count for anchor, value in trace.outputs.items()}}
-                        for trace in context.traces}
-            execution = {'status': 'stopped' if failure else 'completed', 'failure': failure,
-                         'nodes': [outcomes.get(node.node_id, {'node_id': node.node_id, 'tool_type': node.tool_type,
-                                                             'status': 'not_run'}) for node in prepared.nodes],
-                         'warnings': list(context.warnings),
-                         'deferred_checks': [entry for entry in context.diagnostics if entry.get('kind') == 'audit_gap']}
+    branch_report = (audit_branches(prepared, run=run, answers=answers, runtime=runtime, delivery_profile=delivery_profile)
+                     if run or diagnose else {"execution": {"status": "not_requested"}})
+    execution = branch_report["execution"]
     status = 'needs_review' if (any(item['active'] for item in issues) or compilation['status'] != 'compiled' or
                                 execution.get('failure') or execution.get('deferred_checks') or
                                 any(node['status'] in {'failed', 'blocked', 'not_run'} for node in execution.get('nodes', ()))) else 'completed'
     return redact_report_values({'command': 'audit', 'status': status, 'source': workflow.source_file,
-                                 'inventory': issues, 'phase_two': compilation, 'execution': execution,
+                                 'inventory': issues, 'phase_two': compilation, **branch_report,
                                  'file_paths': file_paths})

@@ -27,6 +27,15 @@ def unique_tool(
         raise TypeError("Input anchor must contain a pandas DataFrame")
     unique_fields = [str(field) for field in config.get("unique_fields", [])]
     ordered, duplicate_mask = unique_groups(input_frame, unique_fields)
+    if (context.runtime_config or {}).get("_workflow_audit") and unique_fields and duplicate_mask.any():
+        from alteryx2python.branch_diagnostics import retention_risks
+
+        try:
+            for risk in retention_risks(ordered, resolve_required_fields(input_frame, unique_fields)):
+                context.record_diagnostic({"kind": "branch_risk", "node_id": str(config["node_id"]), **risk})
+        except Exception as error:
+            context.record_diagnostic({"kind": "audit_gap", "code": "retention_check_deferred",
+                                       "node_id": config.get("node_id"), "message": type(error).__name__})
     unique_output = ordered.loc[~duplicate_mask].copy()
     duplicate_output = ordered.loc[duplicate_mask].copy()
     outputs = {"Unique": unique_output, "Duplicates": duplicate_output}
