@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+import re
 import warnings
 from typing import Any
 
@@ -8,7 +10,7 @@ import pandas as pd
 from alteryx2python.comparison.schema_diff import resolve_required_fields, snapshot_schema
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
-from alteryx2python.tools.field_contracts import coerce_field
+from alteryx2python.tools.field_contracts import coerce_field, source_field_type
 from alteryx2python.tools.select import resolve_select_fields
 from alteryx2python.tools.sort import sort_binary_frame
 from alteryx2python.tools.union import _expected_output_columns
@@ -80,8 +82,30 @@ def _check_cartesian(frames, keys, inner, mode):
             raise ValueError(message)
 
 
+def _has_date_key(series):
+    return (pd.api.types.is_datetime64_any_dtype(series.dtype)
+            or source_field_type(series) in {"Date", "DateTime"}
+            or series.dtype == object and any(isinstance(v, date) and not pd.isna(v) for v in series))
+
+
+def _date_join_key(value):
+    """Align typed dates with ISO text without parsing identifiers or discarding times."""
+    if pd.isna(value):
+        return None
+    if isinstance(value, str):
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?)?", value):
+            return value
+    elif not isinstance(value, date):
+        return value
+    try:
+        return pd.Timestamp(value).isoformat(sep=" ")
+    except ValueError:
+        return value  # Invalid text must never match a null key.
+
+
 def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grouping=False, cartesian_mode="Error"):
     prepared = []
+    columns = []
     key_count = len(keys_by_connection[frames[0][0]])
     keys = [f"__join_key_{index}" for index in range(key_count)]
     for connection, frame in frames:
@@ -92,11 +116,16 @@ def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grou
         prefixed = _prefix_frame(frame.reset_index(drop=True), connection)
         if not output_join_only:
             prefixed = prefixed.astype(object)
-        # Classic and AMP match null keys to nulls, separately from empty text.
-        # Field lookup ignores case, but the values themselves are case sensitive.
-        for key, field in zip(keys, fields):
-            prefixed[key] = frame[field].to_numpy(dtype=object)
+        columns.append([frame[field] for field in fields])
         prepared.append(prefixed)
+
+    # Decide per key across all inputs before checking fan-out or merging any pair.
+    # Assign an explicit Series so pandas cannot re-infer datetime vs str on insertion.
+    for key, streams in zip(keys, zip(*columns)):
+        temporal = any(_has_date_key(series) for series in streams)
+        for frame, series in zip(prepared, streams):
+            values = (_date_join_key(v) for v in series) if temporal else series.array
+            frame[key] = pd.Series(values, dtype=object)
 
     _check_cartesian(prepared, keys, output_join_only, cartesian_mode)
     result = prepared[0]

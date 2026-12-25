@@ -1,3 +1,5 @@
+from datetime import date
+
 import pandas as pd
 import pytest
 
@@ -155,3 +157,48 @@ def test_three_way_composite_keys_follow_connection_order_and_nulls(workflow_con
     assert result["C"].tolist() == ["null", "empty", *(["b"] * 4), *(["a"] * 4), "lower"]
     assert result["A1"].tolist()[2:10] == ["b", "b", "a", "a"] * 2
     assert result["B"].tolist()[2:10] == ["b", "a"] * 4
+
+
+@pytest.mark.parametrize("inner", [True, False])
+@pytest.mark.parametrize("typed_port", [0, 1, 2])
+def test_date_key_is_resolved_across_all_ports_before_merge(workflow_context, inner, typed_port):
+    day = "2026-12-25"
+    dates = [
+        pd.Series([day, day + " 09:00:00.123456", None, "", "2026-02-30"], dtype="string"),
+        pd.Series([day + "T00:00:00", day + "T09:00:00.123456000", None, "", "2026-02-30"]),
+    ]
+    dates.insert(typed_port, pd.Series([pd.Timestamp(day), pd.Timestamp(day + " 09:00:00.123456"), pd.NaT],
+                                      dtype="datetime64[us]"))
+    inputs = {port: pd.DataFrame({"TRADE NO": "001", "Value Date": values, f"row{i}": range(len(values))})
+              for i, (port, values) in enumerate(zip(("Input", "Input_2", "Input_3"), dates))}
+    cfg = {"joins": [{"connection": f"#{i}", "fields": ["TRADE NO", "VALUE DATE"]} for i in (1, 2, 3)],
+           "output_join_only": inner, "sorted_grouping": True}
+    out = joinmultiple_tool(inputs, cfg, workflow_context)["Output"]
+    rows = out[["row0", "row1", "row2"]].astype("Int64").fillna(-1).values.tolist()
+    expected = [[i] * 3 for i in (2, 0, 1)]
+    if not inner:
+        expected[1:1] = [[-1 if i == typed_port else row for i in range(3)] for row in (3, 4)]
+    assert rows == expected
+    for i, name in enumerate(("Value Date", "Input_#2_Value Date", "Input_#3_Value Date")):
+        assert out[name].iloc[-2] == dates[i].iloc[0]
+        assert out[name].iloc[-1] == dates[i].iloc[1]
+
+
+def test_date_normalization_is_limited_to_temporal_keys(workflow_context):
+    day = "2026-12-25"
+    left = pd.DataFrame({"K": [day, "001", "A"], "D": [date.fromisoformat(day)] * 3}, index=[10, 11, 12])
+    right = pd.DataFrame({"K": [day + " 00:00:00", "1", "A"], "D": [day] * 3})
+    cfg = {"joins": [{"connection": f"#{i}", "fields": ["K", "D"]} for i in (1, 2)]}
+    out = joinmultiple_tool({"Input": left, "Input_2": right}, cfg, workflow_context)["Output"]
+    assert out["K"].tolist() == ["A"]
+    assert out["D"].tolist() == [date.fromisoformat(day)]
+    assert out["Input_#2_D"].tolist() == [day]
+
+
+def test_join_date_equivalents_count_towards_cartesian_limit(workflow_context):
+    day = "2026-12-25"
+    inputs = {"Input": pd.DataFrame({"D": [pd.Timestamp(day)] * 5}),
+              "Input_2": pd.DataFrame({"D": [day, day + " 00:00:00"] * 2})}
+    cfg = {"joins": [{"connection": f"#{i}", "fields": ["D"]} for i in (1, 2)]}
+    with pytest.raises(ValueError, match="largest 20 records"):
+        joinmultiple_tool(inputs, cfg, workflow_context)

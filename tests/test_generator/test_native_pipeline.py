@@ -183,6 +183,31 @@ def test_select_chain_keeps_evidence_for_missing_fields(tmp_path, monkeypatch):
         assert transform(seed=pd.DataFrame({"Trade": ["A"]})).to_dict("records") == [{"Trade ID": "A"}]
 
 
+@pytest.mark.parametrize("level", [0, 2])
+def test_join_multiple_mixed_date_storage_in_generated_package(tmp_path, monkeypatch, level):
+    keys = ["TRADE NO", "VALUE DATE"]
+    rows = [["T1", "2026-12-25"], ["T1", "2026-12-26"]]
+    sources = [_text(name, keys, rows) for name in ("trades", "dates", "amounts")]
+    cast = _node("as_date", "Select", {"select_fields": [
+        {"source": "TRADE NO"}, {"source": "VALUE DATE", "dtype": "Date"},
+    ]})
+    join = _node("merged", "JoinMultiple", {
+        "joins": [{"connection": f"#{i}", "fields": keys} for i in (1, 2, 3)],
+        "output_join_only": False, "sorted_grouping": False,
+    })
+    workflow = _workflow(tmp_path, [*sources, cast, join], [
+        ("dates", "Output", "as_date", "Input"),
+        *((name, "Output", "merged", "Input") for name in ("trades", "as_date", "amounts")),
+    ])
+    _, frames = _compare(workflow, tmp_path)
+    transform = _compile_with_references(workflow, tmp_path, monkeypatch, level)
+    out = transform(**{node.node_id: frames[node.node_id]["Output"] for node in sources})
+    pd.testing.assert_frame_equal(out, frames["merged"]["Output"])
+    assert out["VALUE DATE"].tolist() == [pd.Timestamp(day) for _, day in rows]
+    assert out["Input_#2_VALUE DATE"].tolist() == [day for _, day in rows]
+    assert out["Input_#3_VALUE DATE"].tolist() == out["VALUE DATE"].tolist()
+
+
 @pytest.mark.parametrize("grouping, expected", [(True, ["Z", "A", "B"]), (False, ["B", "Z", "A"])])
 def test_join_multiple_sorts_only_requested_groups_before_dropping_keys(tmp_path, monkeypatch, grouping, expected):
     from alteryx2python.parser.xml_parser import XmlWorkflowParser
