@@ -504,12 +504,11 @@ def test_joinmultiple_field_and_ordinal_matrix(tmp_path):
         ], *streams)
         probes[name] = (node, "Output")
     outputs = python_outputs(workflow, probes, tmp_path)
-    assert records(outputs["inner"][["a", "b", "c"]]) == [
-        [1, 11, 21], [1, 13, 21], [3, 11, 21], [3, 13, 21],
-    ]
+    # Designer 2025.1 Classic and AMP distinguish case and match NULL keys.
+    assert records(outputs["inner"][["a", "b", "c"]]) == [[2, 12, 22]]
     assert records(outputs["outer"][["a", "b", "c"]]) == [
-        [4, None, None], [None, 14, None], [1, 11, 21], [1, 13, 21], [3, 11, 21], [3, 13, 21],
-        [None, 15, None], [5, None, None], [2, None, None], [None, 12, None], [None, None, 22],
+        [2, 12, 22], [4, None, None], [None, 14, None], [1, 13, None], [3, 13, None],
+        [5, None, None], [None, 11, 21], [None, 15, None],
     ]
     assert records(outputs["position"][["a", "b", "c"]]) == [
         [1, 11, 21], [2, 12, 22], [3, 13, None], [4, 14, None], [5, 15, None],
@@ -742,9 +741,10 @@ def test_join_preserves_all_pandas_missing_key_representations():
     assert records(joined) == [["", 4, "", 8]]
     assert left_only["left"].tolist() == [1, 2, 3]
     assert right_only["right"].tolist() == [5, 6, 7]
-    multiple = _join_by_fields([("#1", left), ("#2", right)], {"#1": ["key"], "#2": ["key"]}, False)
+    multiple = _join_by_fields([("#1", left), ("#2", right)], {"#1": ["key"], "#2": ["key"]}, False,
+                               sorted_grouping=True)
     assert records(multiple[["Input_#1_left", "Input_#2_right"]]) == [
-        [4, 8], [1, None], [2, None], [3, None], [None, 5], [None, 6], [None, 7],
+        *[[a, b] for a in (1, 2, 3) for b in (5, 6, 7)], [4, 8],
     ]
 
 

@@ -70,6 +70,16 @@ package result and files remain the sole basis for acceptance.
   number of differences from Designer. Matching output column names on the
   same path help prioritize investigation. Confirm row order with native
   intermediate records before changing retention logic.
+- Join Multiple skips selected output fields missing from current inputs
+  and reports them as `stale_selection` warnings. Their old renames have no
+  effect on live names. Missing join keys and duplicate active business
+  renames still require attention. Field names allow a unique case-insensitive
+  match. Text values in join keys are case-sensitive. Nulls match nulls
+  and remain distinct from empty strings.
+- With `CartesianMode=Error`, a single key producing more than 16 combinations
+  from two or more repeated inputs fails before allocating the product.
+  `Warn` keeps those rows with a warning and `Allow` permits the product.
+  A one-to-many group can exceed 16 rows.
 
 ### Trace row order and Unique selections
 
@@ -92,10 +102,18 @@ values. Checkpoints compare Designer with the isolated Python audit.
 `order_only` means the same records, including duplicate counts, appeared
 in a different order. `rows_differ` means the records themselves differ.
 An unavailable checkpoint cannot support an order diagnosis.
-For field-based Join Multiple, an explicit `SortedGrouping=True` in the
-workflow orders groups by the normalized join keys before field selection.
-Ties keep their existing order. The trace shows the setting and whether all
-captured inputs match.
+
+For field-based Join Multiple, Classic and AMP with `SortedGrouping=True`
+order groups by the join keys before field selection. Ties retain input
+order. AMP with grouping disabled can produce a repeatable sequence of
+groups that differs from pandas. Python does not reproduce that sequence
+in general. Changing the setting can change which records Unique retains.
+
+For an order-only difference with visible join keys, `key_sequence_differs`
+compares the order in which groups first appear. The count in
+`within_group_order_differences` covers groups whose internal row order
+differs. The trace excludes rows with null visible keys because an outer
+join can omit the key from the projected side. It reports the excluded count.
 
 For each Unique, `different_retained_groups_by_field` counts differences
 on common keys. Its subset `same_candidates_different_first_by_field`

@@ -13,8 +13,8 @@ from .runtime.executor import _edge_connection_name, _incoming_edges_by_target, 
 from .runtime.scheduling import container_guards, detour_exclusions, disabled_union_inputs
 from .tools.empty_schema import skipped_frame
 from .tools.field_contracts import STRING_TYPES, field_contract
-from .tools.join import join_keys, join_tool, normalize_join_key
-from .tools.joinmultiple import _apply_select, _join_by_position, _join_fields, _ordered_inputs
+from .tools.join import join_keys, join_tool
+from .tools.joinmultiple import _apply_select, _join_by_position, _join_fields, _ordered_inputs, active_join_fields
 from .tools.select import _expected_output_columns, active_select_fields, project_select
 from .tools.summarize import summarize_fields
 from .tools.union import union_tool
@@ -31,7 +31,7 @@ def audit_input_groups(inputs, config, context):
             continue
         try:
             keys = resolve_required_fields(frame, names)
-            values = frame[keys].dropna().apply(lambda column: column.map(normalize_join_key))
+            values = frame[keys]
             repeated = values.duplicated(keep=False)
             if repeated.any():
                 context.record_diagnostic({
@@ -147,20 +147,32 @@ def _multiple(inputs, cfg, saved, emit):
         if len(set(counts.values())) > 1:
             emit("join_key_count_mismatch", counts=counts)
     fields = cfg.get("select_fields", [])
+    available = [(port, frame) for port, frame in streams if frame is not None]
+    if not available:
+        return None
+    joined = _join_by_position(available)
+    active, stale = active_join_fields(joined.columns, fields)
+    for field in stale:
+        source = field["source"]
+        if any(source.casefold().startswith(f"input_{port}_".casefold()) for port, frame in streams if frame is None):
+            continue
+        emit("stale_selection", field=source, rename=field["rename"], evidence="warning")
+    fields = list(active.values())
+    for field in fields:
+        if field.get("selected", True) and field.get("dtype"):
+            try:
+                field_contract(field["dtype"], field.get("size"))
+            except (ValueError, TypeError) as error:
+                emit("invalid_declaration", field=field["source"], message=str(error))
     aliases = Counter(f["rename"].casefold() for f in fields if f.get("selected", True)
                       and f.get("rename") and f["rename"] != f["source"])
     for alias, count in aliases.items():
         if count > 1:
             emit("duplicate_output", field=alias, count=count)
-    for port, frame in streams:
-        prefix = f"Input_{port}_"
-        columns = [f["source"][len(prefix):] for f in fields if f.get("selected", True)
-                   and f["source"].casefold().startswith(prefix.casefold())]
-        _check_fields(frame, columns, emit, port + " projection", ignore_case=True)
     if len(streams) < 2 or any(frame is None for _, frame in streams):
         return None
     # Empty frames need no valid keys to compute the actual enabled projection.
-    return _apply_select(_join_by_position(streams), fields, saved, order_changed=cfg.get("order_changed", False))
+    return _apply_select(joined, fields, saved, order_changed=cfg.get("order_changed", False))
 
 
 def _project(node, inputs, connections, emit):
@@ -169,7 +181,7 @@ def _project(node, inputs, connections, emit):
            "expected_output_schema": node.expected_output_schema}
     frame = inputs.get("Input")
     saved = _expected_output_columns(node.expected_output_schema)
-    if kind in {"Select", "Formula", "JoinMultiple"}:
+    if kind in {"Select", "Formula"}:
         for field in cfg.get("formula_fields" if kind == "Formula" else "select_fields", []):
             if field.get("enabled", True) and field.get("selected", True):
                 try:
@@ -355,7 +367,8 @@ def summary(report):
     if first:
         message = " ".join(first.get("message", "").split())[:180]
         reason = f". First failure at Tool {first['node_id']} {first['tool_type']}: {message}"
-    return (f"Branch diagnostics ({report['mode']}): {runtime}, "
+    warnings = f"{counts['warning']} warnings, " if counts.get("warning") else ""
+    return (f"Branch diagnostics ({report['mode']}): {runtime}, {warnings}"
             f"{counts.get('potential', 0)} potential issues, {counts.get('risk', 0)} risks, "
             f"{len(report.get('blocked', []))} blocked, {len(report.get('unresolved_schemas', []))} unresolved schemas{reason}")
 

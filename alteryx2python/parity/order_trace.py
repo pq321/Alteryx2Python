@@ -57,7 +57,18 @@ def _row_keys(frame, columns):
         yield tuple(None if pd.isna(value) else cell_comparison_key(encode_value(value)) for value in row)
 
 
-def _compare_rows(native, python):
+def _visible_join_keys(config, frame):
+    """Only use keys with known provenance. An outer join can hide unmatched keys."""
+    aliases = frame.attrs.get("join_multiple_sources", {})
+    for join in config.get("joins", []):
+        prefix = f"Input_{join['connection']}_"
+        names = [aliases.get((prefix + name).casefold()) for name in join.get("fields", [])]
+        if names and all(name in frame for name in names):
+            return names
+    return []
+
+
+def _compare_rows(native, python, join_config=None):
     if not native.columns.is_unique or not python.columns.is_unique or set(native) != set(python):
         return {"status": "columns_differ"}
     # Keep only fixed-size fingerprints for wide joins. Preserve duplicate counts.
@@ -77,7 +88,23 @@ def _compare_rows(native, python):
         status = "rows_differ"
     else:
         status = "rows_differ" if any(counts.values()) else "order_only" if first else "match"
-    return {"status": status, "first_different_row": first}
+    info = {"status": status, "first_different_row": first}
+    if status == "order_only" and join_config and not join_config.get("join_by_record_position"):
+        keys = _visible_join_keys(join_config, python)
+        if keys:
+            def groups(frame):
+                grouped = defaultdict(list)
+                for key, row in zip(_row_keys(frame, keys), fingerprints(frame)):
+                    if None not in key:
+                        grouped[key].append(row)
+                return grouped
+
+            left, right = groups(native), groups(python)
+            info.update(visible_join_keys=keys, compared_key_groups=len(left),
+                        excluded_null_key_rows=len(native) - sum(map(len, left.values())),
+                        key_sequence_differs=list(left) != list(right),
+                        within_group_order_differences=sum(left[key] != right[key] for key in left))
+    return info
 
 
 def _candidate_values(frame, keys, name, differing):
@@ -142,7 +169,8 @@ def compare_order(workflow, directory, probes, hashes, results):
             else:
                 native = read_yxdb_frame(path, amp_reader=read_amp_yxdb_if_present)
                 replay = results[port[0]].outputs[port[1]]
-                item.update(designer_rows=len(native), audit_rows=len(replay), **_compare_rows(native, replay))
+                config = nodes[port[0]].normalized_config if item["tool"] == "JoinMultiple" else None
+                item.update(designer_rows=len(native), audit_rows=len(replay), **_compare_rows(native, replay, config))
                 if capture is not None:
                     capture[port] = native, replay
         except Exception as error:
@@ -186,6 +214,10 @@ def trace_lines(trace):
             if "inputs_match" in item:
                 mode = "by position" if item["by_position"] else f"SortedGrouping={item['sorted_grouping']}"
                 detail += f" ({mode}, all captured inputs match={item['inputs_match']})"
+            if "key_sequence_differs" in item:
+                detail += (f". Visible key order differs={item['key_sequence_differs']}, "
+                           f"within-group order differs in {item['within_group_order_differences']} of "
+                           f"{item['compared_key_groups']} groups, {item['excluded_null_key_rows']} null-key rows excluded")
             lines.append(f"Tool {label} {item['tool']} {item['status']}{detail}")
     for site in trace["unique"]:
         name = f"Unique {site['node_id']}"

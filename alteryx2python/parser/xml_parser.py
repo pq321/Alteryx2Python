@@ -754,7 +754,7 @@ class XmlWorkflowParser(BaseWorkflowParser):
 
                     normalized_config = use_xlsx_for_biff97(tool_type, normalized_config)
                     normalized_config = {**normalized_config, "base_dir": str(source_path.parent)}
-                    if tool_type == "JoinMultiple" and sorted_grouping:
+                    if tool_type == "JoinMultiple" and (sorted_grouping or not amp):
                         normalized_config["sorted_grouping"] = True
                     if macro_name:
                         normalized_config.update(macro_path=macro_name, macro_tool_type=tool_type)

@@ -139,12 +139,15 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
             keys = {name: _join_fields(config, name) for name, _ in streams}
             join = compiler.linker.function(_join_by_fields)
             grouping = ', sorted_grouping=True' if config.get("sorted_grouping") else ''
-            lines.append(f'joined = {join}(streams, {keys!r}, {config.get("output_join_only", True)!r}{grouping})')
+            mode = config.get("cartesian_mode", "Error")
+            lines.append(f'joined = {join}(streams, {keys!r}, {config.get("output_join_only", True)!r}{grouping}, '
+                         f'cartesian_mode={mode!r})')
         select = compiler.linker.function(_apply_select)
         saved_columns = _expected_output_columns(config.get('expected_output_schema'))
         return lines + [f'return {select}(joined, {config.get("select_fields", [])!r}, '
                         f'{saved_columns!r}, '
-                        f'order_changed={config.get("order_changed", False)!r}).reset_index(drop=True)']
+                        f'order_changed={config.get("order_changed", False)!r}, '
+                        f'semantics={compiler.semantics!r}).reset_index(drop=True)']
     if kind == 'Union':
         from alteryx2python.tools.union import (
             _align_manual, _ordered_input_anchors, _expected_output_columns, connection_order, rename_union_fields, stack_union_rows,

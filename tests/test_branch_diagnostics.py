@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 import pandas as pd
 
@@ -81,6 +82,33 @@ def test_one_join_reports_all_ports_and_keys(tmp_path):
     assert {(i["port"], i["field"]) for i in report["findings"] if i["code"] == "missing_field"} == {
         ("#1", "missing1"), ("#1", "missing2"), ("#2", "missing3")
     }
+
+
+def test_join_cache_warns_without_alias_or_declaration_blockers(tmp_path):
+    b = WorkflowBuilder()
+    join = _join(b, [["ID"], ["ID"]])
+    b.connect(join, b.add_csv_output("result.csv"))
+    path = _save(b, tmp_path)
+    path.write_text(path.read_text("utf-8").replace("<SelectFields>", """<SelectFields>
+        <SelectField field="Input_#2_B/S" selected="True" rename="CP"/>
+        <SelectField field="Input_#1_CUSTOMER NO" selected="True" rename="CP" type="Int32" size="0"/>
+        <SelectField field="Input_#1_PRODUCT CODE" selected="True" type="Unknown" size="N/A"/>
+        <SelectField field="Input_#1_INACTIVE" selected="False" rename="CP"/>"""), encoding="utf-8")
+    for mode in ("--summary", "--run"):
+        directory = tmp_path / mode[2:]
+        assert main(["inspect", str(path), mode, "--output-dir", str(directory)]) == 0
+        report = json.loads((directory / "audit.json").read_bytes())["diagnostics"]
+        assert report["by_evidence"]["warning"] == 2
+        assert {f["field"] for f in report["findings"] if f["evidence"] == "warning"} == {
+            "Input_#1_CUSTOMER NO", "Input_#1_PRODUCT CODE",
+        }
+        assert not {"missing_field", "duplicate_output", "invalid_declaration"}.intersection(report["by_code"])
+    package = tmp_path / "package"
+    assert main(["readable", str(path), "--output", str(package)]) == 0
+    run = subprocess.run([sys.executable, "-I", "cli.py"], cwd=package, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert "CUSTOMER NO -> CP" in run.stderr and "PRODUCT CODE" in run.stderr
+    assert pd.read_csv(package / "output/result.csv")["CP"].tolist() == ["Buy", "Buy"]
 
 
 def test_failed_formula_collects_independent_assignments_and_skips_dependents(tmp_path):
@@ -248,6 +276,8 @@ def test_order_trace_checks_captured_rows_and_retention_without_changing_verdict
     assert trace["checkpoints"]["1:Output"]["status"] == "match"
     assert trace["checkpoints"][f"{join}:Output"]["status"] == "order_only"
     assert trace["checkpoints"][f"{join}:Output"]["inputs_match"] is True
+    assert trace["checkpoints"][f"{join}:Output"]["within_group_order_differences"] == 1
+    assert trace["checkpoints"][f"{join}:Output"]["key_sequence_differs"] is False
     assert trace["checkpoints"][f"{join}:Output"]["first_different_row"] == 1
     item, = trace["unique"]
     assert item["common_groups"] == 1 and item["unmatched_groups"] == 0

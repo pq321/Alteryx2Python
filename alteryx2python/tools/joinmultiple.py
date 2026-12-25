@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import pandas as pd
@@ -8,7 +9,6 @@ from alteryx2python.comparison.schema_diff import resolve_required_fields, snaps
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.field_contracts import coerce_field
-from alteryx2python.tools.join import normalize_join_key
 from alteryx2python.tools.select import resolve_select_fields
 from alteryx2python.tools.sort import sort_binary_frame
 from alteryx2python.tools.union import _expected_output_columns
@@ -45,9 +45,43 @@ def _join_by_position(frames: list[tuple[str, pd.DataFrame]], output_join_only=F
     return pd.concat(pieces, axis=1, join="inner" if output_join_only else "outer")
 
 
-def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grouping=False):
+def _check_cartesian(frames, keys, inner, mode):
+    """Check fan-out before materializing the product. One-to-many is unrestricted."""
+    mode = mode.casefold()
+    if mode not in {"allow", "warn", "error"}:
+        raise ValueError(f"Unsupported JoinMultiple CartesianMode: {mode!r}")
+    if mode == "allow" or sum(frame.duplicated(keys).any() for frame in frames) < 2:
+        return
+    counts = []
+    repeated = {}
+    for frame in frames:
+        sizes = {}
+        for row in frame[keys].itertuples(index=False, name=None):
+            key = tuple(None if pd.isna(value) else value for value in row)
+            sizes[key] = sizes.get(key, 0) + 1
+            if sizes[key] == 2:
+                repeated[key] = repeated.get(key, 0) + 1
+        counts.append(sizes)
+    excessive = []
+    for key, dimensions in repeated.items():
+        if dimensions < 2:
+            continue
+        size = 1
+        for sizes in counts:
+            size *= sizes.get(key, 0 if inner else 1)
+        if size > 16:
+            excessive.append(size)
+    if excessive:
+        message = (f"JoinMultiple: {len(excessive)} multidimensional groups exceed 16 records "
+                   f"(largest {max(excessive)} records)")
+        if mode == "warn":
+            warnings.warn(message, RuntimeWarning, stacklevel=2)
+        else:
+            raise ValueError(message)
+
+
+def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grouping=False, cartesian_mode="Error"):
     prepared = []
-    unmatchable = []
     key_count = len(keys_by_connection[frames[0][0]])
     keys = [f"__join_key_{index}" for index in range(key_count)]
     for connection, frame in frames:
@@ -58,20 +92,16 @@ def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grou
         prefixed = _prefix_frame(frame.reset_index(drop=True), connection)
         if not output_join_only:
             prefixed = prefixed.astype(object)
-        missing = frame[fields].isna().any(axis=1).to_numpy()
+        # Classic and AMP match null keys to nulls, separately from empty text.
+        # Field lookup ignores case, but the values themselves are case sensitive.
         for key, field in zip(keys, fields):
-            prefixed[key] = pd.Series(
-                (normalize_join_key(value) for value in frame[field]), index=prefixed.index, dtype=object
-            )
-        if not output_join_only and missing.any():
-            unmatchable.append(prefixed.loc[missing])
-        prepared.append(prefixed.loc[~missing])
+            prefixed[key] = frame[field].to_numpy(dtype=object)
+        prepared.append(prefixed)
 
+    _check_cartesian(prepared, keys, output_join_only, cartesian_mode)
     result = prepared[0]
     for frame in prepared[1:]:
         result = result.merge(frame, how="inner" if output_join_only else "outer", on=keys)
-    if unmatchable:
-        result = pd.concat([result, *unmatchable], ignore_index=True)
     if sorted_grouping:
         # Order groups before projection, even if the join keys are deselected.
         # Stable sorting leaves the traversal within each group unchanged.
@@ -79,9 +109,26 @@ def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grou
     return result.drop(columns=keys)
 
 
+def active_join_fields(columns, select_fields):
+    """Resolve projection metadata against the current inputs, independently of join keys."""
+    active, stale = {}, []
+    for field in resolve_select_fields(columns, select_fields):
+        source = field["source"]
+        if source == "*Unknown" or source in columns:
+            active[source] = field
+        elif field.get("selected", True):
+            stale.append(field)
+    return active, stale
+
+
 def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], saved_columns=(), *,
-                  order_changed=False) -> pd.DataFrame:
-    fields = {field["source"]: field for field in resolve_select_fields(joined.columns, select_fields)}
+                  order_changed=False, semantics="strict") -> pd.DataFrame:
+    fields, stale = active_join_fields(joined.columns, select_fields)
+    if stale:
+        labels = [f["source"] + (" -> " + f["rename"] if f.get("rename") and f["rename"] != f["source"] else "")
+                  for f in stale]
+        warnings.warn("Skipping stale Join Multiple fields absent from current inputs: " + ", ".join(labels),
+                      RuntimeWarning, stacklevel=2)
     saved = {name.casefold() for name in saved_columns}
     keep_unknown = fields.get("*Unknown", {}).get("selected", True)
     ordered = [
@@ -94,7 +141,6 @@ def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], sav
         if (fields[name].get("selected", True) if name in fields else keep_unknown)
     ]
     output = joined.loc[:, selected].copy()
-    # Designer can persist its automatic collision name as rename="Input_#N_field".
     # Resolve collisions only after exclusions, wildcard expansion and business renames.
     groups = {}
     names = {}
@@ -102,13 +148,17 @@ def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], sav
     for source in selected:
         field = fields.get(source, {})
         target = field.get("rename") or source
-        if source.startswith("Input_#") and (target == source or field.get("explicit_rename")):
-            target = source.split("_", 2)[-1]
-            automatic.add(source)
+        if source.startswith("Input_#") and target.casefold() == source.casefold():
+            bare = source.split("_", 2)[-1]
+            # An explicit qualified name can be a saved collision with a formerly
+            # live bare field. Keep literal renames when no such collision was saved.
+            if not field.get("explicit_rename") or bare.casefold() in saved:
+                target = bare
+                automatic.add(source)
         names[source] = target
         groups.setdefault(target.casefold(), []).append(source)
         if dtype := field.get("dtype"):
-            output[source] = coerce_field(output[source], dtype, field.get("size"))
+            output[source] = coerce_field(output[source], dtype, field.get("size"), semantics=semantics)
 
     aliases = {}
     for sources in groups.values():
@@ -128,6 +178,8 @@ def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], sav
             if source != bare:
                 names[source] = source
     output.columns = [names[source] for source in selected]
+    if len({name.casefold() for name in output}) != len(selected):
+        raise ValueError("Duplicate JoinMultiple output name after applying input prefixes")
     output.attrs["join_multiple_sources"] = aliases
     return output
 
@@ -152,10 +204,12 @@ def joinmultiple_tool(
     else:
         keys_by_connection = {name: _join_fields(config, name) for name, _ in connections}
         joined = _join_by_fields(connections, keys_by_connection, config.get("output_join_only", True),
-                                 sorted_grouping=config.get("sorted_grouping", False))
+                                 sorted_grouping=config.get("sorted_grouping", False),
+                                 cartesian_mode=config.get("cartesian_mode", "Error"))
     output = _apply_select(joined, [field for field in config.get("select_fields", []) if isinstance(field, dict)],
                            _expected_output_columns(config.get("expected_output_schema")),
-                           order_changed=config.get("order_changed", False))
+                           order_changed=config.get("order_changed", False),
+                           semantics=(context.runtime_config or {}).get("semantics", "strict"))
 
     outputs = {"Output": output.reset_index(drop=True)}
     context.record_node(

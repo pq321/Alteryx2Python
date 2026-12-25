@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from alteryx2python.parser.tool_parsers.common import ToolParserResult, as_list, attributes, child
+from alteryx2python.tools.select import normalize_select_type
 
 
 def parse_joinmultiple_config(raw_config: dict[str, Any]) -> ToolParserResult:
@@ -22,12 +23,14 @@ def parse_joinmultiple_config(raw_config: dict[str, Any]) -> ToolParserResult:
     for field in as_list(child(select_config, "SelectFields").get("SelectField")):
         attrs = attributes(field)
         if attrs.get("field"):
+            dtype = normalize_select_type(attrs.get("type"))
             select_fields.append(
                 {
                     "source": str(attrs.get("field", "")),
                     "selected": str(attrs.get("selected", "True")).lower() == "true",
                     "rename": str(attrs.get("rename", attrs.get("field", ""))),
                     **({"explicit_rename": True} if attrs.get("rename") == attrs["field"] else {}),
+                    **({"dtype": dtype, "size": attrs.get("size")} if dtype and dtype.casefold() != "unknown" else {}),
                 }
             )
 
