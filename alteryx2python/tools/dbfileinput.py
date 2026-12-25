@@ -679,13 +679,15 @@ def read_excel_table(path, *, header=0, sheet_list=False, **options):
     return frame
 
 
-def _read_excel(path: Path, selector: str | None, config: dict[str, Any], *, allow_legacy_xls=False) -> pd.DataFrame:
+def _read_excel(path: Path, selector: str | None, config: dict[str, Any], *, allow_legacy_xls=False,
+                allow_single_sheet_fallback=False) -> pd.DataFrame:
     options = excel_selection_options(selector, {
         "skiprows": max(_import_line(config) - 1, 0),
         "nrows": _record_limit(config),
         "header": 0 if _header_row(config) else None,
     })
-    return read_excel_table(path, allow_legacy_xls=allow_legacy_xls, **options)
+    return read_excel_table(path, allow_legacy_xls=allow_legacy_xls,
+                            allow_single_sheet_fallback=allow_single_sheet_fallback, **options)
 
 
 def flat_input_options(config, spec):
@@ -722,7 +724,7 @@ def read_input_files(path, reader, *, name_mode="none", recursive=False, directo
     return stack_union_rows(frames, columns)
 
 
-def _read_input_file(path, spec, config, *, text_fields=False, layout_base_dir=None):
+def _read_input_file(path, spec, config, *, text_fields=False, layout_base_dir=None, allow_single_sheet_fallback=False):
     from alteryx2python.tools.table_files import read_structured_file
 
     kind, selector = spec.format_name, spec.selector
@@ -744,7 +746,8 @@ def _read_input_file(path, spec, config, *, text_fields=False, layout_base_dir=N
     if kind == "csv":
         return _read_csv(path, config, text_fields=text_fields)
     if kind == "excel":
-        return _read_excel(path, selector, config, allow_legacy_xls=spec.subtype == "xls97")
+        return _read_excel(path, selector, config, allow_legacy_xls=spec.subtype == "xls97",
+                           allow_single_sheet_fallback=allow_single_sheet_fallback)
     if kind == "flat":
         return read_flat_ascii(path, layout_base_dir=layout_base_dir, **flat_input_options(config, spec))
     if kind == "xml":
@@ -796,6 +799,7 @@ def dbfileinput_tool(
     output = read_input_files(
         path, _read_input_file, name_mode=name_mode, recursive=recursive,
         spec=spec, config=config,
+        allow_single_sheet_fallback=runtime.get("semantics") == "modern" and not config.get("generated_from_output"),
         text_fields=any(char in path.name for char in "*?"),
         layout_base_dir=input_dir or config.get("base_dir") or ".",
     )

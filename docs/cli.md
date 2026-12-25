@@ -70,6 +70,43 @@ package result and files remain the sole basis for acceptance.
   number of differences from Designer. Matching output column names on the
   same path help prioritize investigation. Confirm row order with native
   intermediate records before changing retention logic.
+
+### Trace row order and Unique selections
+
+After inspection, run the following commands to preserve the previous case
+and capture a new one using the saved answers.
+
+```powershell
+.\scripts\presentation.ps1 designer --trace-order --timeout 900
+.\scripts\presentation.ps1 compare --verbose --timeout 900
+```
+
+Designer writes local YXDB files for each active keyed Unique input and
+Unique output, plus the inputs and outputs of upstream Join Multiple tools.
+These files contain business data. Keep them in the case directory. Extra
+outputs can affect AMP scheduling, so check the final result against the
+original run as well.
+
+Read `compare/order-trace.json` for counts and field names without row
+values. Checkpoints compare Designer with the isolated Python audit.
+`order_only` means the same records, including duplicate counts, appeared
+in a different order. `rows_differ` means the records themselves differ.
+An unavailable checkpoint cannot support an order diagnosis.
+For field-based Join Multiple, an explicit `SortedGrouping=True` in the
+workflow orders groups by the normalized join keys before field selection.
+Ties keep their existing order. The trace shows the setting and whether all
+captured inputs match.
+
+For each Unique, `different_retained_groups_by_field` counts differences
+on common keys. Its subset `same_candidates_different_first_by_field`
+counts groups with the same candidate values and multiplicities for that
+field where each side kept its own first value and those values differed.
+`designer_vs_first_captured_by_field` counts cases where the Designer
+output differs from the first captured candidate. Check unmatched groups
+separately. Only the final package comparison determines acceptance.
+
+### Designer case handling
+
 `PREPARED` means the workflow has only been staged. A failed App or missing
 outputs return a nonzero exit code. A failed refresh keeps the earlier case
 and profile together, saves the current error in `last-designer-failure.json`

@@ -345,6 +345,7 @@ def _run_workflow_graph(
                 config["file"] = str(Path(runtime["output_dir"]) / PureWindowsPath(file).name) + separator + sheet
             elif written := completed_file(file, runtime, config.get("base_dir")):
                 config["file"] = written + separator + sheet
+                config["generated_from_output"] = True
         capture_dir = (context.runtime_config or {}).get("capture_output_dir")
         if capture_dir and node.tool_type in {"DbFileOutput", "BlobOutput", "Email"}:
             from pathlib import Path

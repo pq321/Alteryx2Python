@@ -634,6 +634,9 @@ class XmlWorkflowParser(BaseWorkflowParser):
             flag is not None and flag.get("value", flag.text or "").strip().casefold() in {"true", "1"}
             for flag in engine_flags
         )
+        grouping = root.find("./Properties/SortedGrouping")
+        sorted_grouping = (grouping is not None
+                           and grouping.get("value", grouping.text or "").strip().casefold() in {"true", "1"})
 
         incoming_anchor_names: dict[str, set[str]] = defaultdict(set)
         outgoing_anchor_names: dict[str, set[str]] = defaultdict(set)
@@ -751,6 +754,8 @@ class XmlWorkflowParser(BaseWorkflowParser):
 
                     normalized_config = use_xlsx_for_biff97(tool_type, normalized_config)
                     normalized_config = {**normalized_config, "base_dir": str(source_path.parent)}
+                    if tool_type == "JoinMultiple" and sorted_grouping:
+                        normalized_config["sorted_grouping"] = True
                     if macro_name:
                         normalized_config.update(macro_path=macro_name, macro_tool_type=tool_type)
 

@@ -350,9 +350,14 @@ def summary(report):
     assignments = report.get("by_code", {}).get("assignment_error", 0)
     runtime = (f"{failures} failed nodes, {assignments} failed assignments"
                if report["mode"] == "audit" else "data not executed")
+    first = next((item for item in report.get("findings", []) if item["code"] == "execution_error"), None)
+    reason = ""
+    if first:
+        message = " ".join(first.get("message", "").split())[:180]
+        reason = f". First failure at Tool {first['node_id']} {first['tool_type']}: {message}"
     return (f"Branch diagnostics ({report['mode']}): {runtime}, "
             f"{counts.get('potential', 0)} potential issues, {counts.get('risk', 0)} risks, "
-            f"{len(report.get('blocked', []))} blocked, {len(report.get('unresolved_schemas', []))} unresolved schemas")
+            f"{len(report.get('blocked', []))} blocked, {len(report.get('unresolved_schemas', []))} unresolved schemas{reason}")
 
 
 def markdown(report):

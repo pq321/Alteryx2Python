@@ -183,6 +183,35 @@ def test_select_chain_keeps_evidence_for_missing_fields(tmp_path, monkeypatch):
         assert transform(seed=pd.DataFrame({"Trade": ["A"]})).to_dict("records") == [{"Trade ID": "A"}]
 
 
+@pytest.mark.parametrize("grouping, expected", [(True, ["Z", "A", "B"]), (False, ["B", "Z", "A"])])
+def test_join_multiple_sorts_only_requested_groups_before_dropping_keys(tmp_path, monkeypatch, grouping, expected):
+    from alteryx2python.parser.xml_parser import XmlWorkflowParser
+    from alteryx2python.workflow_generator import WorkflowBuilder
+
+    b = WorkflowBuilder()
+    left = b.add_text_input(["Desk", "Contract"], [["FX", "B"], ["EQ", "Z"], ["EQ", "A"]])
+    right = b.add_text_input(["Desk"], [["EQ"], ["FX"]])
+    join = b._node("JoinMultiple", """
+        <JoinFields><JoinInfo connection="#1"><Field field="Desk"/></JoinInfo>
+        <JoinInfo connection="#2"><Field field="Desk"/></JoinInfo></JoinFields>
+        <OutputJoinOnly value="True"/>
+        <SelectConfiguration><Configuration><SelectFields>
+        <SelectField field="Input_#1_Desk" selected="False"/>
+        <SelectField field="Input_#2_Desk" selected="False"/>
+        <SelectField field="*Unknown" selected="True"/>
+        </SelectFields></Configuration></SelectConfiguration>""", (100, 100))
+    b.connect(left, join)
+    b.connect(right, join)
+    xml = b.render().replace("<RuntimeProperties>", f'<RunWithE2 value="True"/><SortedGrouping value="{grouping}"/>'
+                                                   '<RuntimeProperties>')
+    workflow = XmlWorkflowParser().parse_xml(xml, tmp_path / "order.yxmd")
+    _, frames = _compare(workflow, tmp_path)
+    assert frames[str(join)]["Output"]["Contract"].tolist() == expected
+    transform = _compile_with_references(workflow, tmp_path, monkeypatch, 2)
+    result = transform(**{str(node): frames[str(node)]["Output"] for node in (left, right)})
+    assert result["Contract"].tolist() == expected
+
+
 @pytest.mark.parametrize("level", [0, 2])
 def test_join_multiple_and_unique_preserve_actual_spelling_and_first_contract(tmp_path, monkeypatch, level):
     join = _node("merged", "JoinMultiple", {

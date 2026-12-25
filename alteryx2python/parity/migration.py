@@ -420,7 +420,7 @@ def _stage_dynamic_inputs(staged, source_dir, document, answers, entries, templa
 
 def prepare_migration(source, directory, *, supplied=None, interactive=False, allow_missing=False, event_commands=(),
                       instrumented_filename=None, log_event_ids=(), include_probes=True, tool_commands=None,
-                      target_backend=False):
+                      target_backend=False, trace_order=False):
     log_event_ids = tuple(log_event_ids)
     source, directory = source.resolve(), directory.resolve()
     workflow = XmlWorkflowParser().parse(source)
@@ -433,6 +433,8 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
         raise ValueError("Question answers require an analytic app (.yxwz)")
     if target_backend and include_probes:
         raise ValueError("Direct target preparation requires outputs-only capture")
+    if trace_order and not target_backend:
+        raise ValueError("Order tracing requires direct target preparation")
     directory.mkdir(parents=True, exist_ok=False)
     if target_backend:
         frozen_path = directory / TARGET_WORKFLOW_FILE
@@ -450,6 +452,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
             supplied=supplied, interactive=interactive, allow_missing=allow_missing,
             event_commands=event_commands, instrumented_filename=instrumented_filename,
             log_event_ids=log_event_ids, include_probes=include_probes, tool_commands=tool_commands,
+            trace_order=trace_order,
         ))
     except (ValueError, OSError, RuntimeError, KeyError, EOFError, subprocess.TimeoutExpired) as error:
         validation_error = error
@@ -481,7 +484,7 @@ def prepare_migration(source, directory, *, supplied=None, interactive=False, al
 
 def _prepare_validation(source, directory, workflow, document, questions, frozen_receipt, *,
                         supplied, interactive, allow_missing, event_commands, instrumented_filename, log_event_ids,
-                        include_probes=True, tool_commands=()):
+                        include_probes=True, tool_commands=(), trace_order=False):
     is_app = source.suffix.lower() == ".yxwz"
     write_json(directory / "nodes.json", [
         {"id": node.node_id, "tool": node.tool_type, "configuration": node.config.get("normalized", {})}
@@ -552,7 +555,12 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
     if instrumented_filename is None:
         case_id = sha256(str(directory).encode("utf-8")).hexdigest()[:12]
         instrumented_filename = f"instrumented-{case_id}{source.suffix.lower()}"
-    manifest = prepare(staged, native, answers=answers, event_commands=event_commands,
+    targets = ()
+    if trace_order:
+        from .order_trace import probe_targets
+
+        targets = probe_targets(prepare_workflow(staged_workflow, answers))
+    manifest = prepare(staged, native, answers=answers, event_commands=event_commands, probe_targets=targets,
                        capture_reference=False, allow_missing_inputs=allow_missing,
                        instrumented_filename=instrumented_filename, log_event_ids=log_event_ids,
                        dynamic_inputs=dynamic_inputs, isolate_xlsx_render=True,
@@ -603,6 +611,8 @@ def _prepare_validation(source, directory, workflow, document, questions, frozen
         for snapshots in (entries, templates) for item in snapshots.values()
     })
     manifest.update(frozen_receipt)
+    if trace_order:
+        manifest["trace_order"] = True
     manifest["original_source"] = str(source)
     manifest["original_source_sha256"] = workflow.source_hash
     manifest["staged_input_nodes"] = staged_input_nodes

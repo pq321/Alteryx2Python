@@ -76,6 +76,8 @@ def add_parser(subparsers, handler):
                       help="Prepare a case for the frozen Phase 1 comparison path")
     mode.add_argument("--probes", action="store_true",
                       help="Prepare a legacy comparison case with intermediate YXDB probes")
+    mode.add_argument("--trace-order", action="store_true",
+                      help="Archive a new direct comparison with local YXDB captures around Join Multiple and Unique")
     designer.add_argument("--fast", action="store_true",
                           help="Default mode: skip intermediate node probes and compare final outputs directly")
     designer.add_argument("--reprompt", action="store_true",
@@ -404,6 +406,9 @@ def _show_path_warnings(case):
 
 def _designer(args, state_file, state):
     verbose = args.verbose
+    trace_order = getattr(args, "trace_order", False)
+    if trace_order and (args.case is not None or args.fast):
+        raise ValueError("--trace-order requires a new case without --fast")
     if args.case is not None:
         case = args.case.resolve()
         result = _read(case / "migration.json")
@@ -422,7 +427,7 @@ def _designer(args, state_file, state):
             "workflow": str(source), "sha256": state["sha256"], "inspection": str(inspection),
         }
         reprompt = bool(getattr(args, "reprompt", False))
-        archive = bool(getattr(args, "archive", False))
+        archive = trace_order or bool(getattr(args, "archive", False))
         include_probes = bool(getattr(args, "probes", False)) and not bool(getattr(args, "fast", False))
         target_backend = not (getattr(args, "legacy", False) or getattr(args, "probes", False))
         case = inspection / "case"
@@ -465,7 +470,7 @@ def _designer(args, state_file, state):
                     interactive=interactive_answers, instrumented_filename=instrumented_filename,
                     event_commands=tuple(args.allow_event_command), log_event_ids=event_ids,
                     include_probes=include_probes, tool_commands=args.allow_command,
-                    target_backend=target_backend,
+                    target_backend=target_backend, trace_order=trace_order,
                 )
             except Exception as error:
                 # A refresh can restore an older case. Keep this attempt separate
@@ -506,6 +511,8 @@ def _designer(args, state_file, state):
             if failure.is_file():
                 failure.replace(failure.with_name("previous-designer-failure.json"))
     lines = [f"Case: {case}"] if verbose else []
+    if manifest.get("trace_order"):
+        lines.append(f"Order trace: {len(manifest['probes'])} local YXDB captures. Extra outputs can affect AMP order.")
     warnings = manifest.get("excel_input_warnings", [])
     lines.extend(f"Warning: {warning}" for warning in (warnings if verbose else warnings[:3]))
     if not verbose and len(warnings) > 3:
@@ -1527,6 +1534,18 @@ def _write_target_summary(args, case, destination, result, *, verbose):
 
         display.insert(0, diagnostic_summary(diagnostics))
         markdown.extend(["", *diagnostic_markdown(diagnostics), "", "[Diagnostic execution](branch-diagnostics.json)"])
+        if trace := diagnostics.get("order_trace"):
+            from .order_trace import trace_lines
+
+            lines = trace_lines(trace)
+            display[1:1] = [f"Order trace: {destination / 'order-trace.json'}", *lines]
+            markdown.extend(["", "## [Order trace](order-trace.json)", "",
+                             "Designer captures vs isolated Python audit. Additional outputs may affect AMP ordering.", ""])
+            markdown.extend(f"- {line}" for line in lines)
+        elif any(f.get("mismatched_sinks") for f in diagnostics.get("findings", [])):
+            tip = "To check which rows Unique keeps, run demo designer --trace-order and then demo compare."
+            display.insert(1, tip)
+            markdown.extend(["", tip])
     markdown.extend([
         "",
         "[Acceptance report](acceptance.json)", "",
@@ -1887,6 +1906,7 @@ class WorkflowSession:
         self,
         *,
         probes: bool = False,
+        trace_order: bool = False,
         answers: str | Path | None = None,
         log_events: tuple[str, ...] = (),
         reprompt: bool = False,
@@ -1896,6 +1916,8 @@ class WorkflowSession:
         argv = ["designer"]
         if probes:
             argv.append("--probes")
+        if trace_order:
+            argv.append("--trace-order")
         if answers is not None:
             argv.extend(["--answers", str(answers)])
         for event_id in log_events:

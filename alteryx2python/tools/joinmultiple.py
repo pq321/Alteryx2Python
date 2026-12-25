@@ -10,6 +10,7 @@ from alteryx2python.tools.base_tool import BaseTool
 from alteryx2python.tools.field_contracts import coerce_field
 from alteryx2python.tools.join import normalize_join_key
 from alteryx2python.tools.select import resolve_select_fields
+from alteryx2python.tools.sort import sort_binary_frame
 from alteryx2python.tools.union import _expected_output_columns
 
 
@@ -44,7 +45,7 @@ def _join_by_position(frames: list[tuple[str, pd.DataFrame]], output_join_only=F
     return pd.concat(pieces, axis=1, join="inner" if output_join_only else "outer")
 
 
-def _join_by_fields(frames, keys_by_connection, output_join_only):
+def _join_by_fields(frames, keys_by_connection, output_join_only, *, sorted_grouping=False):
     prepared = []
     unmatchable = []
     key_count = len(keys_by_connection[frames[0][0]])
@@ -58,19 +59,24 @@ def _join_by_fields(frames, keys_by_connection, output_join_only):
         if not output_join_only:
             prefixed = prefixed.astype(object)
         missing = frame[fields].isna().any(axis=1).to_numpy()
-        if not output_join_only and missing.any():
-            unmatchable.append(prefixed.loc[missing])
         for key, field in zip(keys, fields):
             prefixed[key] = pd.Series(
                 (normalize_join_key(value) for value in frame[field]), index=prefixed.index, dtype=object
             )
+        if not output_join_only and missing.any():
+            unmatchable.append(prefixed.loc[missing])
         prepared.append(prefixed.loc[~missing])
 
     result = prepared[0]
     for frame in prepared[1:]:
         result = result.merge(frame, how="inner" if output_join_only else "outer", on=keys)
-    result = result.drop(columns=keys)
-    return pd.concat([result, *unmatchable], ignore_index=True) if unmatchable else result
+    if unmatchable:
+        result = pd.concat([result, *unmatchable], ignore_index=True)
+    if sorted_grouping:
+        # Order groups before projection, even if the join keys are deselected.
+        # Stable sorting leaves the traversal within each group unchanged.
+        result = sort_binary_frame(result, keys, [True] * key_count)
+    return result.drop(columns=keys)
 
 
 def _apply_select(joined: pd.DataFrame, select_fields: list[dict[str, Any]], saved_columns=(), *,
@@ -145,7 +151,8 @@ def joinmultiple_tool(
         joined = _join_by_position(connections, config.get("output_join_only", False))
     else:
         keys_by_connection = {name: _join_fields(config, name) for name, _ in connections}
-        joined = _join_by_fields(connections, keys_by_connection, config.get("output_join_only", True))
+        joined = _join_by_fields(connections, keys_by_connection, config.get("output_join_only", True),
+                                 sorted_grouping=config.get("sorted_grouping", False))
     output = _apply_select(joined, [field for field in config.get("select_fields", []) if isinstance(field, dict)],
                            _expected_output_columns(config.get("expected_output_schema")),
                            order_changed=config.get("order_changed", False))

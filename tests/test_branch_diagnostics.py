@@ -12,6 +12,7 @@ from alteryx2python.parity.runner import verify_manifest, write_json
 from alteryx2python.parser.xml_parser import XmlWorkflowParser
 from alteryx2python.runtime.context import WorkflowContext
 from alteryx2python.workflow_generator import WorkflowBuilder
+from alteryx2python.yxdb_writer import write_yxdb_table
 
 
 def _save(builder, tmp_path):
@@ -207,3 +208,76 @@ def test_mismatch_flags_multiple_order_sensitive_columns_without_changing_unique
     assert risks["Contract Number"]["mismatched_sinks"] == [str(sink)]
     assert risks["Contract Number"]["groups"] == 1
     assert "mismatched_sinks" not in risks["Desk"]
+
+
+def test_order_trace_checks_captured_rows_and_retention_without_changing_verdict(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    b = WorkflowBuilder()
+    join = _join(b, [["ID"], ["ID"]])
+    unique = b.add_unique("ID")
+    b.connect(join, unique)
+    b.connect(unique, b.add_csv_output("result.csv"), source_anchor="Unique")
+    path = tmp_path / "trades.yxwz"
+    path.write_text(b.render(), encoding="utf-8")
+    assert main(["demo", "inspect", str(path), "--output-dir", str(tmp_path / "reports")]) == 0
+    assert main(["demo", "designer", "--trace-order", "--prepare-only"]) == 0
+    case = next((tmp_path / "reports").rglob("migration.json")).parent
+    assert case.name.startswith("case-")
+    native = case / "native"
+    manifest = verify_manifest(native)
+    assert manifest["probe_mode"] == "targeted" and len(manifest["probes"]) == 4
+    left = pd.DataFrame({"ID": ["A", "A"], "Contract Number": ["Z", "X"], "Desk": ["EQ", "FX"]})
+    right = pd.DataFrame({"ID": ["A"], "B/S": ["Buy"]})
+    joined = left.iloc[::-1].assign(**{"B/S": "Buy"})
+    frames = {"1": left, "2": right, str(join): joined, str(unique): joined.head(1)}
+    files = []
+    for probe in manifest["probes"]:
+        target = native / probe["file"]
+        write_yxdb_table(target, frames[probe["node_id"]], amp=probe["node_id"] != "1")
+        files.append(str(target))
+    sink = native / next(iter(manifest["sink_files"].values()))
+    sink.write_bytes(b"ID,Contract Number,Desk,B/S\r\nA,X,FX,Buy\r\n")
+    write_json(case / "designer-run.json", [{
+        "workflow": str(native / manifest["instrumented_file"]), "status": "outputs_ready",
+        "output_files": files + [str(sink)],
+    }])
+    assert main(["demo", "compare", "--case", str(case)]) == 1
+    report = case / "compare"
+    trace = json.loads((report / "order-trace.json").read_bytes())
+    assert trace["checkpoints"]["1:Output"]["status"] == "match"
+    assert trace["checkpoints"][f"{join}:Output"]["status"] == "order_only"
+    assert trace["checkpoints"][f"{join}:Output"]["inputs_match"] is True
+    assert trace["checkpoints"][f"{join}:Output"]["first_different_row"] == 1
+    item, = trace["unique"]
+    assert item["common_groups"] == 1 and item["unmatched_groups"] == 0
+    assert item["different_retained_groups_by_field"] == {"Contract Number": 1, "Desk": 1}
+    assert item["same_candidates_different_first_by_field"] == {"Contract Number": 1, "Desk": 1}
+    assert item["designer_vs_first_captured_by_field"] == {}
+    assert '"FX"' not in json.dumps(trace)
+    assert "order-trace.json" in (report / "comparison-summary.md").read_text("utf-8")
+    assert json.loads((report / "acceptance.json").read_bytes())["status"] == "mismatch"
+    hashes = json.loads((native / "designer-evidence.json").read_bytes())["output_sha256"]
+    hashes[next(p["file"] for p in manifest["probes"] if p["node_id"] == str(join))] = "invalid"
+    trace = branch_replay._replay(case, "modern", "2026-01-01", hashes)["diagnostics"]["order_trace"]
+    assert trace["unique"][0]["unavailable"] == "missing_checkpoint"
+    assert trace["checkpoints"][f"{join}:Output"]["reason"] == "unverified_capture"
+    assert trace["checkpoints"]["1:Output"]["status"] == "match"
+
+
+def test_retention_separates_risk_from_changed_candidates_and_nonfirst_picks():
+    from alteryx2python.parity.order_trace import _compare_rows, _retention
+
+    # Four ambiguous groups. One changes order, one changes multiplicity,
+    # one keeps a non-first value and the last keeps the same value.
+    candidates = pd.DataFrame({"key": [1, 1, 2, 2, 2, 3, 3, None, None],
+                               "ref": ["a", "b", "a", "a", "b", "a", "b", "", None]})
+    retained = candidates.iloc[[7, 6, 2, 0]]
+    replay = candidates.iloc[[1, 0, 4, 2, 4, 5, 6, 7, 8]]
+    output = replay.drop_duplicates("key")
+    assert _compare_rows(candidates, replay)["status"] == "rows_differ"
+    result = _retention(candidates, retained, replay, output, ["key"])
+    assert result["common_groups"] == 4 and result["unmatched_groups"] == 0
+    assert result["different_retained_groups_by_field"] == {"ref": 3}
+    assert result["same_candidates_different_first_by_field"] == {"ref": 1}
+    assert result["designer_vs_first_captured_by_field"] == {"ref": 1}

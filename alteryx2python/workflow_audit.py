@@ -1216,13 +1216,15 @@ def _macro_compile_deferral(error, issues):
     return None
 
 
-def audit_branches(prepared, *, run, answers=None, runtime=None, delivery_profile=None, probe_schemas=None):
+def audit_branches(prepared, *, run, answers=None, runtime=None, delivery_profile=None, probe_schemas=None,
+                   order_trace=None):
     """Run independent branches in isolation and check inferred schemas separately."""
     from alteryx2python.branch_diagnostics import analyze
     from alteryx2python.runtime.executor import run_workflow_graph
 
     execution = {'status': 'not_requested'}
     context = None
+    trace_result = None
     if run and prepared is None:
         execution = {'status': 'blocked_by_app_configuration'}
     elif run:
@@ -1232,9 +1234,16 @@ def audit_branches(prepared, *, run, answers=None, runtime=None, delivery_profil
                                        'output_dir': directory, 'delivery_profile': delivery_profile})
             failure = None
             try:
-                run_workflow_graph(prepared, context)
+                result = run_workflow_graph(prepared, context)
             except Exception as error:
                 failure = {'type': type(error).__name__, 'message': str(error)}
+            else:
+                if order_trace:
+                    try:
+                        trace_result = order_trace(result.node_results)
+                    except Exception as error:
+                        trace_result = {"unavailable": type(error).__name__}
+                del result
             outcomes = {trace.node_id: {'node_id': trace.node_id, 'tool_type': trace.tool_type, 'status': trace.status,
                                        **{key: trace.config[key] for key in ('reason', 'error_message', 'blocked_by') if key in trace.config},
                                        'output_rows': {anchor: value.row_count for anchor, value in trace.outputs.items()}}
@@ -1250,6 +1259,8 @@ def audit_branches(prepared, *, run, answers=None, runtime=None, delivery_profil
     except Exception as error:
         diagnostics = {"failure": {"type": type(error).__name__, "message": str(error)}}
     diagnostics["mode"] = "audit" if run else "static"
+    if order_trace:
+        diagnostics["order_trace"] = trace_result or {"unavailable": "audit_incomplete"}
     if execution.get("failure"):
         diagnostics["execution_failure"] = execution["failure"]
     return redact_report_values({"execution": execution, "diagnostics": diagnostics})

@@ -753,13 +753,16 @@ def verify_target_delivery(case, destination, *, manifest=None, timeout=600, ver
               and (report["targets"]["o2"]["status"] == "success" or app_failed)):
             report["status"] = "coarse_match" if "coarse_match" in statuses else "match"
     report["business_pass"] = business_pass(report)
-    if report["targets"] and (not report["business_pass"] or report["targets"]["o2"]["status"] != "success"):
+    if report["targets"] and (manifest.get("trace_order") or not report["business_pass"]
+                              or report["targets"]["o2"]["status"] != "success"):
         from .branch_replay import diagnose_case
 
         _vprint(verbose, "Checking independent branches and downstream schemas in isolation...")
         replay = diagnose_case(case, report, evidence, timeout, workflow)
         write_json(destination / "branch-diagnostics.json", replay)
         report["diagnostics"] = replay["diagnostics"]
+        if trace := report["diagnostics"].get("order_trace"):
+            write_json(destination / "order-trace.json", trace)
     write_json(destination / "acceptance.json", report)
     verify_manifest(native)
     _load_native_sinks(case, manifest, verbose=verbose)

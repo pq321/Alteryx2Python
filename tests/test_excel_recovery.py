@@ -7,6 +7,7 @@ import pytest
 from openpyxl import Workbook, load_workbook
 
 from alteryx2python.cli import main
+from alteryx2python.parity.branch_replay import _replay
 from alteryx2python.parity.migration import prepare_migration
 from alteryx2python.tools import dbfileoutput
 from alteryx2python.workflow_generator import WorkflowBuilder
@@ -40,6 +41,13 @@ def test_emitted_excel_package_handles_dynamic_create_and_missing_sheet(tmp_path
     manifest = json.loads((case / "native/manifest.json").read_bytes())
     note, = manifest["excel_input_warnings"]
     assert "book.xlsx" in note and "Other" in note and "Sheet1" in note
+    with pytest.warns(RuntimeWarning, match="only worksheet"):
+        replay = _replay(case, "modern", "2026-01-01", {})
+    assert replay["execution"]["nodes"][0]["output_rows"] == {"Output": 1}
+    assert not replay["diagnostics"]["blocked"]
+    strict = _replay(case, "strict", "2026-01-01", {})
+    assert strict["diagnostics"]["by_code"]["execution_error"] == 1
+    assert len(strict["diagnostics"]["blocked"]) == 1
 
     def run():
         book.save(package / "book.xlsx")
@@ -56,6 +64,11 @@ def test_emitted_excel_package_handles_dynamic_create_and_missing_sheet(tmp_path
     assert [sheet["A2"].value for sheet in output] == ["first", "second"]
     book.active.title = "Other"
     book.create_sheet("More")
+    book.save(tmp_path / "book.xlsx")
+    ambiguous = tmp_path / "ambiguous"
+    prepare_migration(workflow, ambiguous, include_probes=False, target_backend=True)
+    replay = _replay(ambiguous, "modern", "2026-01-01", {})
+    assert replay["diagnostics"]["by_code"]["execution_error"] == 1
     failure = run()
     assert failure.returncode != 0
     assert all(token in failure.stderr.splitlines()[-1] for token in

@@ -1,4 +1,4 @@
-"""Bounded, disposable diagnostic replay of a failed comparison case."""
+"""Bounded, disposable diagnostic replay of a comparison case."""
 import json
 from pathlib import Path
 import subprocess
@@ -40,7 +40,13 @@ def _replay(case, semantics, as_of, hashes):
     runtime.update(input_dir=case, as_of=as_of, semantics=semantics, allowed_commands=(),
                    output_node_owners=manifest.get("sink_owners", {}),
                    output_node_seeds={node: native / name for node, name in manifest.get("sink_seeds", {}).items()})
-    return audit_branches(workflow, run=True, answers=answers, runtime=runtime,
+    order_trace = None
+    if manifest.get("trace_order"):
+        from functools import partial
+        from .order_trace import compare_order
+
+        order_trace = partial(compare_order, workflow, native, manifest["probes"], hashes)
+    return audit_branches(workflow, run=True, answers=answers, runtime=runtime, order_trace=order_trace,
                           delivery_profile=XLSX_PROFILE if manifest.get("render_folders") else None,
                           probe_schemas=_probe_schemas(native, manifest, hashes))
 

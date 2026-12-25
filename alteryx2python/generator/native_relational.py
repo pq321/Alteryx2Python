@@ -138,7 +138,8 @@ def lower_relational(compiler, kind, config, arguments, *, join_anchors=None, ex
         else:
             keys = {name: _join_fields(config, name) for name, _ in streams}
             join = compiler.linker.function(_join_by_fields)
-            lines.append(f'joined = {join}(streams, {keys!r}, {config.get("output_join_only", True)!r})')
+            grouping = ', sorted_grouping=True' if config.get("sorted_grouping") else ''
+            lines.append(f'joined = {join}(streams, {keys!r}, {config.get("output_join_only", True)!r}{grouping})')
         select = compiler.linker.function(_apply_select)
         saved_columns = _expected_output_columns(config.get('expected_output_schema'))
         return lines + [f'return {select}(joined, {config.get("select_fields", [])!r}, '
